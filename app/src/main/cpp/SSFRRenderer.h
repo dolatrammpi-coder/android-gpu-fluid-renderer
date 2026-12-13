@@ -1,0 +1,42 @@
+#pragma once
+#include <GLES3/gl32.h>
+#include <glm/glm.hpp>
+#include "ProjectConfig.h"
+#include "GpuCapabilities.h"
+#include "FluidEngine.h"
+#include "GltfSceneRenderer.h"
+
+class SSFRRenderer {
+public:
+    bool init(const ProjectConfig& cfg, const GpuCapabilities& caps, int width, int height, float fluidScale);
+    void renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
+                     int frameIdx, float timeSec, GLuint targetFbo = 0);
+    void release();
+    float getLastGpuMs() const { return lastGpuMs_; }
+
+private:
+    void createTargets(const GpuCapabilities& caps);
+    void destroyTargets();
+
+    int width_ = 720, height_ = 1280;
+    int fluidW_ = 360, fluidH_ = 640;
+
+    GLuint progDepth_ = 0;
+    GLuint progThickness_ = 0;
+    GLuint progSmooth_ = 0;
+    GLuint progWater_ = 0;
+    GLuint progSplash_ = 0;
+    GLuint progPostAA_ = 0;
+    GLuint emptyVao_ = 0;
+
+    // Pass 1: Opaque scene FBO
+    GLuint fboScene_ = 0, texSceneColor_ = 0, texSceneDepth_ = 0;
+    // Pass 2 & 4: Fluid depth ping-pong FBOs
+    GLuint fboFluidDepth_[2] = {0, 0}, texFluidDepth_[2] = {0, 0}, rboFluidDepth_ = 0;
+    // Pass 3: Fluid thickness FBO
+    GLuint fboThickness_ = 0, texThickness_ = 0;
+    // Pass 7 & 8: Composite + Splash HDR FBO + Temporal Prev Frame
+    GLuint fboComposite_ = 0, texComposite_ = 0, texPrevFrame_ = 0;
+
+    float lastGpuMs_ = 0.0f;
+};

@@ -1,0 +1,261 @@
+#include "SSFRRenderer.h"
+#include "ShaderUtils.h"
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <chrono>
+
+static GLuint makeTex2D(int w, int h, GLenum internalFmt, GLenum fmt, GLenum type, GLenum filter = GL_LINEAR) {
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, internalFmt, w, h, 0, fmt, type, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, int width, int height, float fluidScale) {
+    release();
+    width_ = width;
+    height_ = height;
+    fluidW_ = std::max(64, int(width * fluidScale));
+    fluidH_ = std::max(64, int(height * fluidScale));
+
+    progDepth_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_depth.frag"));
+    progThickness_ = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_thickness.frag"));
+    progSmooth_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("fluid_smoothing.frag"));
+    progWater_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("water_surface.frag"));
+    progSplash_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("splash.vert"), cfg.shaderPath("splash.frag"));
+    progPostAA_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("post_aa.frag"));
+
+    if (!progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_ || !progPostAA_) {
+        return false;
+    }
+
+    glGenVertexArrays(1, &emptyVao_);
+    createTargets(caps);
+    return true;
+}
+
+void SSFRRenderer::createTargets(const GpuCapabilities& caps) {
+    // Pass 1: Opaque scene color + 24-bit depth texture
+    glGenFramebuffers(1, &fboScene_);
+    glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
+    texSceneColor_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
+    texSceneDepth_ = makeTex2D(width_, height_, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texSceneColor_, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texSceneDepth_, 0);
+
+    // Pass 2 & 4: Fluid linear depth ping-pong FBOs
+    glGenRenderbuffers(1, &rboFluidDepth_);
+    glBindRenderbuffer(GL_RENDERBUFFER, rboFluidDepth_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, fluidW_, fluidH_);
+    glGenFramebuffers(2, fboFluidDepth_);
+    for (int i = 0; i < 2; ++i) {
+        glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[i]);
+        texFluidDepth_[i] = makeTex2D(fluidW_, fluidH_, caps.fluidDepthInternalFormat, GL_RG, GL_FLOAT, GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texFluidDepth_[i], 0);
+        if (i == 0) {
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rboFluidDepth_);
+        }
+    }
+
+    // Pass 3: Additive thickness FBO
+    glGenFramebuffers(1, &fboThickness_);
+    glBindFramebuffer(GL_FRAMEBUFFER, fboThickness_);
+    texThickness_ = makeTex2D(fluidW_, fluidH_, caps.fluidThicknessInternalFormat, GL_RG, GL_HALF_FLOAT);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texThickness_, 0);
+
+    // Pass 7 & 8: Composite HDR target + Previous frame copy for temporal stabilization
+    glGenFramebuffers(1, &fboComposite_);
+    glBindFramebuffer(GL_FRAMEBUFFER, fboComposite_);
+    texComposite_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
+    texPrevFrame_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texComposite_, 0);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+}
+
+void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
+                               int frameIdx, float timeSec, GLuint targetFbo) {
+    auto t0 = std::chrono::steady_clock::now();
+
+    glm::vec3 camPos, camTarget;
+    float fovDeg = 42.0f;
+    cfg.evaluateCamera(timeSec, camPos, camTarget, fovDeg);
+
+    glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
+    glm::mat4 proj = glm::perspective(glm::radians(fovDeg), float(width_) / float(height_), 0.05f, 50.0f);
+    glm::mat4 invProj = glm::inverse(proj);
+    glm::mat4 invView = glm::inverse(view);
+
+    // PASS 1: Render opaque PBR environment (pump, pipe, terrain with dynamic wetness, stones, crops)
+    glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
+    glViewport(0, 0, width_, height_);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    glClearColor(0.54f, 0.72f, 0.90f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    scene.renderOpaque(cfg, view, proj, camPos, fluid.getWetnessTexture());
+
+    // PASS 2: Render fluid particle impostors into linear fluid depth buffer
+    glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[0]);
+    glViewport(0, 0, fluidW_, fluidH_);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
+    glDisable(GL_BLEND);
+    const float clearFar[4] = {1.0e5f, 0.0f, 0.0f, 1.0f};
+    glClearBufferfv(GL_COLOR, 0, clearFar);
+    glClear(GL_DEPTH_BUFFER_BIT);
+
+    glUseProgram(progDepth_);
+    glUniformMatrix4fv(glGetUniformLocation(progDepth_, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(glGetUniformLocation(progDepth_, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniform2f(glGetUniformLocation(progDepth_, "uScreenSize"), float(fluidW_), float(fluidH_));
+    glUniform1f(glGetUniformLocation(progDepth_, "uParticleRadius"), cfg.particleRadius);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
+    glUniform1i(glGetUniformLocation(progDepth_, "uSceneDepthTex"), 0);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, fluid.getParticleSSBO());
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_POINTS, 0, (GLsizei)fluid.getNumParticles());
+
+    // PASS 3: Additive fluid thickness accumulation
+    glBindFramebuffer(GL_FRAMEBUFFER, fboThickness_);
+    glViewport(0, 0, fluidW_, fluidH_);
+    glDisable(GL_DEPTH_TEST);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_ONE, GL_ONE);
+    glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glUseProgram(progThickness_);
+    glUniformMatrix4fv(glGetUniformLocation(progThickness_, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+    glUniformMatrix4fv(glGetUniformLocation(progThickness_, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniform2f(glGetUniformLocation(progThickness_, "uScreenSize"), float(fluidW_), float(fluidH_));
+    glUniform1f(glGetUniformLocation(progThickness_, "uParticleRadius"), cfg.particleRadius);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
+    glUniform1i(glGetUniformLocation(progThickness_, "uSceneDepthTex"), 0);
+    glDrawArrays(GL_POINTS, 0, (GLsizei)fluid.getNumParticles());
+    glDisable(GL_BLEND);
+
+    // PASS 4: Edge-preserving Narrow-Range Depth Filter (separable horizontal + vertical passes)
+    glUseProgram(progSmooth_);
+    float projScale = proj[1][1] * float(fluidH_) * 0.5f;
+    glUniform1f(glGetUniformLocation(progSmooth_, "uParticleRadius"), cfg.particleRadius);
+    glUniform1f(glGetUniformLocation(progSmooth_, "uProjScale"), projScale);
+    glUniform1i(glGetUniformLocation(progSmooth_, "uMaxFilterSize"), cfg.filterMaxPx);
+    glUniform1f(glGetUniformLocation(progSmooth_, "uFilterScale"), cfg.filterScale);
+    glUniform1f(glGetUniformLocation(progSmooth_, "uThresholdRatio"), cfg.filterThresholdRatio);
+    glUniform1i(glGetUniformLocation(progSmooth_, "uDepthTex"), 0);
+
+    int depthIdx = 0;
+    for (int p = 0; p < cfg.filterPasses; ++p) {
+        // Horizontal
+        glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[1 - depthIdx]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texFluidDepth_[depthIdx]);
+        glUniform2f(glGetUniformLocation(progSmooth_, "uBlurDir"), 1.0f / float(fluidW_), 0.0f);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        depthIdx = 1 - depthIdx;
+
+        // Vertical
+        glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[1 - depthIdx]);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, texFluidDepth_[depthIdx]);
+        glUniform2f(glGetUniformLocation(progSmooth_, "uBlurDir"), 0.0f, 1.0f / float(fluidH_));
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        depthIdx = 1 - depthIdx;
+    }
+
+    // PASSES 5, 6 & 7: Reconstruct surface normals, shade physically based transparent water, composite with Pass 1
+    glBindFramebuffer(GL_FRAMEBUFFER, fboComposite_);
+    glViewport(0, 0, width_, height_);
+    glUseProgram(progWater_);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texFluidDepth_[depthIdx]);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, texThickness_);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, texSceneColor_);
+    glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
+    glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, scene.getHdriTexture());
+    glUniform1i(glGetUniformLocation(progWater_, "uFluidDepthTex"), 0);
+    glUniform1i(glGetUniformLocation(progWater_, "uThicknessTex"), 1);
+    glUniform1i(glGetUniformLocation(progWater_, "uSceneColorTex"), 2);
+    glUniform1i(glGetUniformLocation(progWater_, "uSceneDepthTex"), 3);
+    glUniform1i(glGetUniformLocation(progWater_, "uHdriTex"), 4);
+
+    glUniformMatrix4fv(glGetUniformLocation(progWater_, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+    glUniformMatrix4fv(glGetUniformLocation(progWater_, "uInvProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
+    glUniformMatrix4fv(glGetUniformLocation(progWater_, "uInvView"), 1, GL_FALSE, glm::value_ptr(invView));
+    glUniform2f(glGetUniformLocation(progWater_, "uScreenSize"), float(width_), float(height_));
+    glm::vec3 sunDirView = glm::normalize(glm::mat3(view) * cfg.sunDir);
+    glUniform3fv(glGetUniformLocation(progWater_, "uSunDirView"), 1, glm::value_ptr(sunDirView));
+    glm::vec3 sunCol = cfg.sunColor * cfg.sunIntensity;
+    glUniform3fv(glGetUniformLocation(progWater_, "uSunColor"), 1, glm::value_ptr(sunCol));
+    glUniform1f(glGetUniformLocation(progWater_, "uTime"), timeSec);
+    glUniform3fv(glGetUniformLocation(progWater_, "uAbsorptionCoeff"), 1, glm::value_ptr(cfg.absorptionRgb));
+    glUniform1f(glGetUniformLocation(progWater_, "uIOR"), cfg.ior);
+    glUniform1f(glGetUniformLocation(progWater_, "uRefractionScale"), cfg.refractionScale);
+    glUniform1f(glGetUniformLocation(progWater_, "uSpecularStrength"), cfg.specularStrength);
+    glUniform1f(glGetUniformLocation(progWater_, "uFoamThreshold"), cfg.foamThreshold);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // PASS 8: Render secondary spray, splashes & detached droplets
+    if (fluid.getMaxSplashParticles() > 0) {
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(progSplash_);
+        glUniformMatrix4fv(glGetUniformLocation(progSplash_, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(glGetUniformLocation(progSplash_, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
+        glUniformMatrix4fv(glGetUniformLocation(progSplash_, "uInvProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
+        glUniform2f(glGetUniformLocation(progSplash_, "uScreenSize"), float(width_), float(height_));
+        glUniform3fv(glGetUniformLocation(progSplash_, "uSunColor"), 1, glm::value_ptr(sunCol));
+        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
+        glUniform1i(glGetUniformLocation(progSplash_, "uSceneDepthTex"), 0);
+        glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, fluid.getSplashSSBO());
+        glDrawArrays(GL_POINTS, 0, (GLsizei)fluid.getMaxSplashParticles());
+        glDisable(GL_BLEND);
+    }
+
+    // PASS 9: FXAA + Temporal Stabilization + ACES Filmic Tone Mapping -> Output FBO (Screen or MediaCodec EGL Surface)
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+    glViewport(0, 0, width_, height_);
+    glUseProgram(progPostAA_);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texComposite_);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, texPrevFrame_);
+    glUniform1i(glGetUniformLocation(progPostAA_, "uCurrentFrameTex"), 0);
+    glUniform1i(glGetUniformLocation(progPostAA_, "uPrevFrameTex"), 1);
+    glUniform2f(glGetUniformLocation(progPostAA_, "uInvScreenSize"), 1.0f / float(width_), 1.0f / float(height_));
+    glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), frameIdx > 0 ? 0.08f : 0.0f);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uExposure"), cfg.exposure);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    // Copy current composite to prevFrame for next frame's temporal stabilization
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, fboComposite_);
+    glBindTexture(GL_TEXTURE_2D, texPrevFrame_);
+    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width_, height_);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+    auto t1 = std::chrono::steady_clock::now();
+    lastGpuMs_ = std::chrono::duration<float, std::milli>(t1 - t0).count();
+}
+
+void SSFRRenderer::destroyTargets() {
+    auto delFbo = [](GLuint& f) { if (f) { glDeleteFramebuffers(1, &f); f = 0; } };
+    auto delTex = [](GLuint& t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+    delFbo(fboScene_); delFbo(fboFluidDepth_[0]); delFbo(fboFluidDepth_[1]); delFbo(fboThickness_); delFbo(fboComposite_);
+    delTex(texSceneColor_); delTex(texSceneDepth_); delTex(texFluidDepth_[0]); delTex(texFluidDepth_[1]);
+    delTex(texThickness_); delTex(texComposite_); delTex(texPrevFrame_);
+    if (rboFluidDepth_) { glDeleteRenderbuffers(1, &rboFluidDepth_); rboFluidDepth_ = 0; }
+}
+
+void SSFRRenderer::release() {
+    destroyTargets();
+    auto delProg = [](GLuint& p) { if (p) { glDeleteProgram(p); p = 0; } };
+    delProg(progDepth_); delProg(progThickness_); delProg(progSmooth_);
+    delProg(progWater_); delProg(progSplash_); delProg(progPostAA_);
+    if (emptyVao_) { glDeleteVertexArrays(1, &emptyVao_); emptyVao_ = 0; }
+}

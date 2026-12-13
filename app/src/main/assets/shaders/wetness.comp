@@ -1,0 +1,165 @@
+#version 310 es
+/*
+ * wetness.comp — Persistent GPU Terrain Wetness, Shallow-Water Puddles & Directional Runoff
+ * Newly implemented for progressive agricultural soil darkening, mud formation & runoff.
+ * Channel layout (RGBA16F):
+ *   R = persistent soil wetness [0..1] (monotonically accumulates, spreads naturally)
+ *   G = shallow puddle water depth [0..0.15 m] (flows downhill along terrain gradient)
+ *   B = ripple perturbation [-1..1]
+ *   A = muddy disturbance [0..1]
+ */
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+struct Particle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining lifetime (<=0 inactive)
+    vec4 velocitySpeed;    // xyz = velocity (m/s), w = impact/turbulence foam factor [0..1]
+    vec4 predictedDensity; // xyz = predicted pos (m), w = density (kg/m^3)
+    vec4 lambdaMeta;       // x = PBF lambda, y = radius scale, z = active flag (>0.5 active), w = age (s)
+};
+
+struct SplashParticle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining life (s)
+    vec4 velocitySize;     // xyz = velocity (m/s), w = droplet radius (m)
+};
+
+
+layout(std140, binding = 0) uniform SimulationParams {
+    float dt;
+    float time;
+    uint  numParticles;
+    uint  maxSplashParticles;
+
+    vec4  gravity;             // xyz = (0, -9.81, 0), w = substeps
+    vec4  minBoundary;         // xyz = grid min (m), w = particleRadius
+    vec4  maxBoundary;         // xyz = grid max (m), w = smoothingRadius h
+
+    ivec4 gridDim;             // xyz = grid dimensions, w = maxParticlesPerCell
+    vec4  solverParams;        // x = cellSize, y = restDensity, z = vorticityEps, w = xsphViscosity
+    vec4  tensionParams;       // x = scorrK, y = scorrDqRatio, z = scorrN, w = cfmEpsilon
+
+    // Circular pipe emitter
+    vec4  emitterPosRadius;    // xyz = outlet center (m), w = inner pipe radius (m)
+    vec4  emitterDirSpeed;     // xyz = normalized discharge axis, w = discharge speed (m/s)
+    vec4  emitterRightUp;      // xyz = pipe right axis, w = turbulence intensity [0..1]
+    vec4  emitterFlow;         // x = emitRate (particles/s), y = particleLifetime (s), z = active (0/1), w = flowScale
+
+    // Pipe cylinder collider
+    vec4  pipeStartRadius;     // xyz = pipe start behind outlet, w = outer radius
+    vec4  pipeEndLength;       // xyz = pipe outlet, w = wall thickness
+
+    // Terrain heightfield bounds
+    vec4  terrainBounds;       // x = minX, y = minZ, z = sizeX, w = sizeZ
+    vec4  terrainHeightScale;  // x = minY, y = maxY, z = wetnessRate, w = splashThresholdSpeed
+
+    // Up to 8 field stone sphere colliders (xyz = center, w = radius)
+    vec4  stoneColliders[8];
+    ivec4 colliderCounts;      // x = numStones, y = passMode, z = frameIndex, w = emitCursor
+};
+
+
+layout(std430, binding = 1) readonly buffer ParticleBuffer {
+    Particle particles[];
+};
+
+layout(binding = 0) uniform sampler2D terrainHeightTex;
+layout(binding = 1) uniform sampler2D prevWetnessTex;
+layout(rgba16f, binding = 0) writeonly uniform highp image2D nextWetnessImg;
+
+float getTerrainH(vec2 uv) {
+    float hn = textureLod(terrainHeightTex, clamp(uv, vec2(0.001), vec2(0.999)), 0.0).r;
+    return mix(terrainHeightScale.x, terrainHeightScale.y, hn);
+}
+
+void main() {
+    ivec2 coord = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 texSize = imageSize(nextWetnessImg);
+    if (coord.x >= texSize.x || coord.y >= texSize.y) return;
+
+    vec2 uv = (vec2(coord) + 0.5) / vec2(texSize);
+    vec2 px = 1.0 / vec2(texSize);
+
+    vec4 prev = textureLod(prevWetnessTex, uv, 0.0);
+    float wetness = prev.r;
+    float puddle  = prev.g;
+    float ripple  = prev.b;
+    float mud     = prev.a;
+
+    // 4-neighbor height + wetness/puddle sampling for slope-driven runoff & capillary spread
+    float hC = getTerrainH(uv);
+    float hL = getTerrainH(uv - vec2(px.x, 0.0));
+    float hR = getTerrainH(uv + vec2(px.x, 0.0));
+    float hD = getTerrainH(uv - vec2(0.0, px.y));
+    float hU = getTerrainH(uv + vec2(0.0, px.y));
+
+    vec4 wL = textureLod(prevWetnessTex, uv - vec2(px.x, 0.0), 0.0);
+    vec4 wR = textureLod(prevWetnessTex, uv + vec2(px.x, 0.0), 0.0);
+    vec4 wD = textureLod(prevWetnessTex, uv - vec2(0.0, px.y), 0.0);
+    vec4 wU = textureLod(prevWetnessTex, uv + vec2(0.0, px.y), 0.0);
+
+    // Capillary moisture diffusion (never dries out; irregular organic spread)
+    float neighborWetMax = max(max(wL.r, wR.r), max(wD.r, wU.r));
+    float neighborWetAvg = 0.25 * (wL.r + wR.r + wD.r + wU.r);
+    float noise = fract(sin(dot(uv * 91.7, vec2(12.9898, 78.233))) * 43758.5453);
+    float spread = max(0.0, neighborWetAvg - wetness) * (0.22 + 0.28 * noise) * dt * 2.5;
+    wetness = max(wetness, min(1.0, wetness + spread));
+
+    // Shallow-water directional runoff driven by total head (terrain height + puddle depth)
+    float headC = hC + puddle;
+    float flowIn = 0.0;
+    float flowOut = 0.0;
+    float dL = (hL + wL.g) - headC; flowIn += max(0.0, dL) * min(wL.g, 0.04); flowOut += max(0.0, -dL);
+    float dR = (hR + wR.g) - headC; flowIn += max(0.0, dR) * min(wR.g, 0.04); flowOut += max(0.0, -dR);
+    float dD = (hD + wD.g) - headC; flowIn += max(0.0, dD) * min(wD.g, 0.04); flowOut += max(0.0, -dD);
+    float dU = (hU + wU.g) - headC; flowIn += max(0.0, dU) * min(wU.g, 0.04); flowOut += max(0.0, -dU);
+
+    float runoffCoeff = clamp(dt * 3.2, 0.0, 0.25);
+    puddle = clamp(puddle + (flowIn * 6.0 - min(puddle, flowOut * 0.25)) * runoffCoeff, 0.0, 0.15);
+
+    // Damped 2D surface ripple propagation on puddles
+    float laplacian = (wL.b + wR.b + wD.b + wU.b) * 0.25 - ripple;
+    ripple = clamp((ripple + laplacian * 0.45) * (1.0 - 1.8 * dt), -1.0, 1.0);
+
+    // Sample strided particles near this texel's world position for direct water-ground contact
+    vec3 worldCell = vec3(
+        terrainBounds.x + uv.x * terrainBounds.z,
+        hC,
+        terrainBounds.y + uv.y * terrainBounds.w
+    );
+    float influenceR = max(minBoundary.w * 3.8, (terrainBounds.z / float(texSize.x)) * 2.2);
+    float influenceR2 = influenceR * influenceR;
+
+    // Fast strided scan (stride tuned for mobile GPU budget; deterministic frame-by-frame)
+    uint stride = max(1u, numParticles / 512u);
+    uint offset = uint(colliderCounts.z) % stride;
+    float deposit = 0.0;
+    float impactEnergy = 0.0;
+
+    for (uint i = offset; i < numParticles; i += stride) {
+        Particle p = particles[i];
+        if (p.lambdaMeta.z < 0.5) continue;
+        float dy = abs(p.positionLife.y - hC);
+        if (dy > influenceR * 1.4) continue;
+        vec2 dxz = p.positionLife.xz - worldCell.xz;
+        float d2 = dot(dxz, dxz);
+        if (d2 < influenceR2) {
+            float w = 1.0 - sqrt(d2) / influenceR;
+            deposit += w;
+            impactEnergy += w * length(p.velocitySpeed.xyz);
+        }
+    }
+
+    if (deposit > 0.0) {
+        float rate = terrainHeightScale.z;
+        wetness = min(1.0, wetness + deposit * rate * dt * 2.2);
+        puddle  = min(0.15, puddle + deposit * rate * dt * 0.08);
+        mud     = min(1.0, mud + impactEnergy * dt * 0.15);
+        ripple  = clamp(ripple + sin(time * 28.0 + noise * 6.28) * min(0.6, impactEnergy * 0.08), -1.0, 1.0);
+    }
+
+    // Wetness also increases wherever puddle water runs off onto dry soil
+    if (puddle > 0.002) {
+        wetness = min(1.0, wetness + dt * 0.65);
+    }
+
+    imageStore(nextWetnessImg, coord, vec4(wetness, puddle, ripple, mud));
+}

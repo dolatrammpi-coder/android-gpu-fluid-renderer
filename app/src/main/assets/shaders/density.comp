@@ -1,0 +1,147 @@
+#version 310 es
+/*
+ * density.comp — PBF Density Estimation & Lagrange Multiplier (Lambda)
+ * Ported & fixed (Macklin & Muller Eq. 11 self-gradient + restDensity^2) from:
+ * minnakan/PositionBasedFluids (MIT License, Copyright (c) 2025 K U Minnakan Seral)
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct Particle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining lifetime (<=0 inactive)
+    vec4 velocitySpeed;    // xyz = velocity (m/s), w = impact/turbulence foam factor [0..1]
+    vec4 predictedDensity; // xyz = predicted pos (m), w = density (kg/m^3)
+    vec4 lambdaMeta;       // x = PBF lambda, y = radius scale, z = active flag (>0.5 active), w = age (s)
+};
+
+struct SplashParticle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining life (s)
+    vec4 velocitySize;     // xyz = velocity (m/s), w = droplet radius (m)
+};
+
+
+layout(std140, binding = 0) uniform SimulationParams {
+    float dt;
+    float time;
+    uint  numParticles;
+    uint  maxSplashParticles;
+
+    vec4  gravity;             // xyz = (0, -9.81, 0), w = substeps
+    vec4  minBoundary;         // xyz = grid min (m), w = particleRadius
+    vec4  maxBoundary;         // xyz = grid max (m), w = smoothingRadius h
+
+    ivec4 gridDim;             // xyz = grid dimensions, w = maxParticlesPerCell
+    vec4  solverParams;        // x = cellSize, y = restDensity, z = vorticityEps, w = xsphViscosity
+    vec4  tensionParams;       // x = scorrK, y = scorrDqRatio, z = scorrN, w = cfmEpsilon
+
+    // Circular pipe emitter
+    vec4  emitterPosRadius;    // xyz = outlet center (m), w = inner pipe radius (m)
+    vec4  emitterDirSpeed;     // xyz = normalized discharge axis, w = discharge speed (m/s)
+    vec4  emitterRightUp;      // xyz = pipe right axis, w = turbulence intensity [0..1]
+    vec4  emitterFlow;         // x = emitRate (particles/s), y = particleLifetime (s), z = active (0/1), w = flowScale
+
+    // Pipe cylinder collider
+    vec4  pipeStartRadius;     // xyz = pipe start behind outlet, w = outer radius
+    vec4  pipeEndLength;       // xyz = pipe outlet, w = wall thickness
+
+    // Terrain heightfield bounds
+    vec4  terrainBounds;       // x = minX, y = minZ, z = sizeX, w = sizeZ
+    vec4  terrainHeightScale;  // x = minY, y = maxY, z = wetnessRate, w = splashThresholdSpeed
+
+    // Up to 8 field stone sphere colliders (xyz = center, w = radius)
+    vec4  stoneColliders[8];
+    ivec4 colliderCounts;      // x = numStones, y = passMode, z = frameIndex, w = emitCursor
+};
+
+
+layout(std430, binding = 1) buffer ParticleBuffer {
+    Particle particles[];
+};
+
+layout(std430, binding = 2) readonly buffer CellCounts {
+    uint cellCounts[];
+};
+
+layout(std430, binding = 3) readonly buffer CellParticles {
+    uint cellParticles[];
+};
+
+const float PI = 3.14159265359;
+
+float W_Poly6(float r2, float h) {
+    float h2 = h * h;
+    if (r2 >= h2) return 0.0;
+    float diff = h2 - r2;
+    float h9 = h2 * h2 * h2 * h2 * h;
+    return (315.0 / (64.0 * PI * h9)) * diff * diff * diff;
+}
+
+vec3 gradW_Spiky(vec3 r, float rlen, float h) {
+    if (rlen >= h || rlen < 1e-5) return vec3(0.0);
+    float h2 = h * h;
+    float h6 = h2 * h2 * h2;
+    float d = h - rlen;
+    float factor = (-45.0 / (PI * h6)) * d * d;
+    return (factor / rlen) * r;
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= numParticles) return;
+    if (particles[id].lambdaMeta.z < 0.5) return;
+
+    float h = maxBoundary.w;
+    float h2 = h * h;
+    float restDensity = solverParams.y;
+    float invRestDensity = 1.0 / max(restDensity, 1e-4);
+    uint maxPerCell = uint(gridDim.w);
+
+    vec3 pos = particles[id].predictedDensity.xyz;
+    ivec3 cellPos = ivec3(floor((pos - minBoundary.xyz) / solverParams.x));
+    cellPos = clamp(cellPos, ivec3(0), gridDim.xyz - ivec3(1));
+
+    float density = W_Poly6(0.0, h);
+    vec3 gradI = vec3(0.0);
+    float sumGradSq = 0.0;
+
+    for (int dz = -1; dz <= 1; ++dz) {
+        int nz = cellPos.z + dz;
+        if (nz < 0 || nz >= gridDim.z) continue;
+        for (int dy = -1; dy <= 1; ++dy) {
+            int ny = cellPos.y + dy;
+            if (ny < 0 || ny >= gridDim.y) continue;
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = cellPos.x + dx;
+                if (nx < 0 || nx >= gridDim.x) continue;
+
+                uint cIdx = uint(nx + ny * gridDim.x + nz * gridDim.x * gridDim.y);
+                uint count = min(cellCounts[cIdx], maxPerCell);
+                uint base = cIdx * maxPerCell;
+
+                for (uint j = 0u; j < count; ++j) {
+                    uint nid = cellParticles[base + j];
+                    if (nid == id) continue;
+                    vec3 diff = pos - particles[nid].predictedDensity.xyz;
+                    float r2 = dot(diff, diff);
+                    if (r2 < h2) {
+                        density += W_Poly6(r2, h);
+                        float rlen = sqrt(max(r2, 1e-10));
+                        vec3 g = gradW_Spiky(diff, rlen, h) * invRestDensity;
+                        gradI += g;
+                        sumGradSq += dot(g, g);
+                    }
+                }
+            }
+        }
+    }
+
+    sumGradSq += dot(gradI, gradI);
+
+    float C = (density * invRestDensity) - 1.0;
+    float lambda = 0.0;
+    if (C > 0.0) {
+        lambda = -C / (sumGradSq + tensionParams.w);
+    }
+
+    particles[id].predictedDensity.w = density;
+    particles[id].lambdaMeta.x = lambda;
+}

@@ -1,0 +1,107 @@
+#version 310 es
+/*
+ * spatial_hash.comp — O(N) Uniform-Grid Spatial Hashing (Clear + Insert)
+ * Ported & adapted from minnakan/PositionBasedFluids (MIT License, Copyright (c) 2025 K U Minnakan Seral)
+ * passMode == 0: clear cell counts; passMode == 1: external forces + predict + insert into grid.
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct Particle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining lifetime (<=0 inactive)
+    vec4 velocitySpeed;    // xyz = velocity (m/s), w = impact/turbulence foam factor [0..1]
+    vec4 predictedDensity; // xyz = predicted pos (m), w = density (kg/m^3)
+    vec4 lambdaMeta;       // x = PBF lambda, y = radius scale, z = active flag (>0.5 active), w = age (s)
+};
+
+struct SplashParticle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining life (s)
+    vec4 velocitySize;     // xyz = velocity (m/s), w = droplet radius (m)
+};
+
+
+layout(std140, binding = 0) uniform SimulationParams {
+    float dt;
+    float time;
+    uint  numParticles;
+    uint  maxSplashParticles;
+
+    vec4  gravity;             // xyz = (0, -9.81, 0), w = substeps
+    vec4  minBoundary;         // xyz = grid min (m), w = particleRadius
+    vec4  maxBoundary;         // xyz = grid max (m), w = smoothingRadius h
+
+    ivec4 gridDim;             // xyz = grid dimensions, w = maxParticlesPerCell
+    vec4  solverParams;        // x = cellSize, y = restDensity, z = vorticityEps, w = xsphViscosity
+    vec4  tensionParams;       // x = scorrK, y = scorrDqRatio, z = scorrN, w = cfmEpsilon
+
+    // Circular pipe emitter
+    vec4  emitterPosRadius;    // xyz = outlet center (m), w = inner pipe radius (m)
+    vec4  emitterDirSpeed;     // xyz = normalized discharge axis, w = discharge speed (m/s)
+    vec4  emitterRightUp;      // xyz = pipe right axis, w = turbulence intensity [0..1]
+    vec4  emitterFlow;         // x = emitRate (particles/s), y = particleLifetime (s), z = active (0/1), w = flowScale
+
+    // Pipe cylinder collider
+    vec4  pipeStartRadius;     // xyz = pipe start behind outlet, w = outer radius
+    vec4  pipeEndLength;       // xyz = pipe outlet, w = wall thickness
+
+    // Terrain heightfield bounds
+    vec4  terrainBounds;       // x = minX, y = minZ, z = sizeX, w = sizeZ
+    vec4  terrainHeightScale;  // x = minY, y = maxY, z = wetnessRate, w = splashThresholdSpeed
+
+    // Up to 8 field stone sphere colliders (xyz = center, w = radius)
+    vec4  stoneColliders[8];
+    ivec4 colliderCounts;      // x = numStones, y = passMode, z = frameIndex, w = emitCursor
+};
+
+
+layout(std430, binding = 1) buffer ParticleBuffer {
+    Particle particles[];
+};
+
+layout(std430, binding = 2) buffer CellCounts {
+    uint cellCounts[];
+};
+
+layout(std430, binding = 3) buffer CellParticles {
+    uint cellParticles[];
+};
+
+uint getCellIndex(vec3 pos) {
+    ivec3 c = ivec3(floor((pos - minBoundary.xyz) / solverParams.x));
+    c = clamp(c, ivec3(0), gridDim.xyz - ivec3(1));
+    return uint(c.x + c.y * gridDim.x + c.z * gridDim.x * gridDim.y);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+
+    if (colliderCounts.y == 0) {
+        // Mode 0: Clear uniform grid cell counts
+        uint totalCells = uint(gridDim.x * gridDim.y * gridDim.z);
+        uint stride = gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+        for (uint c = id; c < totalCells; c += stride) {
+            cellCounts[c] = 0u;
+        }
+        return;
+    }
+
+    // Mode 1: Apply gravity (9.81 m/s^2), predict positions, and hash into uniform grid
+    if (id >= numParticles) return;
+    Particle p = particles[id];
+    if (p.lambdaMeta.z < 0.5) return;
+
+    vec3 vel = p.velocitySpeed.xyz + gravity.xyz * dt;
+    // Mild aerodynamic drag on fast-falling water streams
+    vel *= max(0.0, 1.0 - 0.015 * dt);
+    vec3 pred = p.positionLife.xyz + vel * dt;
+
+    p.velocitySpeed.xyz = vel;
+    p.predictedDensity.xyz = pred;
+    particles[id] = p;
+
+    uint cellIdx = getCellIndex(pred);
+    uint slot = atomicAdd(cellCounts[cellIdx], 1u);
+    uint maxPerCell = uint(gridDim.w);
+    if (slot < maxPerCell) {
+        cellParticles[cellIdx * maxPerCell + slot] = id;
+    }
+}

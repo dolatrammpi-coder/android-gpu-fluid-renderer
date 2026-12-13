@@ -1,0 +1,201 @@
+#version 310 es
+/*
+ * integrate.comp — PBF Velocity Integration, Vorticity Confinement, XSPH Viscosity & Splash Update
+ * Vorticity & XSPH adapted from minnakan/PositionBasedFluids (MIT License, Copyright (c) 2025 K U Minnakan Seral)
+ */
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+struct Particle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining lifetime (<=0 inactive)
+    vec4 velocitySpeed;    // xyz = velocity (m/s), w = impact/turbulence foam factor [0..1]
+    vec4 predictedDensity; // xyz = predicted pos (m), w = density (kg/m^3)
+    vec4 lambdaMeta;       // x = PBF lambda, y = radius scale, z = active flag (>0.5 active), w = age (s)
+};
+
+struct SplashParticle {
+    vec4 positionLife;     // xyz = world pos (m), w = remaining life (s)
+    vec4 velocitySize;     // xyz = velocity (m/s), w = droplet radius (m)
+};
+
+
+layout(std140, binding = 0) uniform SimulationParams {
+    float dt;
+    float time;
+    uint  numParticles;
+    uint  maxSplashParticles;
+
+    vec4  gravity;             // xyz = (0, -9.81, 0), w = substeps
+    vec4  minBoundary;         // xyz = grid min (m), w = particleRadius
+    vec4  maxBoundary;         // xyz = grid max (m), w = smoothingRadius h
+
+    ivec4 gridDim;             // xyz = grid dimensions, w = maxParticlesPerCell
+    vec4  solverParams;        // x = cellSize, y = restDensity, z = vorticityEps, w = xsphViscosity
+    vec4  tensionParams;       // x = scorrK, y = scorrDqRatio, z = scorrN, w = cfmEpsilon
+
+    // Circular pipe emitter
+    vec4  emitterPosRadius;    // xyz = outlet center (m), w = inner pipe radius (m)
+    vec4  emitterDirSpeed;     // xyz = normalized discharge axis, w = discharge speed (m/s)
+    vec4  emitterRightUp;      // xyz = pipe right axis, w = turbulence intensity [0..1]
+    vec4  emitterFlow;         // x = emitRate (particles/s), y = particleLifetime (s), z = active (0/1), w = flowScale
+
+    // Pipe cylinder collider
+    vec4  pipeStartRadius;     // xyz = pipe start behind outlet, w = outer radius
+    vec4  pipeEndLength;       // xyz = pipe outlet, w = wall thickness
+
+    // Terrain heightfield bounds
+    vec4  terrainBounds;       // x = minX, y = minZ, z = sizeX, w = sizeZ
+    vec4  terrainHeightScale;  // x = minY, y = maxY, z = wetnessRate, w = splashThresholdSpeed
+
+    // Up to 8 field stone sphere colliders (xyz = center, w = radius)
+    vec4  stoneColliders[8];
+    ivec4 colliderCounts;      // x = numStones, y = passMode, z = frameIndex, w = emitCursor
+};
+
+
+layout(std430, binding = 1) buffer ParticleBuffer {
+    Particle particles[];
+};
+
+layout(std430, binding = 2) readonly buffer CellCounts {
+    uint cellCounts[];
+};
+
+layout(std430, binding = 3) readonly buffer CellParticles {
+    uint cellParticles[];
+};
+
+layout(std430, binding = 5) buffer SplashBuffer {
+    SplashParticle splashes[];
+};
+
+layout(binding = 0) uniform sampler2D terrainHeightTex;
+
+const float PI = 3.14159265359;
+
+float W_Poly6(float r2, float h) {
+    float h2 = h * h;
+    if (r2 >= h2) return 0.0;
+    float diff = h2 - r2;
+    float h9 = h2 * h2 * h2 * h2 * h;
+    return (315.0 / (64.0 * PI * h9)) * diff * diff * diff;
+}
+
+vec3 gradW_Spiky(vec3 r, float rlen, float h) {
+    if (rlen >= h || rlen < 1e-5) return vec3(0.0);
+    float h2 = h * h;
+    float h6 = h2 * h2 * h2;
+    float d = h - rlen;
+    float factor = (-45.0 / (PI * h6)) * d * d;
+    return (factor / rlen) * r;
+}
+
+float sampleTerrainHeight(vec3 p) {
+    vec2 uv = vec2(
+        (p.x - terrainBounds.x) / max(terrainBounds.z, 1e-4),
+        (p.z - terrainBounds.y) / max(terrainBounds.w, 1e-4)
+    );
+    float hNorm = textureLod(terrainHeightTex, clamp(uv, vec2(0.001), vec2(0.999)), 0.0).r;
+    return mix(terrainHeightScale.x, terrainHeightScale.y, hNorm);
+}
+
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+
+    // Mode 1: Integrate secondary splash droplets
+    if (colliderCounts.y == 1) {
+        if (id >= maxSplashParticles) return;
+        SplashParticle sp = splashes[id];
+        if (sp.positionLife.w <= 0.0) return;
+
+        sp.positionLife.w -= dt;
+        vec3 vel = sp.velocitySize.xyz + gravity.xyz * dt;
+        vel *= max(0.0, 1.0 - 0.18 * dt); // air drag on fine droplets
+        vec3 pos = sp.positionLife.xyz + vel * dt;
+
+        float gY = sampleTerrainHeight(pos);
+        if (pos.y <= gY + sp.velocitySize.w) {
+            pos.y = gY + sp.velocitySize.w;
+            vel.y = abs(vel.y) * 0.18;
+            vel.xz *= 0.45;
+            sp.positionLife.w = min(sp.positionLife.w, 0.08);
+        }
+
+        sp.positionLife.xyz = pos;
+        sp.velocitySize.xyz = vel;
+        splashes[id] = sp;
+        return;
+    }
+
+    // Mode 0: Primary fluid particle PBF velocity update + Vorticity Confinement + XSPH Viscosity
+    if (id >= numParticles) return;
+    Particle p = particles[id];
+    if (p.lambdaMeta.z < 0.5) return;
+
+    vec3 newPos = p.predictedDensity.xyz;
+    vec3 vel = (newPos - p.positionLife.xyz) / max(dt, 1e-5);
+
+    float h = maxBoundary.w;
+    float h2 = h * h;
+    uint maxPerCell = uint(gridDim.w);
+    ivec3 cellPos = ivec3(floor((newPos - minBoundary.xyz) / solverParams.x));
+    cellPos = clamp(cellPos, ivec3(0), gridDim.xyz - ivec3(1));
+
+    vec3 omega = vec3(0.0);
+    vec3 eta = vec3(0.0);
+    vec3 xsph = vec3(0.0);
+
+    for (int dz = -1; dz <= 1; ++dz) {
+        int nz = cellPos.z + dz;
+        if (nz < 0 || nz >= gridDim.z) continue;
+        for (int dy = -1; dy <= 1; ++dy) {
+            int ny = cellPos.y + dy;
+            if (ny < 0 || ny >= gridDim.y) continue;
+            for (int dx = -1; dx <= 1; ++dx) {
+                int nx = cellPos.x + dx;
+                if (nx < 0 || nx >= gridDim.x) continue;
+
+                uint cIdx = uint(nx + ny * gridDim.x + nz * gridDim.x * gridDim.y);
+                uint count = min(cellCounts[cIdx], maxPerCell);
+                uint base = cIdx * maxPerCell;
+
+                for (uint j = 0u; j < count; ++j) {
+                    uint nid = cellParticles[base + j];
+                    if (nid == id) continue;
+                    vec3 diff = newPos - particles[nid].predictedDensity.xyz;
+                    float r2 = dot(diff, diff);
+                    if (r2 < h2 && r2 > 1e-10) {
+                        float rlen = sqrt(r2);
+                        vec3 vRel = particles[nid].velocitySpeed.xyz - vel;
+                        vec3 gradW = gradW_Spiky(diff, rlen, h);
+                        omega += cross(vRel, gradW);
+                        eta += gradW;
+                        xsph += vRel * W_Poly6(r2, h);
+                    }
+                }
+            }
+        }
+    }
+
+    // Vorticity confinement force
+    float omegaLen = length(omega);
+    float etaLen = length(eta);
+    if (omegaLen > 1e-4 && etaLen > 1e-4) {
+        vec3 N = eta / etaLen;
+        vec3 fVort = solverParams.z * cross(N, omega);
+        vel += clamp(fVort * dt, vec3(-3.0), vec3(3.0));
+    }
+
+    // XSPH viscosity smoothing
+    vel += solverParams.w * xsph;
+
+    // Decay foam/aeration slowly over time so calm runoff becomes clear water again
+    float foam = max(0.0, p.velocitySpeed.w - 0.55 * dt);
+
+    // Velocity safety clamp
+    float spd = length(vel);
+    if (spd > 18.0) vel *= (18.0 / spd);
+
+    p.positionLife.xyz = newPos;
+    p.velocitySpeed = vec4(vel, foam);
+    particles[id] = p;
+}

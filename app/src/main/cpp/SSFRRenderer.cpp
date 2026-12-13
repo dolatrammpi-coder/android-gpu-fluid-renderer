@@ -23,6 +23,7 @@ bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, i
     fluidW_ = std::max(64, int(width * fluidScale));
     fluidH_ = std::max(64, int(height * fluidScale));
 
+    progSkybox_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("skybox.vert"), cfg.shaderPath("skybox.frag"));
     progDepth_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_depth.frag"));
     progThickness_ = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_thickness.frag"));
     progSmooth_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("fluid_smoothing.frag"));
@@ -30,7 +31,7 @@ bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, i
     progSplash_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("splash.vert"), cfg.shaderPath("splash.frag"));
     progPostAA_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("post_aa.frag"));
 
-    if (!progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_ || !progPostAA_) {
+    if (!progSkybox_ || !progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_ || !progPostAA_) {
         return false;
     }
 
@@ -91,14 +92,26 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glm::mat4 invProj = glm::inverse(proj);
     glm::mat4 invView = glm::inverse(view);
 
-    // PASS 1: Render opaque PBR environment (pump, pipe, terrain with dynamic wetness, stones, crops)
+    // PASS 1: HDRI Skybox + Opaque PBR environment (pump, pipe, terrain with dynamic wetness, stones, crops)
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
     glViewport(0, 0, width_, height_);
-    glEnable(GL_DEPTH_TEST);
-    glDepthMask(GL_TRUE);
-    glDisable(GL_BLEND);
     glClearColor(0.54f, 0.72f, 0.90f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_BLEND);
+    glUseProgram(progSkybox_);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, scene.getHdriTexture());
+    glUniform1i(glGetUniformLocation(progSkybox_, "uHdriTex"), 0);
+    glUniformMatrix4fv(glGetUniformLocation(progSkybox_, "uInvProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
+    glUniformMatrix4fv(glGetUniformLocation(progSkybox_, "uInvView"), 1, GL_FALSE, glm::value_ptr(invView));
+    glBindVertexArray(emptyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE);
     scene.renderOpaque(cfg, view, proj, camPos, fluid.getWetnessTexture());
 
     // PASS 2: Render fluid particle impostors into linear fluid depth buffer
@@ -252,7 +265,7 @@ void SSFRRenderer::destroyTargets() {
 void SSFRRenderer::release() {
     destroyTargets();
     auto delProg = [](GLuint& p) { if (p) { glDeleteProgram(p); p = 0; } };
-    delProg(progDepth_); delProg(progThickness_); delProg(progSmooth_);
+    delProg(progSkybox_); delProg(progDepth_); delProg(progThickness_); delProg(progSmooth_);
     delProg(progWater_); delProg(progSplash_); delProg(progPostAA_);
     if (emptyVao_) { glDeleteVertexArrays(1, &emptyVao_); emptyVao_ = 0; }
 }

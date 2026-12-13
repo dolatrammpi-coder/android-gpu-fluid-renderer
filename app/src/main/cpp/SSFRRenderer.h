@@ -21,6 +21,7 @@ private:
     int width_ = 720, height_ = 1280;
     int fluidW_ = 360, fluidH_ = 640;
 
+    GLuint progSkybox_ = 0;
     GLuint progDepth_ = 0;
     GLuint progThickness_ = 0;
     GLuint progSmooth_ = 0;

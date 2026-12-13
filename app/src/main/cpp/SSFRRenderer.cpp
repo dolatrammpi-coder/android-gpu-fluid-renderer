@@ -229,15 +229,12 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glUniform1i(glGetUniformLocation(progPostAA_, "uCurrentFrameTex"), 0);
     glUniform1i(glGetUniformLocation(progPostAA_, "uPrevFrameTex"), 1);
     glUniform2f(glGetUniformLocation(progPostAA_, "uInvScreenSize"), 1.0f / float(width_), 1.0f / float(height_));
-    glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), frameIdx > 0 ? 0.08f : 0.0f);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), 0.0f);
     glUniform1f(glGetUniformLocation(progPostAA_, "uExposure"), cfg.exposure);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    // Copy current composite to prevFrame for next frame's temporal stabilization
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, fboComposite_);
-    glBindTexture(GL_TEXTURE_2D, texPrevFrame_);
-    glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, width_, height_);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glFlush();
 
     auto t1 = std::chrono::steady_clock::now();
     lastGpuMs_ = std::chrono::duration<float, std::milli>(t1 - t0).count();

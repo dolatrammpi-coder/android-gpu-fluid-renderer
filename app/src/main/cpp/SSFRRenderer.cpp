@@ -3,6 +3,8 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <chrono>
+#include <algorithm>
+#include <cmath>
 
 static GLuint makeTex2D(int w, int h, GLenum internalFmt, GLenum fmt, GLenum type, GLenum filter = GL_LINEAR) {
     GLuint t = 0;
@@ -18,36 +20,58 @@ static GLuint makeTex2D(int w, int h, GLenum internalFmt, GLenum fmt, GLenum typ
 
 bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, int width, int height, float fluidScale) {
     release();
+    lastError_.clear();
+    if (width <= 0 || height <= 0 || width > caps.maxTextureSize || height > caps.maxTextureSize) {
+        lastError_ = "Output size exceeds the GPU texture limit";
+        return false;
+    }
+    fluidEnabled_ = cfg.fluidEnabled;
     width_ = width;
     height_ = height;
     fluidW_ = std::max(64, int(width * fluidScale));
     fluidH_ = std::max(64, int(height * fluidScale));
 
     progSkybox_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("skybox.vert"), cfg.shaderPath("skybox.frag"));
+    if (fluidEnabled_) {
     progDepth_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_depth.frag"));
     progThickness_ = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("fluid_depth.vert"), cfg.shaderPath("fluid_thickness.frag"));
     progSmooth_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("fluid_smoothing.frag"));
     progWater_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("water_surface.frag"));
     progSplash_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("splash.vert"), cfg.shaderPath("splash.frag"));
+    }
     progPostAA_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("post_aa.frag"));
 
-    if (!progSkybox_ || !progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_ || !progPostAA_) {
+    if (!progSkybox_ || !progPostAA_ || (fluidEnabled_ &&
+        (!progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_))) {
+        lastError_ = "A scene/water shader could not compile or link; see FluidShader in logcat";
+        release();
         return false;
     }
 
     glGenVertexArrays(1, &emptyVao_);
-    createTargets(caps);
+    if (!createTargets(caps)) { release(); return false; }
     return true;
 }
 
-void SSFRRenderer::createTargets(const GpuCapabilities& caps) {
+bool SSFRRenderer::createTargets(const GpuCapabilities& caps) {
+    auto complete = [this](const char* label) {
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status == GL_FRAMEBUFFER_COMPLETE) return true;
+        lastError_ = std::string(label) + " framebuffer is unsupported (status " + std::to_string(status) + ")";
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        return false;
+    };
+    const GLenum sceneType = caps.sceneColorInternalFormat == GL_RGBA8 ? GL_UNSIGNED_BYTE : GL_HALF_FLOAT;
     // Pass 1: Opaque scene color + 24-bit depth texture
     glGenFramebuffers(1, &fboScene_);
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
-    texSceneColor_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
+    texSceneColor_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, sceneType);
     texSceneDepth_ = makeTex2D(width_, height_, GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, GL_NEAREST);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texSceneColor_, 0);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texSceneDepth_, 0);
+
+    if (!complete("Scene")) return false;
+    if (!fluidEnabled_) { glBindFramebuffer(GL_FRAMEBUFFER, 0); return true; }
 
     // Pass 2 & 4: Fluid linear depth ping-pong FBOs
     glGenRenderbuffers(1, &rboFluidDepth_);
@@ -56,11 +80,12 @@ void SSFRRenderer::createTargets(const GpuCapabilities& caps) {
     glGenFramebuffers(2, fboFluidDepth_);
     for (int i = 0; i < 2; ++i) {
         glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[i]);
-        texFluidDepth_[i] = makeTex2D(fluidW_, fluidH_, caps.fluidDepthInternalFormat, GL_RG, GL_FLOAT, GL_NEAREST);
+        texFluidDepth_[i] = makeTex2D(fluidW_, fluidH_, caps.fluidDepthInternalFormat, GL_RG, caps.fluidDepthInternalFormat == GL_RG32F ? GL_FLOAT : GL_HALF_FLOAT, GL_NEAREST);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texFluidDepth_[i], 0);
         if (i == 0) {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, rboFluidDepth_);
         }
+        if (!complete("Fluid depth")) return false;
     }
 
     // Pass 3: Additive thickness FBO
@@ -69,32 +94,42 @@ void SSFRRenderer::createTargets(const GpuCapabilities& caps) {
     texThickness_ = makeTex2D(fluidW_, fluidH_, caps.fluidThicknessInternalFormat, GL_RG, GL_HALF_FLOAT);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texThickness_, 0);
 
-    // Pass 7 & 8: Composite HDR target + Previous frame copy for temporal stabilization
+    if (!complete("Fluid thickness")) return false;
+
+    // Pass 7 & 8: Composite HDR target
     glGenFramebuffers(1, &fboComposite_);
     glBindFramebuffer(GL_FRAMEBUFFER, fboComposite_);
-    texComposite_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
-    texPrevFrame_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, GL_HALF_FLOAT);
+    texComposite_ = makeTex2D(width_, height_, caps.sceneColorInternalFormat, GL_RGBA, sceneType);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texComposite_, 0);
 
+    if (!complete("Water composite")) return false;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    return true;
 }
 
-void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
+bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
                                int frameIdx, float timeSec, GLuint targetFbo) {
     auto t0 = std::chrono::steady_clock::now();
 
+    scene.updateAnimation(timeSec);
     glm::vec3 camPos, camTarget;
     float fovDeg = 42.0f;
     cfg.evaluateCamera(timeSec, camPos, camTarget, fovDeg);
 
     glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
     glm::mat4 proj = glm::perspective(glm::radians(fovDeg), float(width_) / float(height_), 0.05f, 50.0f);
+    if (cfg.useEmbeddedCamera) scene.getCamera(float(width_) / float(height_), view, proj, camPos);
     glm::mat4 invProj = glm::inverse(proj);
     glm::mat4 invView = glm::inverse(view);
 
     // PASS 1: HDRI Skybox + Opaque PBR environment (pump, pipe, terrain with dynamic wetness, stones, crops)
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
     glViewport(0, 0, width_, height_);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glDepthMask(GL_TRUE);
+    glClearDepthf(1.0f);
+    glDepthFunc(GL_LESS);
     glClearColor(0.54f, 0.72f, 0.90f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
@@ -112,7 +147,16 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
 
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
-    scene.renderOpaque(cfg, view, proj, camPos, fluid.getWetnessTexture());
+    const GLuint wetness = fluidEnabled_ ? fluid.getWetnessTexture() : 0;
+    scene.renderOpaque(cfg, view, proj, camPos, wetness);
+    // Sorted glTF alpha materials are retained in the background image used for refraction.
+    // Intersecting transparent meshes still require authoring their draw order or avoiding overlap.
+    scene.renderTransparent(cfg, view, proj, camPos, wetness);
+    glBindVertexArray(emptyVao_);
+    glDisable(GL_CULL_FACE);
+    GLuint outputColor = texSceneColor_;
+
+    if (fluidEnabled_ && timeSec >= cfg.fluidStartSec) {
 
     // PASS 2: Render fluid particle impostors into linear fluid depth buffer
     glBindFramebuffer(GL_FRAMEBUFFER, fboFluidDepth_[0]);
@@ -120,7 +164,7 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
-    const float clearFar[4] = {1.0e5f, 0.0f, 0.0f, 1.0f};
+    const float clearFar[4] = {1.0e4f, 0.0f, 0.0f, 1.0f};
     glClearBufferfv(GL_COLOR, 0, clearFar);
     glClear(GL_DEPTH_BUFFER_BIT);
 
@@ -208,7 +252,7 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glUniform3fv(glGetUniformLocation(progWater_, "uSunDirView"), 1, glm::value_ptr(sunDirView));
     glm::vec3 sunCol = cfg.sunColor * cfg.sunIntensity;
     glUniform3fv(glGetUniformLocation(progWater_, "uSunColor"), 1, glm::value_ptr(sunCol));
-    glUniform1f(glGetUniformLocation(progWater_, "uTime"), timeSec);
+    glUniform1f(glGetUniformLocation(progWater_, "uTime"), std::max(0.0f, timeSec - cfg.fluidTimeOffsetSec));
     glUniform3fv(glGetUniformLocation(progWater_, "uAbsorptionCoeff"), 1, glm::value_ptr(cfg.absorptionRgb));
     glUniform1f(glGetUniformLocation(progWater_, "uIOR"), cfg.ior);
     glUniform1f(glGetUniformLocation(progWater_, "uRefractionScale"), cfg.refractionScale);
@@ -233,12 +277,21 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         glDisable(GL_BLEND);
     }
 
+    outputColor = texComposite_;
+    }
+
     // PASS 9: FXAA + Temporal Stabilization + ACES Filmic Tone Mapping -> Output FBO (Screen or MediaCodec EGL Surface)
     glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     glViewport(0, 0, width_, height_);
+    glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glBindVertexArray(emptyVao_);
     glUseProgram(progPostAA_);
-    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, texComposite_);
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, texPrevFrame_);
+    glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, outputColor);
+    // No motion vectors exist yet: keep temporal blending disabled to avoid camera ghosts.
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, outputColor);
     glUniform1i(glGetUniformLocation(progPostAA_, "uCurrentFrameTex"), 0);
     glUniform1i(glGetUniformLocation(progPostAA_, "uPrevFrameTex"), 1);
     glUniform2f(glGetUniformLocation(progPostAA_, "uInvScreenSize"), 1.0f / float(width_), 1.0f / float(height_));
@@ -246,11 +299,18 @@ void SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glUniform1f(glGetUniformLocation(progPostAA_, "uExposure"), cfg.exposure);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDepthMask(GL_TRUE);
+    glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     glFlush();
 
     auto t1 = std::chrono::steady_clock::now();
     lastGpuMs_ = std::chrono::duration<float, std::milli>(t1 - t0).count();
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        lastError_ = "OpenGL scene/water rendering error " + std::to_string(error);
+        return false;
+    }
+    return true;
 }
 
 void SSFRRenderer::destroyTargets() {

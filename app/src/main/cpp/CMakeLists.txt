@@ -23,7 +23,6 @@ target_include_directories(fluid_engine PRIVATE
 
 target_compile_definitions(fluid_engine PRIVATE
     GLM_FORCE_RADIANS
-    GLM_FORCE_DEPTH_ZERO_TO_ONE=0
     TINYGLTF_NOEXCEPTION
     JSON_NOEXCEPTION
 )

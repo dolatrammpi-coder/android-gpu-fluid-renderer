@@ -2,270 +2,623 @@
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "tiny_gltf.h"
+#undef TINYGLTF_IMPLEMENTATION
+#undef STB_IMAGE_IMPLEMENTATION
+#undef STB_IMAGE_WRITE_IMPLEMENTATION
 #include "GltfSceneRenderer.h"
+#include "GltfRuntime.h"
+#include "GltfEnvironment.h"
 #include "ShaderUtils.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <android/log.h>
+#include <array>
+#include <cstddef>
+#include <fstream>
+#include <numeric>
+#include <unordered_set>
+#include <unordered_map>
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "GltfScene", __VA_ARGS__)
 #define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "GltfScene", __VA_ARGS__)
 
-struct VertexPNUT {
-    float px, py, pz;
-    float nx, ny, nz;
-    float u, v;
-    float tx, ty, tz, tw;
+namespace {
+struct Vertex {
+    glm::vec3 position{0}, normal{0, 1, 0};
+    glm::vec2 uv0{0};
+    glm::vec4 tangent{1, 0, 0, 1}, color{1};
+    glm::vec2 uv1{0};
 };
+struct MorphDelta { glm::vec4 position{0}, normal{0}, tangent{0}; };
+struct Influence { glm::uvec4 joints{0}; glm::vec4 weights{0}; };
+static_assert(sizeof(MorphDelta) == 48 && sizeof(Influence) == 32, "std430 layout mismatch");
+
+struct TextureBinding {
+    GLuint texture = 0;
+    glm::mat3 uvTransform{1};
+    int uvSet = 0;
+};
+struct Material {
+    TextureBinding base, normal, metallicRoughness, occlusion, emissive;
+    glm::vec4 baseColor{1};
+    glm::vec3 emissiveFactor{0};
+    float metallic = 1, roughness = 1, normalScale = 1, occlusionStrength = 1, alphaCutoff = 0.5f;
+    int alphaMode = 0; // 0 OPAQUE, 1 MASK, 2 BLEND
+    bool doubleSided = false, unlit = false;
+};
+struct Primitive {
+    GLuint vao = 0, vbo = 0, ebo = 0, morphBuffer = 0, influenceBuffer = 0;
+    GLsizei count = 0;
+    GLenum mode = GL_TRIANGLES;
+    int vertexCount = 0, targetCount = 0, influenceSets = 0;
+    uint32_t maximumJoint = 0;
+    bool hasNormals = false;
+    glm::vec3 center{0};
+    Material material;
+};
+struct Asset {
+    gltfruntime::SceneAnimation timeline;
+    std::vector<std::vector<Primitive>> meshes;
+    std::vector<bool> terrainNodes;
+    GLuint wetMud = 0;
+};
+struct Draw {
+    Asset* asset = nullptr;
+    Primitive* primitive = nullptr;
+    int node = 0;
+    float distance = 0;
+};
+
+bool fileExists(const std::string& path) { return std::ifstream(path).good(); }
+std::string bundledPbrPath(const ProjectConfig& cfg, const std::string& extension) {
+    const std::string bundled = cfg.rootDir + "/shaders/_engine_pbr_scene." + extension;
+    return fileExists(bundled) ? bundled : cfg.shaderPath("pbr_scene." + extension);
+}
+bool endsWith(const std::string& value, const char* suffix) {
+    const size_t n = std::strlen(suffix);
+    return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
+}
+float number(const tinygltf::Value& value, const char* key, float fallback) {
+    if (!value.IsObject()) return fallback;
+    const auto& field = value.Get(key);
+    return field.IsNumber() ? float(field.GetNumberAsDouble()) : fallback;
+}
+}
+
+struct GltfSceneRenderer::Impl {
+    GLuint program = 0, white = 0, flatNormal = 0, dry = 0, hdri = 0, ibl = 0;
+    GLuint morphWeights = 0, jointMatrices = 0, dummyBuffer = 0;
+    float iblMaxLod = 0;
+    GLint maxTexture = 0;
+    GLint64 maxSsbo = 0;
+    bool embeddedCamera = true;
+    std::string error;
+    std::vector<GLuint> textures;
+    std::vector<Asset> assets;
+    std::unordered_map<std::string, GLint> uniformLocations;
+
+    bool fail(const std::string& message) { error = message; LOGE("%s", error.c_str()); return false; }
+    bool checkGl(const char* operation) {
+        const GLenum status = glGetError();
+        if (status == GL_NO_ERROR) return true;
+        return fail(std::string(operation) + " failed (GL error " + std::to_string(status) + ")");
+    }
+    GLuint texture8(const unsigned char* bytes, int width, int height, int components,
+                    const tinygltf::Sampler* sampler = nullptr) {
+        if (!bytes || width <= 0 || height <= 0 || width > maxTexture || height > maxTexture || components < 1 || components > 4) {
+            fail("Invalid texture dimensions or unsupported device texture size"); return 0;
+        }
+        std::vector<unsigned char> rgba;
+        const unsigned char* pixels = bytes;
+        if (components != 4) {
+            rgba.resize(size_t(width) * size_t(height) * 4);
+            for (size_t i = 0; i < size_t(width) * size_t(height); ++i) {
+                rgba[i * 4] = bytes[i * size_t(components)];
+                rgba[i * 4 + 1] = components <= 2 ? bytes[i * size_t(components)] : bytes[i * size_t(components) + 1];
+                rgba[i * 4 + 2] = components <= 2 ? bytes[i * size_t(components)] : bytes[i * size_t(components) + 2];
+                rgba[i * 4 + 3] = components == 2 ? bytes[i * 2 + 1] : 255;
+            }
+            pixels = rgba.data();
+        }
+        GLuint texture = 0;
+        glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampler && sampler->minFilter >= 0 ? sampler->minFilter : GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler && sampler->magFilter >= 0 ? sampler->magFilter : GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler ? sampler->wrapS : GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler ? sampler->wrapT : GL_REPEAT);
+        textures.push_back(texture);
+        return checkGl("Texture upload") ? texture : 0;
+    }
+    GLuint textureFile(const std::string& path) {
+        int w = 0, h = 0, c = 0;
+        unsigned char* pixels = stbi_load(path.c_str(), &w, &h, &c, 4);
+        if (!pixels) { fail("Could not load texture: " + path); return 0; }
+        const GLuint texture = texture8(pixels, w, h, 4);
+        stbi_image_free(pixels);
+        return texture;
+    }
+    GLuint environment(const std::string& path, float& maxLod) {
+        std::vector<gltfenvironment::Level> levels;
+        if (!path.empty() && (endsWith(path, ".ktx") || endsWith(path, ".KTX"))) {
+            if (!gltfenvironment::loadKtxCube(path, levels, error)) { LOGE("%s", error.c_str()); return 0; }
+        } else if (!path.empty()) {
+            int w = 0, h = 0, c = 0;
+            float* pixels = stbi_loadf(path.c_str(), &w, &h, &c, 3);
+            if (!pixels) { fail("Could not load HDR environment: " + path); return 0; }
+            gltfenvironment::Level level; level.width = w; level.height = h;
+            level.rgb.assign(pixels, pixels + size_t(w) * size_t(h) * 3u);
+            stbi_image_free(pixels);
+            levels.push_back(std::move(level));
+        } else {
+            gltfenvironment::Level level; level.width = level.height = 1; level.rgb = {0.55f, 0.72f, 0.92f};
+            levels.push_back(std::move(level));
+        }
+        GLuint texture = 0;
+        glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+        textures.push_back(texture);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (size_t i = 0; i < levels.size(); ++i) {
+            const auto& level = levels[i];
+            if (level.width > maxTexture || level.height > maxTexture) { fail("Environment exceeds GPU texture limit"); return 0; }
+            glTexImage2D(GL_TEXTURE_2D, GLint(i), GL_RGB16F, level.width, level.height, 0, GL_RGB, GL_FLOAT, level.rgb.data());
+        }
+        if (levels.size() == 1) {
+            glGenerateMipmap(GL_TEXTURE_2D);
+            maxLod = std::floor(std::log2(float(std::max(levels[0].width, levels[0].height))));
+        } else {
+            maxLod = float(levels.size() - 1);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, GLint(levels.size() - 1));
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        return checkGl("HDR environment upload") ? texture : 0;
+    }
+    template<typename Info> bool binding(const Info& info, const std::vector<GLuint>& images, GLuint fallback, TextureBinding& out) {
+        out.texture = fallback;
+        if (info.index < 0) return true;
+        if (size_t(info.index) >= images.size()) return fail("glTF material references a missing texture");
+        out.texture = images[size_t(info.index)]; out.uvSet = info.texCoord;
+        const auto it = info.extensions.find("KHR_texture_transform");
+        if (it != info.extensions.end()) {
+            const auto& extension = it->second;
+            if (!extension.IsObject()) return fail("Invalid KHR_texture_transform object");
+            glm::vec2 offset(0), scale(1);
+            const auto& offsets = extension.Get("offset");
+            const auto& scales = extension.Get("scale");
+            if (offsets.IsArray() && offsets.ArrayLen() == 2)
+                offset = glm::vec2(offsets.Get(0).GetNumberAsDouble(), offsets.Get(1).GetNumberAsDouble());
+            if (scales.IsArray() && scales.ArrayLen() == 2)
+                scale = glm::vec2(scales.Get(0).GetNumberAsDouble(), scales.Get(1).GetNumberAsDouble());
+            const float angle = number(extension, "rotation", 0);
+            out.uvSet = int(number(extension, "texCoord", float(out.uvSet)));
+            const float c = std::cos(angle), s = std::sin(angle);
+            out.uvTransform = glm::mat3(glm::vec3(c * scale.x, s * scale.x, 0),
+                                       glm::vec3(-s * scale.y, c * scale.y, 0),
+                                       glm::vec3(offset.x, offset.y, 1));
+        }
+        if (out.uvSet < 0 || out.uvSet > 1) return fail("This renderer supports material TEXCOORD_0 and TEXCOORD_1");
+        return true;
+    }
+    bool material(const tinygltf::Model& model, int index, const std::vector<GLuint>& images, Material& out) {
+        out.base.texture = out.metallicRoughness.texture = out.occlusion.texture = out.emissive.texture = white;
+        out.normal.texture = flatNormal;
+        if (index < 0) return true;
+        if (size_t(index) >= model.materials.size()) return fail("Invalid glTF material index");
+        const auto& m = model.materials[size_t(index)]; const auto& p = m.pbrMetallicRoughness;
+        if (p.baseColorFactor.size() == 4) out.baseColor = glm::vec4(p.baseColorFactor[0], p.baseColorFactor[1], p.baseColorFactor[2], p.baseColorFactor[3]);
+        if (m.emissiveFactor.size() == 3) out.emissiveFactor = glm::vec3(m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2]);
+        out.metallic = float(p.metallicFactor); out.roughness = float(p.roughnessFactor);
+        out.normalScale = float(m.normalTexture.scale); out.occlusionStrength = float(m.occlusionTexture.strength);
+        out.alphaMode = m.alphaMode == "BLEND" ? 2 : m.alphaMode == "MASK" ? 1 : 0;
+        out.alphaCutoff = float(m.alphaCutoff); out.doubleSided = m.doubleSided;
+        out.unlit = m.extensions.count("KHR_materials_unlit") != 0;
+        const auto emissiveStrength = m.extensions.find("KHR_materials_emissive_strength");
+        if (emissiveStrength != m.extensions.end()) out.emissiveFactor *= number(emissiveStrength->second, "emissiveStrength", 1);
+        return binding(p.baseColorTexture, images, white, out.base) &&
+               binding(p.metallicRoughnessTexture, images, white, out.metallicRoughness) &&
+               binding(m.normalTexture, images, flatNormal, out.normal) &&
+               binding(m.occlusionTexture, images, white, out.occlusion) &&
+               binding(m.emissiveTexture, images, white, out.emissive);
+    }
+    bool attribute(const tinygltf::Model& model, const std::map<std::string, int>& attributes,
+                   const char* name, int components, size_t count, std::vector<float>& values,
+                   bool required = false) {
+        const auto found = attributes.find(name);
+        if (found == attributes.end()) { values.clear(); return !required || fail(std::string("Missing glTF attribute: ") + name); }
+        if (!gltfruntime::decode(model, found->second, values, error)) return false;
+        const auto& a = model.accessors[size_t(found->second)];
+        if (gltfruntime::componentCount(a.type) != components || a.count != count)
+            return fail(std::string("Invalid glTF attribute dimensions: ") + name);
+        return true;
+    }
+    bool storage(GLuint& buffer, const void* data, size_t bytes, const char* label) {
+        if (bytes > size_t(maxSsbo)) return fail(std::string(label) + " exceeds this GPU's storage buffer limit");
+        glGenBuffers(1, &buffer); glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(bytes), data, GL_STATIC_DRAW);
+        return checkGl(label);
+    }
+    bool primitive(const tinygltf::Model& model, const tinygltf::Primitive& source,
+                   const std::vector<GLuint>& images, Primitive& p) {
+        const auto position = source.attributes.find("POSITION");
+        if (position == source.attributes.end()) return fail("glTF primitive has no POSITION attribute");
+        std::vector<float> positions;
+        if (!gltfruntime::decode(model, position->second, positions, error)) return false;
+        const auto& a = model.accessors[size_t(position->second)];
+        if (a.type != TINYGLTF_TYPE_VEC3 || a.count == 0 || a.count > size_t(std::numeric_limits<GLsizei>::max()))
+            return fail("Invalid glTF POSITION accessor");
+        const size_t count = a.count; p.vertexCount = int(count);
+        std::vector<Vertex> vertices(count);
+        glm::vec3 minimum(std::numeric_limits<float>::max()), maximum(-std::numeric_limits<float>::max());
+        for (size_t i = 0; i < count; ++i) {
+            vertices[i].position = glm::make_vec3(positions.data() + i * 3);
+            minimum = glm::min(minimum, vertices[i].position); maximum = glm::max(maximum, vertices[i].position);
+        }
+        p.center = (minimum + maximum) * 0.5f;
+        std::vector<float> values;
+        if (!attribute(model, source.attributes, "NORMAL", 3, count, values)) return false;
+        p.hasNormals = !values.empty();
+        if (p.hasNormals) for (size_t i = 0; i < count; ++i) vertices[i].normal = glm::make_vec3(values.data() + i * 3);
+        if (!attribute(model, source.attributes, "TEXCOORD_0", 2, count, values)) return false;
+        if (!values.empty()) for (size_t i = 0; i < count; ++i) vertices[i].uv0 = glm::make_vec2(values.data() + i * 2);
+        if (!attribute(model, source.attributes, "TEXCOORD_1", 2, count, values)) return false;
+        if (!values.empty()) for (size_t i = 0; i < count; ++i) vertices[i].uv1 = glm::make_vec2(values.data() + i * 2);
+        if (!attribute(model, source.attributes, "TANGENT", 4, count, values)) return false;
+        if (!values.empty()) for (size_t i = 0; i < count; ++i) vertices[i].tangent = glm::make_vec4(values.data() + i * 4);
+        const auto color = source.attributes.find("COLOR_0");
+        if (color != source.attributes.end()) {
+            if (!gltfruntime::decode(model, color->second, values, error)) return false;
+            const auto& accessor = model.accessors[size_t(color->second)];
+            const int components = gltfruntime::componentCount(accessor.type);
+            if (accessor.count != count || (components != 3 && components != 4)) return fail("Invalid vertex color accessor");
+            for (size_t i = 0; i < count; ++i) vertices[i].color = glm::vec4(values[i * size_t(components)], values[i * size_t(components) + 1], values[i * size_t(components) + 2], components == 4 ? values[i * 4 + 3] : 1.0f);
+        }
+        std::vector<uint32_t> indices;
+        if (source.indices >= 0) {
+            if (!gltfruntime::indices(model, source.indices, indices, error)) return false;
+        } else {
+            indices.resize(count); std::iota(indices.begin(), indices.end(), 0u);
+        }
+        if (indices.size() > size_t(std::numeric_limits<GLsizei>::max())) return fail("glTF primitive has too many indices");
+        for (uint32_t index : indices) if (index >= count) return fail("glTF index exceeds vertex count");
+        p.count = GLsizei(indices.size());
+        p.mode = source.mode < 0 ? GL_TRIANGLES : GLenum(source.mode);
+        if (p.mode > GL_TRIANGLE_FAN) return fail("Unsupported glTF primitive mode");
+        if (!material(model, source.material, images, p.material)) return false;
+        // Every glTF morph target is kept; no hidden four-target truncation.
+        p.targetCount = int(source.targets.size());
+        if (count && source.targets.size() > size_t(maxSsbo) / count / sizeof(MorphDelta))
+            return fail("Morph targets exceed this GPU's storage buffer limit");
+        if (p.targetCount) {
+            std::vector<MorphDelta> deltas(count * source.targets.size());
+            for (size_t t = 0; t < source.targets.size(); ++t) {
+                const auto& target = source.targets[t];
+                for (const auto& name : {"POSITION", "NORMAL", "TANGENT"}) {
+                    if (!attribute(model, target, name, 3, count, values)) return false;
+                    if (values.empty()) continue;
+                    for (size_t i = 0; i < count; ++i) {
+                        const glm::vec4 value(glm::make_vec3(values.data() + i * 3), 0);
+                        auto& delta = deltas[t * count + i];
+                        if (std::strcmp(name, "POSITION") == 0) delta.position = value;
+                        else if (std::strcmp(name, "NORMAL") == 0) delta.normal = value;
+                        else delta.tangent = value;
+                    }
+                }
+            }
+            if (!storage(p.morphBuffer, deltas.data(), deltas.size() * sizeof(MorphDelta), "Morph target upload")) return false;
+        }
+        // JOINTS_n/WEIGHTS_n sets are packed into one SSBO so a skin is not
+        // silently reduced to four influences or a fixed uniform bone limit.
+        while (source.attributes.count("JOINTS_" + std::to_string(p.influenceSets))) ++p.influenceSets;
+        for (const auto& attr : source.attributes) {
+            if (attr.first.compare(0, 7, "JOINTS_") == 0 || attr.first.compare(0, 8, "WEIGHTS_") == 0) {
+                bool known = false;
+                for (int set = 0; set < p.influenceSets; ++set)
+                    known = known || attr.first == "JOINTS_" + std::to_string(set) || attr.first == "WEIGHTS_" + std::to_string(set);
+                if (!known) return fail("glTF joint/weight attribute sets must be paired and consecutive");
+            }
+        }
+        if (p.influenceSets) {
+            if (size_t(p.influenceSets) > size_t(maxSsbo) / count / sizeof(Influence)) return fail("Skin influences exceed GPU buffer limit");
+            std::vector<Influence> influences(count * size_t(p.influenceSets));
+            for (int set = 0; set < p.influenceSets; ++set) {
+                const auto jointsName = "JOINTS_" + std::to_string(set), weightsName = "WEIGHTS_" + std::to_string(set);
+                std::vector<float> joints, weights;
+                if (!attribute(model, source.attributes, jointsName.c_str(), 4, count, joints, true) ||
+                    !attribute(model, source.attributes, weightsName.c_str(), 4, count, weights, true)) return false;
+                for (size_t i = 0; i < count; ++i) {
+                    auto& influence = influences[i * size_t(p.influenceSets) + size_t(set)];
+                    for (int c = 0; c < 4; ++c) {
+                        const float j = joints[i * 4 + size_t(c)];
+                        if (j < 0 || j > 65535 || std::floor(j) != j) return fail("Invalid skin joint index");
+                        influence.joints[c] = uint32_t(j); influence.weights[c] = std::max(0.0f, weights[i * 4 + size_t(c)]);
+                        if (influence.weights[c] > 0) p.maximumJoint = std::max(p.maximumJoint, uint32_t(j));
+                    }
+                }
+            }
+            if (!storage(p.influenceBuffer, influences.data(), influences.size() * sizeof(Influence), "Skin influence upload")) return false;
+        }
+        glGenVertexArrays(1, &p.vao); glBindVertexArray(p.vao);
+        glGenBuffers(1, &p.vbo); glBindBuffer(GL_ARRAY_BUFFER, p.vbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
+        glGenBuffers(1, &p.ebo); glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, p.ebo);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, GLsizeiptr(indices.size() * sizeof(uint32_t)), indices.data(), GL_STATIC_DRAW);
+        const std::array<int, 6> sizes = {3, 3, 2, 4, 4, 2};
+        const std::array<size_t, 6> offsets = {offsetof(Vertex, position), offsetof(Vertex, normal), offsetof(Vertex, uv0), offsetof(Vertex, tangent), offsetof(Vertex, color), offsetof(Vertex, uv1)};
+        for (GLuint i = 0; i < sizes.size(); ++i) {
+            glEnableVertexAttribArray(i);
+            glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsets[i]));
+        }
+        glBindVertexArray(0);
+        return checkGl("glTF geometry upload");
+    }
+    bool load(const ModelEntry& entry, const ProjectConfig& cfg) {
+        tinygltf::Model model; tinygltf::TinyGLTF loader; std::string warning, problem;
+        const bool success = endsWith(entry.path, ".gltf") ? loader.LoadASCIIFromFile(&model, &problem, &warning, entry.path) : loader.LoadBinaryFromFile(&model, &problem, &warning, entry.path);
+        if (!success) return fail("Could not load " + entry.path + ": " + problem);
+        if (!warning.empty()) LOGI("%s", warning.c_str());
+        const std::unordered_set<std::string> supported = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_materials_emissive_strength"};
+        for (const auto& extension : model.extensionsRequired)
+            if (!supported.count(extension)) return fail("Required glTF extension is not supported: " + extension);
+        assets.emplace_back();
+        Asset& asset = assets.back();
+        if (!asset.timeline.load(model, cfg.animationIndex, cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
+        asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
+        const std::unordered_set<std::string> terrainNames(entry.wetTerrainNodeNames.begin(), entry.wetTerrainNodeNames.end());
+        for (int index : asset.timeline.order) {
+            auto& terrain = asset.terrainNodes;
+            const auto& node = asset.timeline.nodes[size_t(index)];
+            if (terrainNames.count(node.name) || (node.parent >= 0 && terrain[size_t(node.parent)])) terrain[size_t(index)] = true;
+        }
+        asset.wetMud = entry.wetMudAlbedo.empty() ? white : textureFile(entry.wetMudAlbedo);
+        if (!asset.wetMud) return false;
+        std::vector<GLuint> modelTextures(model.textures.size(), white);
+        std::vector<size_t> remainingImageUses(model.images.size(), 0);
+        for (const auto& texture : model.textures)
+            if (texture.source >= 0 && size_t(texture.source) < remainingImageUses.size())
+                ++remainingImageUses[size_t(texture.source)];
+        for (size_t i = 0; i < model.images.size(); ++i)
+            if (!remainingImageUses[i]) std::vector<unsigned char>().swap(model.images[i].image);
+        for (size_t i = 0; i < model.textures.size(); ++i) {
+            const auto& texture = model.textures[i];
+            if (texture.source < 0 || size_t(texture.source) >= model.images.size()) return fail("Invalid glTF texture source");
+            if (texture.sampler >= 0 && size_t(texture.sampler) >= model.samplers.size()) return fail("Invalid glTF sampler index");
+            auto& image = model.images[size_t(texture.source)];
+            if (image.image.empty()) return fail("glTF image could not be decoded");
+            const auto* sampler = texture.sampler >= 0 ? &model.samplers[size_t(texture.sampler)] : nullptr;
+            if (image.bits == 16) {
+                const size_t pixels = size_t(image.width) * size_t(image.height) * size_t(image.component);
+                if (pixels > image.image.size() / 2) return fail("Truncated 16-bit glTF image");
+                std::vector<unsigned char> converted(pixels);
+                for (size_t k = 0; k < pixels; ++k) converted[k] = uint8_t(gltfruntime::loadNumber<uint16_t>(image.image.data() + k * 2) >> 8u);
+                modelTextures[i] = texture8(converted.data(), image.width, image.height, image.component, sampler);
+            } else {
+                if (image.bits != 8 || size_t(image.width) * size_t(image.height) * size_t(image.component) > image.image.size()) return fail("Unsupported/truncated glTF image pixels");
+                modelTextures[i] = texture8(image.image.data(), image.width, image.height, image.component, sampler);
+            }
+            if (!modelTextures[i]) return false;
+            // The full borewell package has 336 MiB of decoded source images.
+            // Release each after its final texture upload to avoid holding the
+            // entire CPU image set alongside the 448 MiB mipmapped GPU set.
+            if (--remainingImageUses[size_t(texture.source)] == 0)
+                std::vector<unsigned char>().swap(image.image);
+        }
+        asset.meshes.resize(model.meshes.size());
+        // Upload only meshes reachable from the selected scene. Unreferenced
+        // repair leftovers must never appear as a second motor at the origin.
+        std::vector<bool> needed(model.meshes.size(), false);
+        for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0) needed[size_t(node.mesh)] = true;
+        for (size_t i = 0; i < model.meshes.size(); ++i) if (needed[i]) {
+            auto& primitives = asset.meshes[i];
+            primitives.resize(model.meshes[i].primitives.size());
+            for (size_t j = 0; j < primitives.size(); ++j)
+                if (!primitive(model, model.meshes[i].primitives[j], modelTextures, primitives[j])) return false;
+        }
+        for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0 && node.skin >= 0) {
+            const auto& skin = asset.timeline.skins[size_t(node.skin)];
+            if (skin.joints.empty() || skin.joints.size() > size_t(maxSsbo) / sizeof(glm::mat4)) return fail("Invalid or oversized glTF skin");
+            for (const auto& p : asset.meshes[size_t(node.mesh)])
+                if (!p.influenceSets || p.maximumJoint >= skin.joints.size()) return fail("Skin joint attributes do not match the node's skin");
+        }
+        LOGI("Loaded %s: %zu nodes, %zu meshes, %zu animation channels", entry.path.c_str(), asset.timeline.nodes.size(), asset.meshes.size(), asset.timeline.channels.size());
+        return true;
+    }
+    GLint uniform(const char* name) {
+        const auto found = uniformLocations.find(name);
+        if (found != uniformLocations.end()) return found->second;
+        const GLint location = glGetUniformLocation(program, name);
+        uniformLocations.emplace(name, location);
+        return location;
+    }
+    void bindTexture(const char* sampler, const char* transform, const char* uvSet, int unit, const TextureBinding& binding) {
+        glActiveTexture(GL_TEXTURE0 + GLenum(unit)); glBindTexture(GL_TEXTURE_2D, binding.texture);
+        glUniform1i(uniform(sampler), unit);
+        glUniformMatrix3fv(uniform(transform), 1, GL_FALSE, glm::value_ptr(binding.uvTransform));
+        glUniform1i(uniform(uvSet), binding.uvSet);
+    }
+    void render(bool transparent, const ProjectConfig& cfg, const glm::mat4& view,
+                const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
+        if (!program) return;
+        std::vector<Draw> draws;
+        for (auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
+            const auto& node = asset.timeline.nodes[i];
+            if (!node.active || node.mesh < 0) continue;
+            for (auto& primitive : asset.meshes[size_t(node.mesh)]) {
+                if ((primitive.material.alphaMode == 2) != transparent) continue;
+                const glm::vec3 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
+                const glm::vec3 delta = center - camera;
+                draws.push_back(Draw{&asset, &primitive, int(i), glm::dot(delta, delta)});
+            }
+        }
+        if (transparent) std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.distance > b.distance; });
+        glUseProgram(program);
+        glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
+        glDepthMask(transparent ? GL_FALSE : GL_TRUE);
+        if (transparent) { glEnable(GL_BLEND); glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA); glBlendEquation(GL_FUNC_ADD); }
+        else glDisable(GL_BLEND);
+        glUniformMatrix4fv(uniform("uView"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(uniform("uProjection"), 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform3fv(uniform("uCameraPos"), 1, glm::value_ptr(camera));
+        glUniform3fv(uniform("uSunDir"), 1, glm::value_ptr(cfg.sunDir));
+        const glm::vec3 sun = cfg.sunColor * cfg.sunIntensity;
+        glUniform3fv(uniform("uSunColor"), 1, glm::value_ptr(sun));
+        glUniform4fv(uniform("uTerrainBounds"), 1, glm::value_ptr(cfg.terrainBounds));
+        glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, ibl); glUniform1i(uniform("uHdriTex"), 5);
+        glUniform1f(uniform("uEnvironmentMaxLod"), iblMaxLod);
+        glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, wetness ? wetness : dry); glUniform1i(uniform("uWetnessTex"), 6);
+        glUniform1i(uniform("uWetMudAlbedoTex"), 7);
+        for (const auto& draw : draws) {
+            auto& asset = *draw.asset; const auto& p = *draw.primitive;
+            const auto& node = asset.timeline.nodes[size_t(draw.node)]; const auto& m = p.material;
+            const float determinant = glm::determinant(glm::mat3(node.world));
+            // Zero scale is the glTF package's visibility switch. Never invert a
+            // singular normal matrix or send NaNs into a full screen render.
+            if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-16f) continue;
+            const glm::mat3 normal = glm::transpose(glm::inverse(glm::mat3(node.world)));
+            glUniformMatrix4fv(uniform("uModel"), 1, GL_FALSE, glm::value_ptr(node.world));
+            glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
+            glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
+            glFrontFace(determinant < 0 ? GL_CW : GL_CCW);
+            if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+            glUniform1i(uniform("uVertexCount"), p.vertexCount);
+            glUniform1i(uniform("uMorphCount"), p.targetCount);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, p.morphBuffer ? p.morphBuffer : dummyBuffer);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, morphWeights);
+            if (p.targetCount) glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(node.pose.weights.size() * sizeof(float)), node.pose.weights.data(), GL_STREAM_DRAW);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, morphWeights);
+            const bool skinned = node.skin >= 0 && p.influenceSets > 0;
+            glUniform1i(uniform("uInfluenceSets"), skinned ? p.influenceSets : 0);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, p.influenceBuffer ? p.influenceBuffer : dummyBuffer);
+            if (skinned) {
+                const auto& skin = asset.timeline.skins[size_t(node.skin)];
+                const glm::mat4 inverseMesh = glm::inverse(node.world);
+                std::vector<glm::mat4> joints(skin.joints.size());
+                for (size_t i = 0; i < joints.size(); ++i) joints[i] = inverseMesh * asset.timeline.nodes[size_t(skin.joints[i])].world * skin.inverseBind[i];
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, jointMatrices);
+                glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(joints.size() * sizeof(glm::mat4)), joints.data(), GL_STREAM_DRAW);
+            }
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, jointMatrices);
+            bindTexture("uAlbedoTex", "uBaseUvTransform", "uBaseUvSet", 0, m.base);
+            bindTexture("uNormalTex", "uNormalUvTransform", "uNormalUvSet", 1, m.normal);
+            bindTexture("uMetallicRoughnessTex", "uMrUvTransform", "uMrUvSet", 2, m.metallicRoughness);
+            bindTexture("uAoTex", "uAoUvTransform", "uAoUvSet", 3, m.occlusion);
+            bindTexture("uEmissiveTex", "uEmissiveUvTransform", "uEmissiveUvSet", 4, m.emissive);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, asset.wetMud);
+            glUniform1i(uniform("uHasWetMudTexture"), asset.wetMud != white);
+            glUniform4fv(uniform("uBaseColorFactor"), 1, glm::value_ptr(m.baseColor));
+            glUniform3fv(uniform("uEmissiveFactor"), 1, glm::value_ptr(m.emissiveFactor));
+            const glm::vec4 factors(m.metallic, m.roughness, m.normalScale, asset.terrainNodes[size_t(draw.node)] ? 1.0f : 0.0f);
+            glUniform4fv(uniform("uMaterialFactors"), 1, glm::value_ptr(factors));
+            glUniform1f(uniform("uOcclusionStrength"), m.occlusionStrength);
+            glUniform1f(uniform("uAlphaCutoff"), m.alphaCutoff);
+            glUniform1i(uniform("uAlphaMode"), m.alphaMode);
+            glUniform1i(uniform("uUnlit"), m.unlit);
+            glUniform1i(uniform("uHasNormals"), p.hasNormals);
+            glBindVertexArray(p.vao);
+            glDrawElements(p.mode, p.count, GL_UNSIGNED_INT, nullptr);
+        }
+        glBindVertexArray(0);
+        glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
+    }
+};
+
+GltfSceneRenderer::GltfSceneRenderer() : impl_(new Impl) {}
+GltfSceneRenderer::~GltfSceneRenderer() = default;
 
 bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     release();
-    progPbr_ = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("pbr_scene.vert"), cfg.shaderPath("pbr_scene.frag"));
-    if (!progPbr_) return false;
+    auto& state = *impl_;
+    state.error.clear(); state.embeddedCamera = cfg.useEmbeddedCamera;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &state.maxTexture);
+    glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &state.maxSsbo);
+    GLint vertexBlocks = 0; glGetIntegerv(GL_MAX_VERTEX_SHADER_STORAGE_BLOCKS, &vertexBlocks);
+    if (vertexBlocks < 4) return state.fail("GPU requires four vertex storage buffers for animated GLB morphs and skinning");
+    GLint storageBindings = 0; glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &storageBindings);
+    if (storageBindings < 8) return state.fail("GPU requires eight shader storage buffer binding points for the combined scene and water pipeline");
+    state.program = ShaderUtils::linkGraphicsProgram(bundledPbrPath(cfg, "vert"), bundledPbrPath(cfg, "frag"));
+    if (!state.program) return state.fail("Animated glTF shader compilation failed");
+    const unsigned char white[4] = {255, 255, 255, 255}, normal[4] = {128, 128, 255, 255}, dry[4] = {0, 0, 0, 0};
+    state.white = state.texture8(white, 1, 1, 4); state.flatNormal = state.texture8(normal, 1, 1, 4); state.dry = state.texture8(dry, 1, 1, 4);
+    if (!state.white || !state.flatNormal || !state.dry) return false;
+    float skyMaxLod = 0;
+    const std::string sky = !cfg.hdriPath.empty() ? cfg.hdriPath : !cfg.skyPath.empty() ? cfg.skyPath : cfg.iblPath;
+    state.hdri = state.environment(sky, skyMaxLod);
+    if (!state.hdri) return false;
+    state.ibl = state.hdri; state.iblMaxLod = skyMaxLod;
+    if (!cfg.iblPath.empty() && cfg.iblPath != sky) {
+        state.ibl = state.environment(cfg.iblPath, state.iblMaxLod);
+        if (!state.ibl) return false;
+    }
+    const std::array<float, 16> zeros{};
+    if (!state.storage(state.dummyBuffer, zeros.data(), sizeof(zeros), "Empty deformation buffer") ||
+        !state.storage(state.morphWeights, zeros.data(), sizeof(zeros), "Morph weight buffer") ||
+        !state.storage(state.jointMatrices, zeros.data(), sizeof(zeros), "Joint matrix buffer")) return false;
+    state.assets.reserve(cfg.models.size());
+    for (const auto& entry : cfg.models) if (!state.load(entry, cfg)) return false;
+    return state.checkGl("glTF scene initialization");
+}
 
-    unsigned char white[4] = {255, 255, 255, 255};
-    defaultWhiteTex_ = createTexture2D(white, 1, 1, 4);
-    unsigned char flatN[4] = {128, 128, 255, 255};
-    defaultNormalTex_ = createTexture2D(flatN, 1, 1, 4);
-
-    hdriTex_ = loadHdriFile(cfg.hdriPath);
-
-    for (const auto& m : cfg.models) {
-        if (m.isTerrain && !m.wetMudAlbedo.empty()) {
-            wetMudAlbedoTex_ = loadTextureFile(m.wetMudAlbedo);
+void GltfSceneRenderer::updateAnimation(float seconds) {
+    for (auto& asset : impl_->assets) asset.timeline.sample(seconds);
+}
+bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
+    if (!impl_->embeddedCamera) return false;
+    for (const auto& asset : impl_->assets) for (const auto& node : asset.timeline.nodes) if (node.active && node.camera >= 0) {
+        const auto& camera = asset.timeline.cameras[size_t(node.camera)];
+        const glm::vec3 candidatePosition(node.world[3]);
+        const glm::vec3 forward(node.world[2]), up(node.world[1]);
+        if (glm::dot(forward, forward) < 1e-12f || glm::dot(glm::cross(forward, up), glm::cross(forward, up)) < 1e-12f) continue;
+        // glTF cameras look along local -Z with +Y up; inherited node scaling
+        // must not change focal length.
+        const glm::mat4 candidateView = glm::lookAt(candidatePosition, candidatePosition - forward, up);
+        glm::mat4 candidateProjection(0);
+        if (camera.type == "orthographic") {
+            const auto& c = camera.orthographic;
+            if (c.xmag <= 0 || c.ymag <= 0 || c.zfar <= c.znear) continue;
+            candidateProjection[0][0] = float(1.0 / c.xmag); candidateProjection[1][1] = float(1.0 / c.ymag);
+            candidateProjection[2][2] = float(-2.0 / (c.zfar - c.znear));
+            candidateProjection[3][2] = float(-(c.zfar + c.znear) / (c.zfar - c.znear)); candidateProjection[3][3] = 1;
+        } else {
+            const auto& c = camera.perspective;
+            const double ratio = c.aspectRatio > 0 ? c.aspectRatio : double(aspect);
+            if (c.yfov <= 0 || c.yfov >= 3.141592653589793 || c.znear <= 0 || ratio <= 0 || (c.zfar > 0 && c.zfar <= c.znear)) continue;
+            const float f = float(1.0 / std::tan(c.yfov * 0.5));
+            candidateProjection[0][0] = f / float(ratio); candidateProjection[1][1] = f; candidateProjection[2][3] = -1;
+            candidateProjection[2][2] = c.zfar > 0 ? float(-(c.zfar + c.znear) / (c.zfar - c.znear)) : -1;
+            candidateProjection[3][2] = c.zfar > 0 ? float(-2.0 * c.zfar * c.znear / (c.zfar - c.znear)) : float(-2.0 * c.znear);
         }
-        loadGlb(m);
+        position = candidatePosition;
+        view = candidateView;
+        projection = candidateProjection;
+        return true;
     }
-    if (!wetMudAlbedoTex_) wetMudAlbedoTex_ = defaultWhiteTex_;
-    LOGI("Loaded %zu GLB mesh primitives", primitives_.size());
-    return true;
+    return false;
 }
-
-GLuint GltfSceneRenderer::createTexture2D(const unsigned char* data, int w, int h, int comp) {
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    GLenum fmt = (comp == 4) ? GL_RGBA : (comp == 3 ? GL_RGB : GL_RED);
-    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, fmt, w, h, 0, fmt, GL_UNSIGNED_BYTE, data);
-    glGenerateMipmap(GL_TEXTURE_2D);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-    ownedTextures_.push_back(tex);
-    return tex;
+void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
+    impl_->render(false, cfg, view, projection, camera, wetness);
 }
-
-GLuint GltfSceneRenderer::loadTextureFile(const std::string& path) {
-    int w = 0, h = 0, c = 0;
-    unsigned char* px = stbi_load(path.c_str(), &w, &h, &c, 4);
-    if (!px) return 0;
-    GLuint tex = createTexture2D(px, w, h, 4);
-    stbi_image_free(px);
-    return tex;
+void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
+    impl_->render(true, cfg, view, projection, camera, wetness);
 }
-
-GLuint GltfSceneRenderer::loadHdriFile(const std::string& path) {
-    int w = 0, h = 0, c = 0;
-    float* hdr = stbi_loadf(path.c_str(), &w, &h, &c, 3);
-    GLuint tex = 0;
-    glGenTextures(1, &tex);
-    glBindTexture(GL_TEXTURE_2D, tex);
-    if (hdr) {
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, w, h, 0, GL_RGB, GL_FLOAT, hdr);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        stbi_image_free(hdr);
-    } else {
-        float sky[3] = {0.55f, 0.72f, 0.92f};
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB16F, 1, 1, 0, GL_RGB, GL_FLOAT, sky);
-    }
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    ownedTextures_.push_back(tex);
-    return tex;
-}
-
-bool GltfSceneRenderer::loadGlb(const ModelEntry& entry) {
-    tinygltf::Model model;
-    tinygltf::TinyGLTF loader;
-    std::string err, warn;
-    if (!loader.LoadBinaryFromFile(&model, &err, &warn, entry.path)) {
-        LOGE("GLB load failed (%s): %s", entry.path.c_str(), err.c_str());
-        return false;
-    }
-
-    std::vector<GLuint> modelTex(model.textures.size(), defaultWhiteTex_);
-    for (size_t i = 0; i < model.textures.size(); ++i) {
-        int src = model.textures[i].source;
-        if (src >= 0 && src < (int)model.images.size()) {
-            const auto& img = model.images[src];
-            if (!img.image.empty()) {
-                modelTex[i] = createTexture2D(img.image.data(), img.width, img.height, img.component);
-            }
-        }
-    }
-
-    for (const auto& mesh : model.meshes) {
-        for (const auto& prim : mesh.primitives) {
-            auto itPos = prim.attributes.find("POSITION");
-            if (itPos == prim.attributes.end() || prim.indices < 0) continue;
-
-            const auto& accPos = model.accessors[itPos->second];
-            const auto& bvPos = model.bufferViews[accPos.bufferView];
-            const float* posPtr = reinterpret_cast<const float*>(model.buffers[bvPos.buffer].data.data() + bvPos.byteOffset + accPos.byteOffset);
-
-            const float* normPtr = nullptr;
-            if (prim.attributes.count("NORMAL")) {
-                const auto& a = model.accessors[prim.attributes.at("NORMAL")];
-                const auto& bv = model.bufferViews[a.bufferView];
-                normPtr = reinterpret_cast<const float*>(model.buffers[bv.buffer].data.data() + bv.byteOffset + a.byteOffset);
-            }
-            const float* uvPtr = nullptr;
-            if (prim.attributes.count("TEXCOORD_0")) {
-                const auto& a = model.accessors[prim.attributes.at("TEXCOORD_0")];
-                const auto& bv = model.bufferViews[a.bufferView];
-                uvPtr = reinterpret_cast<const float*>(model.buffers[bv.buffer].data.data() + bv.byteOffset + a.byteOffset);
-            }
-            const float* tanPtr = nullptr;
-            if (prim.attributes.count("TANGENT")) {
-                const auto& a = model.accessors[prim.attributes.at("TANGENT")];
-                const auto& bv = model.bufferViews[a.bufferView];
-                tanPtr = reinterpret_cast<const float*>(model.buffers[bv.buffer].data.data() + bv.byteOffset + a.byteOffset);
-            }
-
-            std::vector<VertexPNUT> verts(accPos.count);
-            for (size_t v = 0; v < accPos.count; ++v) {
-                verts[v].px = posPtr[v * 3 + 0];
-                verts[v].py = posPtr[v * 3 + 1];
-                verts[v].pz = posPtr[v * 3 + 2];
-                verts[v].nx = normPtr ? normPtr[v * 3 + 0] : 0.0f;
-                verts[v].ny = normPtr ? normPtr[v * 3 + 1] : 1.0f;
-                verts[v].nz = normPtr ? normPtr[v * 3 + 2] : 0.0f;
-                verts[v].u  = uvPtr ? uvPtr[v * 2 + 0] : 0.0f;
-                verts[v].v  = uvPtr ? uvPtr[v * 2 + 1] : 0.0f;
-                verts[v].tx = tanPtr ? tanPtr[v * 4 + 0] : 1.0f;
-                verts[v].ty = tanPtr ? tanPtr[v * 4 + 1] : 0.0f;
-                verts[v].tz = tanPtr ? tanPtr[v * 4 + 2] : 0.0f;
-                verts[v].tw = tanPtr ? tanPtr[v * 4 + 3] : 1.0f;
-            }
-
-            const auto& accIdx = model.accessors[prim.indices];
-            const auto& bvIdx = model.bufferViews[accIdx.bufferView];
-            const unsigned char* idxData = model.buffers[bvIdx.buffer].data.data() + bvIdx.byteOffset + accIdx.byteOffset;
-            size_t idxElemSize = (accIdx.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT) ? 4 : 2;
-
-            GpuMeshPrimitive gp{};
-            gp.isTerrain = entry.isTerrain;
-            gp.indexCount = (GLsizei)accIdx.count;
-            gp.indexType = (accIdx.componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_INT) ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
-            gp.albedoTex = defaultWhiteTex_;
-            gp.normalTex = defaultNormalTex_;
-            gp.roughnessTex = defaultWhiteTex_;
-            gp.metallicTex = defaultWhiteTex_;
-            gp.aoTex = defaultWhiteTex_;
-
-            if (prim.material >= 0 && prim.material < (int)model.materials.size()) {
-                const auto& mat = model.materials[prim.material];
-                const auto& pbr = mat.pbrMetallicRoughness;
-                if (pbr.baseColorFactor.size() == 4) {
-                    gp.baseColorFactor = glm::vec4(pbr.baseColorFactor[0], pbr.baseColorFactor[1],
-                                                   pbr.baseColorFactor[2], pbr.baseColorFactor[3]);
-                }
-                gp.metallicFactor = (float)pbr.metallicFactor;
-                gp.roughnessFactor = (float)pbr.roughnessFactor;
-                if (pbr.baseColorTexture.index >= 0) gp.albedoTex = modelTex[pbr.baseColorTexture.index];
-                if (pbr.metallicRoughnessTexture.index >= 0) {
-                    gp.roughnessTex = modelTex[pbr.metallicRoughnessTexture.index];
-                    gp.metallicTex = modelTex[pbr.metallicRoughnessTexture.index];
-                }
-                if (mat.normalTexture.index >= 0) gp.normalTex = modelTex[mat.normalTexture.index];
-                if (mat.occlusionTexture.index >= 0) gp.aoTex = modelTex[mat.occlusionTexture.index];
-            }
-
-            glGenVertexArrays(1, &gp.vao);
-            glBindVertexArray(gp.vao);
-            glGenBuffers(1, &gp.vbo);
-            glBindBuffer(GL_ARRAY_BUFFER, gp.vbo);
-            glBufferData(GL_ARRAY_BUFFER, verts.size() * sizeof(VertexPNUT), verts.data(), GL_STATIC_DRAW);
-
-            glGenBuffers(1, &gp.ebo);
-            glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, gp.ebo);
-            glBufferData(GL_ELEMENT_ARRAY_BUFFER, accIdx.count * idxElemSize, idxData, GL_STATIC_DRAW);
-
-            glEnableVertexAttribArray(0);
-            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNUT), (void*)0);
-            glEnableVertexAttribArray(1);
-            glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(VertexPNUT), (void*)(3 * sizeof(float)));
-            glEnableVertexAttribArray(2);
-            glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(VertexPNUT), (void*)(6 * sizeof(float)));
-            glEnableVertexAttribArray(3);
-            glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(VertexPNUT), (void*)(8 * sizeof(float)));
-            glBindVertexArray(0);
-
-            primitives_.push_back(gp);
-        }
-    }
-    return true;
-}
-
-void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& proj,
-                                     const glm::vec3& camPos, GLuint wetnessTex) {
-    glUseProgram(progPbr_);
-    glm::mat4 model(1.0f);
-    glm::mat3 normMat(1.0f);
-    glUniformMatrix4fv(glGetUniformLocation(progPbr_, "uModel"), 1, GL_FALSE, glm::value_ptr(model));
-    glUniformMatrix4fv(glGetUniformLocation(progPbr_, "uView"), 1, GL_FALSE, glm::value_ptr(view));
-    glUniformMatrix4fv(glGetUniformLocation(progPbr_, "uProjection"), 1, GL_FALSE, glm::value_ptr(proj));
-    glUniformMatrix3fv(glGetUniformLocation(progPbr_, "uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normMat));
-    glUniform3fv(glGetUniformLocation(progPbr_, "uCameraPos"), 1, glm::value_ptr(camPos));
-    glUniform3fv(glGetUniformLocation(progPbr_, "uSunDir"), 1, glm::value_ptr(cfg.sunDir));
-    glm::vec3 sunCol = cfg.sunColor * cfg.sunIntensity;
-    glUniform3fv(glGetUniformLocation(progPbr_, "uSunColor"), 1, glm::value_ptr(sunCol));
-    glUniform4fv(glGetUniformLocation(progPbr_, "uTerrainBounds"), 1, glm::value_ptr(cfg.terrainBounds));
-
-    glUniform1i(glGetUniformLocation(progPbr_, "uAlbedoTex"), 0);
-    glUniform1i(glGetUniformLocation(progPbr_, "uNormalTex"), 1);
-    glUniform1i(glGetUniformLocation(progPbr_, "uRoughnessTex"), 2);
-    glUniform1i(glGetUniformLocation(progPbr_, "uMetallicTex"), 3);
-    glUniform1i(glGetUniformLocation(progPbr_, "uAoTex"), 4);
-    glUniform1i(glGetUniformLocation(progPbr_, "uHdriTex"), 5);
-    glUniform1i(glGetUniformLocation(progPbr_, "uWetnessTex"), 6);
-    glUniform1i(glGetUniformLocation(progPbr_, "uWetMudAlbedoTex"), 7);
-
-    glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, hdriTex_);
-    glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, wetnessTex);
-    glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, wetMudAlbedoTex_);
-
-    for (const auto& p : primitives_) {
-        glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, p.albedoTex);
-        glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, p.normalTex);
-        glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, p.roughnessTex);
-        glActiveTexture(GL_TEXTURE3); glBindTexture(GL_TEXTURE_2D, p.metallicTex);
-        glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, p.aoTex);
-
-        glUniform4fv(glGetUniformLocation(progPbr_, "uBaseColorFactor"), 1, glm::value_ptr(p.baseColorFactor));
-        glm::vec4 mf(p.metallicFactor, p.roughnessFactor, 1.0f, p.isTerrain ? 1.0f : 0.0f);
-        glUniform4fv(glGetUniformLocation(progPbr_, "uMaterialFactors"), 1, glm::value_ptr(mf));
-
-        glBindVertexArray(p.vao);
-        glDrawElements(GL_TRIANGLES, p.indexCount, p.indexType, 0);
-    }
-    glBindVertexArray(0);
-}
-
+GLuint GltfSceneRenderer::getHdriTexture() const { return impl_->hdri; }
+const std::string& GltfSceneRenderer::getLastError() const { return impl_->error; }
 void GltfSceneRenderer::release() {
-    for (auto& p : primitives_) {
-        if (p.vao) glDeleteVertexArrays(1, &p.vao);
-        if (p.vbo) glDeleteBuffers(1, &p.vbo);
-        if (p.ebo) glDeleteBuffers(1, &p.ebo);
+    auto& state = *impl_;
+    for (auto& asset : state.assets) for (auto& mesh : asset.meshes) for (auto& primitive : mesh) {
+        if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
+        const std::array<GLuint, 4> buffers = {primitive.vbo, primitive.ebo, primitive.morphBuffer, primitive.influenceBuffer};
+        glDeleteBuffers(GLsizei(buffers.size()), buffers.data());
     }
-    primitives_.clear();
-    if (!ownedTextures_.empty()) {
-        glDeleteTextures((GLsizei)ownedTextures_.size(), ownedTextures_.data());
-        ownedTextures_.clear();
-    }
-    if (progPbr_) { glDeleteProgram(progPbr_); progPbr_ = 0; }
-    defaultWhiteTex_ = defaultNormalTex_ = hdriTex_ = wetMudAlbedoTex_ = 0;
+    state.assets.clear();
+    state.uniformLocations.clear();
+    if (!state.textures.empty()) glDeleteTextures(GLsizei(state.textures.size()), state.textures.data());
+    state.textures.clear();
+    if (state.program) glDeleteProgram(state.program);
+    const std::array<GLuint, 3> buffers = {state.morphWeights, state.jointMatrices, state.dummyBuffer};
+    glDeleteBuffers(GLsizei(buffers.size()), buffers.data());
+    state.program = state.white = state.flatNormal = state.dry = state.hdri = state.ibl = 0;
+    state.morphWeights = state.jointMatrices = state.dummyBuffer = 0;
 }

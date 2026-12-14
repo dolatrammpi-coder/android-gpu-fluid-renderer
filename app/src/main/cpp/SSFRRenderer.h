@@ -9,13 +9,15 @@
 class SSFRRenderer {
 public:
     bool init(const ProjectConfig& cfg, const GpuCapabilities& caps, int width, int height, float fluidScale);
-    void renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
+    bool renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
                      int frameIdx, float timeSec, GLuint targetFbo = 0);
     void release();
+    // CPU submission duration; this is not a hardware GPU timer query.
     float getLastGpuMs() const { return lastGpuMs_; }
+    const std::string& getLastError() const { return lastError_; }
 
 private:
-    void createTargets(const GpuCapabilities& caps);
+    bool createTargets(const GpuCapabilities& caps);
     void destroyTargets();
 
     int width_ = 720, height_ = 1280;
@@ -40,4 +42,6 @@ private:
     GLuint fboComposite_ = 0, texComposite_ = 0, texPrevFrame_ = 0;
 
     float lastGpuMs_ = 0.0f;
+    bool fluidEnabled_ = false;
+    std::string lastError_;
 };

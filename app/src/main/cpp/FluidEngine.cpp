@@ -5,11 +5,23 @@
 #include <cmath>
 #include <chrono>
 #include <android/log.h>
+#include <algorithm>
+#include <limits>
+#include <cstddef>
+
+static_assert(sizeof(SimulationParamsUBO) == 384, "V7 SimulationParams std140 ABI changed");
+static_assert(offsetof(SimulationParamsUBO, colliderCounts) == 368, "V7 UBO member layout changed");
 
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "FluidEngine", __VA_ARGS__)
 
 bool FluidEngine::init(const ProjectConfig& cfg, const GpuCapabilities& caps, int qualityPresetIdx) {
     release();
+    lastError_.clear();
+    if (!cfg.fluidEnabled) return true;
+    if (!caps.supportsCompute || !caps.supportsColorBufferHalfFloat || caps.maxSSBOBindings < 6) {
+        lastError_ = "GPU fluid requires GLES 3.1 compute, six SSBO bindings and floating-point color buffers";
+        return false;
+    }
 
     preset_ = (qualityPresetIdx == 0) ? cfg.presetLow
             : (qualityPresetIdx == 2) ? cfg.presetHigh : cfg.presetMedium;
@@ -24,16 +36,39 @@ bool FluidEngine::init(const ProjectConfig& cfg, const GpuCapabilities& caps, in
 
     if (!progEmit_ || !progSpatialHash_ || !progDensity_ || !progConstraints_ ||
         !progCollision_ || !progIntegrate_ || !progWetness_) {
+        lastError_ = "A fluid compute shader failed to compile or link; see FluidShader in logcat";
+        release();
         return false;
     }
 
     glm::vec3 ext = cfg.domainMax - cfg.domainMin;
-    gridDim_ = glm::ivec3(
-        std::max(8, (int)std::ceil(ext.x / cfg.cellSize)),
-        std::max(8, (int)std::ceil(ext.y / cfg.cellSize)),
-        std::max(8, (int)std::ceil(ext.z / cfg.cellSize))
-    );
-    uint32_t totalCells = uint32_t(gridDim_.x * gridDim_.y * gridDim_.z);
+    for (int i = 0; i < 3; ++i) {
+        const double n = std::ceil(double(ext[i]) / double(cfg.cellSize));
+        if (!(n > 0.0 && n < 2147483647.0) || cfg.cellSize <= 0.0f) {
+            lastError_ = "Invalid fluid domain or cell size";
+            release();
+            return false;
+        }
+        gridDim_[i] = std::max(8, int(n));
+    }
+    GLint64 maxBlockBytes = 0;
+    glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &maxBlockBytes);
+    const double cellCount = double(gridDim_.x) * double(gridDim_.y) * double(gridDim_.z);
+    if (cellCount > double(std::numeric_limits<int>::max()) || maxBlockBytes <= 0) {
+        lastError_ = "Fluid grid exceeds this GPU's storage-buffer limit";
+        release();
+        return false;
+    }
+    const uint64_t cells64 = uint64_t(cellCount);
+    if (cfg.maxParticlesPerCell <= 0 || cells64 > uint64_t(std::numeric_limits<int>::max()) ||
+        cells64 * uint64_t(cfg.maxParticlesPerCell) * sizeof(uint32_t) > uint64_t(maxBlockBytes) ||
+        uint64_t(preset_.primaryParticles) * 64 > uint64_t(maxBlockBytes) ||
+        uint64_t(preset_.splashParticles) * 32 > uint64_t(maxBlockBytes)) {
+        lastError_ = "Fluid grid/particle buffers exceed this GPU's storage-buffer limit";
+        release();
+        return false;
+    }
+    const uint32_t totalCells = uint32_t(cells64);
 
     glGenBuffers(1, &uboParams_);
     glBindBuffer(GL_UNIFORM_BUFFER, uboParams_);
@@ -67,10 +102,15 @@ bool FluidEngine::init(const ProjectConfig& cfg, const GpuCapabilities& caps, in
     glBufferData(GL_SHADER_STORAGE_BUFFER, splashZeros.size() * sizeof(float), splashZeros.data(), GL_DYNAMIC_DRAW);
 
     // Terrain heightfield texture
-    loadTerrainHeightfield(cfg.terrainHeightfieldPath);
+    if (!loadTerrainHeightfield(cfg.terrainHeightfieldPath)) { release(); return false; }
 
     // Persistent GPU wetness + shallow-water ping-pong textures
     wetnessRes_ = cfg.wetnessRes;
+    if (wetnessRes_ < 1 || wetnessRes_ > caps.maxTextureSize) {
+        lastError_ = "Wetness map resolution exceeds the GPU texture limit";
+        release();
+        return false;
+    }
     glGenTextures(2, wetnessTex_);
     for (int i = 0; i < 2; ++i) {
         glBindTexture(GL_TEXTURE_2D, wetnessTex_[i]);
@@ -82,19 +122,31 @@ bool FluidEngine::init(const ProjectConfig& cfg, const GpuCapabilities& caps, in
     }
 
     reset();
+    const GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        lastError_ = "GPU fluid allocation failed (OpenGL error " + std::to_string(error) + ")";
+        release();
+        return false;
+    }
     LOGI("FluidEngine initialized: %u fluid + %u splash particles, grid %dx%dx%d",
          preset_.primaryParticles, preset_.splashParticles, gridDim_.x, gridDim_.y, gridDim_.z);
     return true;
 }
 
-void FluidEngine::loadTerrainHeightfield(const std::string& path) {
+bool FluidEngine::loadTerrainHeightfield(const std::string& path) {
     int w = 0, h = 0, ch = 0;
-    unsigned char* data = stbi_load(path.c_str(), &w, &h, &ch, 1);
+    unsigned char* data = path.empty() ? nullptr : stbi_load(path.c_str(), &w, &h, &ch, 1);
+    if (!path.empty() && !data) {
+        lastError_ = "Could not decode terrain heightfield: " + path;
+        return false;
+    }
     glGenTextures(1, &terrainHeightTex_);
     glBindTexture(GL_TEXTURE_2D, terrainHeightTex_);
     if (data) {
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, w, h, 0, GL_RED, GL_UNSIGNED_BYTE, data);
         stbi_image_free(data);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
     } else {
         unsigned char flat = 128;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, 1, 1, 0, GL_RED, GL_UNSIGNED_BYTE, &flat);
@@ -103,11 +155,18 @@ void FluidEngine::loadTerrainHeightfield(const std::string& path) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return true;
 }
 
 void FluidEngine::reset() {
     simTime_ = 0.0f;
     wetnessReadIdx_ = 0;
+    lastSimMs_ = 0.0f;
+    if (ssboCounters_) {
+        const uint32_t counters[4] = {0, 0, 0, 0};
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboCounters_);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(counters), counters);
+    }
     if (ssboParticles_) {
         std::vector<float> z(preset_.primaryParticles * 16, 0.0f);
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, ssboParticles_);
@@ -135,10 +194,20 @@ void FluidEngine::uploadUbo(const SimulationParamsUBO& ubo) {
 }
 
 void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameDt) {
+    lastSimMs_ = 0.0f;
+    if (!cfg.fluidEnabled || !uboParams_) return;
+    // Derive local shader time from the authored global frame clock, including late starts.
+    // A frame straddling start_seconds integrates only its active fraction.
+    const float globalStart = std::max(float(frameIdx) * frameDt, cfg.fluidStartSec);
+    const float globalEnd = float(frameIdx + 1) * frameDt;
+    if (globalEnd <= globalStart) return;
+    const float activeDt = globalEnd - globalStart;
+    simTime_ = globalStart - cfg.fluidTimeOffsetSec;
+    const int localFrameIndex = std::max(0, int(std::floor(simTime_ / frameDt + 1.0e-3f)));
     auto t0 = std::chrono::steady_clock::now();
 
     int substeps = std::max(1, preset_.substepsPerFrame);
-    float subDt = frameDt / float(substeps);
+    float subDt = activeDt / float(substeps);
     uint32_t groupsFluid = (preset_.primaryParticles + 127u) / 128u;
     uint32_t groupsSplash = (preset_.splashParticles + 127u) / 128u;
     uint32_t totalCells = uint32_t(gridDim_.x * gridDim_.y * gridDim_.z);
@@ -153,6 +222,7 @@ void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameD
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, terrainHeightTex_);
 
+    SimulationParamsUBO wetnessUbo{};
     for (int s = 0; s < substeps; ++s) {
         simTime_ += subDt;
         bool emitActive = true;
@@ -189,7 +259,7 @@ void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameD
         for (int i = 0; i < nStones; ++i) {
             ubo.stoneColliders[i] = glm::vec4(cfg.stones[i].center, cfg.stones[i].radius);
         }
-        ubo.colliderCounts = glm::ivec4(nStones, 0, frameIdx * substeps + s, 0);
+        ubo.colliderCounts = glm::ivec4(nStones, 0, localFrameIndex * substeps + s, 0);
 
         // 1. Emit & recycle
         uploadUbo(ubo);
@@ -239,9 +309,14 @@ void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameD
             glDispatchCompute(groupsSplash, 1, 1);
             glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
         }
+        wetnessUbo = ubo;
     }
 
     // 5. Persistent GPU soil wetness & shallow-water runoff pass (once per rendered frame)
+    // This shader runs once per output frame, so deposition and runoff need the full
+    // active frame duration rather than the last PBF substep (V7 consumes dt directly).
+    wetnessUbo.dt = activeDt;
+    uploadUbo(wetnessUbo);
     int writeIdx = 1 - wetnessReadIdx_;
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, terrainHeightTex_);

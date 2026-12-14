@@ -12,12 +12,12 @@ android {
         applicationId = "com.fluidrenderer.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-std=c++17", "-O3", "-fno-exceptions", "-ffast-math")
+                cppFlags += listOf("-std=c++17", "-O3", "-fno-exceptions")
                 arguments += listOf("-DANDROID_STL=c++_shared")
             }
         }
@@ -33,6 +33,9 @@ android {
         }
         debug {
             isDebuggable = true
+            // CI's temporary debug signing key can differ from older APKs.
+            // Install the review build alongside the existing app without deleting projects.
+            applicationIdSuffix = ".unified"
         }
     }
 
@@ -63,4 +66,6 @@ dependencies {
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

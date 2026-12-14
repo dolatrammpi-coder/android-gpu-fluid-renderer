@@ -66,9 +66,15 @@ void main() {
         return;
     }
 
+    // Filtering may expand a silhouette across an opaque edge; recheck depth after filtering.
+    if (depth >= linearizeSceneDepth(texture(uSceneDepthTex, vUV).r)) {
+        outColor = vec4(bgScene, 1.0);
+        return;
+    }
+
     // Pass 5: Reconstruct 3D view-space position & edge-preserving surface normal
     vec3 P = reconstructViewPos(vUV, depth);
-    vec2 px = 1.0 / uScreenSize;
+    vec2 px = 1.0 / vec2(textureSize(uFluidDepthTex, 0));
 
     float dR = texture(uFluidDepthTex, vUV + vec2(px.x, 0.0)).r;
     float dL = texture(uFluidDepthTex, vUV - vec2(px.x, 0.0)).r;
@@ -83,7 +89,8 @@ void main() {
     vec3 dyD = (dD > 0.0 && dD < DEPTH_FAR) ? (P - reconstructViewPos(vUV - vec2(0.0, px.y), dD)) : vec3(1e3);
     vec3 dy  = (abs(dyU.z) < abs(dyD.z)) ? dyU : dyD;
 
-    vec3 N = normalize(cross(dx, dy));
+    vec3 crossed = cross(dx, dy);
+    vec3 N = dot(crossed, crossed) > 1e-10 ? normalize(crossed) : vec3(0.0, 0.0, 1.0);
     if (N.z < 0.0) N = -N;
 
     // Subtle high-frequency surface normal micro-ripples for natural turbulent stream look

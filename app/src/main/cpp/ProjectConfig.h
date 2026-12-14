@@ -1,5 +1,6 @@
 #pragma once
 #include <glm/glm.hpp>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,9 @@ struct ModelEntry {
     std::string path;
     bool isTerrain = false;
     std::string wetMudAlbedo;
+    glm::mat4 modelTransform{1.0f};
+    std::vector<std::string> disabledNodeNames;
+    std::vector<std::string> wetTerrainNodeNames;
 };
 
 struct StoneCollider {
@@ -44,9 +48,21 @@ struct ProjectConfig {
     int defaultFps = 30;
     float durationSec = 5.0f;
     int totalFrames = 150;
+    bool fluidEnabled = true;
+    bool useEmbeddedCamera = false;
+    int animationIndex = 0;
+    bool loopAnimation = false;
+    // Scene animation uses absolute seconds. Fluid timeline keys/shader time use
+    // seconds relative to fluidTimeOffsetSec, so existing outlet projects retain
+    // their timing when embedded in a longer animated GLB project.
+    float fluidStartSec = 0.0f;
+    float fluidEndSec = 5.0f;
+    float fluidTimeOffsetSec = 0.0f;
 
     // Environment
     std::string hdriPath;
+    std::string iblPath;
+    std::string skyPath;
     glm::vec3 sunDir{0.52f, 0.74f, 0.42f};
     glm::vec3 sunColor{1.0f, 0.96f, 0.89f};
     float sunIntensity = 3.4f;
@@ -117,4 +133,8 @@ struct ProjectConfig {
     void evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov) const;
     void evaluateEmitter(float timeSec, bool& outActive, float& outFlowScale) const;
     std::string shaderPath(const std::string& filename) const;
+    const std::string& getLastError() const { return lastError_; }
+
+private:
+    std::string lastError_;
 };

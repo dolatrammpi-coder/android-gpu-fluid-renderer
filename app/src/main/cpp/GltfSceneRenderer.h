@@ -16,15 +16,15 @@ public:
     GltfSceneRenderer& operator=(const GltfSceneRenderer&) = delete;
 
     bool init(const ProjectConfig& cfg);
-    void updateAnimation(float timeSec);
+    bool updateAnimation(const ProjectConfig& cfg, float timeSec);
     bool getCamera(float aspect, glm::mat4& view, glm::mat4& projection,
                    glm::vec3& cameraPosition) const;
     void renderOpaque(const ProjectConfig&, const glm::mat4& view,
                       const glm::mat4& projection, const glm::vec3& cameraPosition,
-                      GLuint wetnessTexture);
+                      GLuint wetnessTexture, float clayProgress = 1.0f);
     void renderTransparent(const ProjectConfig&, const glm::mat4& view,
                            const glm::mat4& projection, const glm::vec3& cameraPosition,
-                           GLuint wetnessTexture);
+                           GLuint wetnessTexture, float clayProgress = 1.0f);
     GLuint getHdriTexture() const;
     const std::string& getLastError() const;
     void release();

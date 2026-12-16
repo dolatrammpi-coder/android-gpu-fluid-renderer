@@ -1,27 +1,331 @@
 #include "ProjectConfig.h"
 #include "json.hpp"
-#include <fstream>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
-#include <android/log.h>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <sstream>
+#include <sys/stat.h>
 
 using json = nlohmann::json;
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "ProjectConfig", __VA_ARGS__)
 
-static bool loadJson(const std::string& path, json& out) {
-    std::ifstream f(path);
-    if (!f.is_open()) {
-        LOGE("Cannot open JSON: %s", path.c_str());
-        return false;
-    }
-    out = json::parse(f, nullptr, false);
-    return !out.is_discarded();
+namespace {
+const json kEmpty;
+const json& member(const json& value, const char* key) {
+    if (!value.is_object()) return kEmpty;
+    auto it = value.find(key);
+    return it == value.end() ? kEmpty : *it;
+}
+bool exists(const std::string& path) {
+    struct stat st{};
+    return stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
-static glm::vec3 readVec3(const json& j, const glm::vec3& def) {
-    if (j.is_array() && j.size() >= 3) {
-        return glm::vec3(j[0].get<float>(), j[1].get<float>(), j[2].get<float>());
+// The Android build disables C++ exceptions. Check types before asking json for
+// values: malformed packages must return an error, never call abort().
+struct Reader {
+    std::string root;
+    std::string error;
+    void fail(const std::string& message) { if (error.empty()) error = message; }
+    bool ok() const { return error.empty(); }
+    float number(const json& j, const char* key, float def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        if (!v.is_number()) { fail(std::string(key) + " must be a number"); return def; }
+        double d = v.get<double>();
+        if (!std::isfinite(d) || std::abs(d) > std::numeric_limits<float>::max()) {
+            fail(std::string(key) + " must be finite"); return def;
+        }
+        return static_cast<float>(d);
     }
-    return def;
+    int integer(const json& j, const char* key, int def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        if (!v.is_number()) { fail(std::string(key) + " must be an integer"); return def; }
+        double d = v.get<double>();
+        if (!std::isfinite(d) || d != std::floor(d) || d < std::numeric_limits<int>::min() || d > std::numeric_limits<int>::max()) {
+            fail(std::string(key) + " is not a supported integer"); return def;
+        }
+        return static_cast<int>(d);
+    }
+    bool boolean(const json& j, const char* key, bool def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        if (!v.is_boolean()) { fail(std::string(key) + " must be true or false"); return def; }
+        return v.get<bool>();
+    }
+    std::string text(const json& j, const char* key, const std::string& def = "") {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        if (!v.is_string()) { fail(std::string(key) + " must be text"); return def; }
+        return v.get<std::string>();
+    }
+    bool object(const json& j, const std::string& label, bool required = false) {
+        if (j.is_null() && !required) return false;
+        if (!j.is_object()) { fail(label + " must be an object"); return false; }
+        return true;
+    }
+    bool values(const json& v, const std::string& label, float* dst, size_t count) {
+        if (!v.is_array() || v.size() != count) { fail(label + " must have " + std::to_string(count) + " numbers"); return false; }
+        for (size_t i = 0; i < count; ++i) {
+            if (!v[i].is_number()) { fail(label + " must contain numbers"); return false; }
+            double d = v[i].get<double>();
+            if (!std::isfinite(d) || std::abs(d) > std::numeric_limits<float>::max()) {
+                fail(label + " must contain finite numbers"); return false;
+            }
+            dst[i] = static_cast<float>(d);
+        }
+        return true;
+    }
+    glm::vec2 vec2(const json& j, const char* key, glm::vec2 def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        float x[2];
+        return values(v, key, x, 2) ? glm::vec2(x[0], x[1]) : def;
+    }
+    glm::vec3 vec3(const json& j, const char* key, glm::vec3 def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        float x[3];
+        return values(v, key, x, 3) ? glm::vec3(x[0], x[1], x[2]) : def;
+    }
+    glm::vec3 direction(const json& j, const char* key, glm::vec3 def) {
+        auto v = vec3(j, key, def);
+        float length = glm::length(v);
+        if (!(length > 1e-6f)) { fail(std::string(key) + " cannot be zero"); return def; }
+        return v / length;
+    }
+    std::vector<std::string> names(const json& j, const char* key) {
+        std::vector<std::string> result;
+        const auto& v = member(j, key);
+        if (v.is_null()) return result;
+        if (!v.is_array()) { fail(std::string(key) + " must be an array of node names"); return result; }
+        for (const auto& name : v) {
+            if (!name.is_string() || name.get<std::string>().empty()) { fail(std::string(key) + " contains an invalid node name"); continue; }
+            result.push_back(name.get<std::string>());
+        }
+        return result;
+    }
+    std::string path(const std::string& rel, bool required = true) {
+        if (rel.empty()) { if (required) fail("A required asset path is empty"); return ""; }
+        if (rel[0] == '/' || rel.find('\\') != std::string::npos || rel.find(':') != std::string::npos || rel.find('\0') != std::string::npos) {
+            fail("Only project-relative asset paths are supported: " + rel); return "";
+        }
+        std::istringstream parts(rel);
+        std::string part;
+        while (std::getline(parts, part, '/')) {
+            if (part == ".." || part.empty()) { fail("Unsafe project path: " + rel); return ""; }
+        }
+        std::string full = root + "/" + rel;
+        if (required && !exists(full)) fail("Missing project file: " + rel);
+        return full;
+    }
+    bool load(const std::string& rel, json& out, bool required) {
+        out = json::object();
+        const auto full = path(rel, required);
+        if (full.empty() || !exists(full)) return false;
+        std::ifstream f(full, std::ios::binary | std::ios::ate);
+        auto length = f.tellg();
+        if (!f || length < 0 || length > 4 * 1024 * 1024) { fail("JSON file is unreadable or exceeds 4 MiB: " + rel); return false; }
+        f.seekg(0);
+        out = json::parse(f, nullptr, false);
+        if (out.is_discarded() || !out.is_object()) { fail("Invalid JSON object: " + rel); out = json::object(); return false; }
+        return true;
+    }
+    std::string file(const json& j, const char* key, const std::string& def = "", bool required = false) {
+        auto rel = text(j, key, def);
+        return rel.empty() && !required ? "" : path(rel, true);
+    }
+    glm::mat4 transform(const json& j) {
+        const json& nested = member(j, "transform");
+        const json& t = nested.is_object() ? nested : j;
+        const json& matrix = nested.is_array() ? nested : member(t, "matrix");
+        if (!nested.is_null() && !nested.is_array() && !nested.is_object()) fail("transform must be a matrix or an object");
+        if (!matrix.is_null()) {
+            float v[16];
+            if (!values(matrix, "matrix", v, 16)) return glm::mat4(1.0f);
+            glm::mat4 m(1.0f);
+            for (int c = 0; c < 4; ++c) for (int r = 0; r < 4; ++r) m[c][r] = v[c * 4 + r];
+            return m;
+        }
+        auto translation = vec3(t, "translation", vec3(t, "position", glm::vec3(0.0f)));
+        auto scale = vec3(t, "scale", glm::vec3(1.0f));
+        glm::quat rotation(1.0f, 0.0f, 0.0f, 0.0f);
+        if (!member(t, "rotation_deg").is_null()) {
+            auto degrees = vec3(t, "rotation_deg", glm::vec3(0));
+            rotation = glm::quat(glm::radians(degrees));
+        }
+        if (!member(t, "rotation").is_null()) {
+            float v[4];
+            if (values(member(t, "rotation"), "rotation", v, 4)) {
+                rotation = glm::quat(v[3], v[0], v[1], v[2]);
+                if (glm::length(rotation) < 1e-6f) { fail("rotation quaternion cannot be zero"); rotation = glm::quat(1, 0, 0, 0); }
+                else rotation = glm::normalize(rotation);
+            }
+        }
+        return glm::translate(glm::mat4(1), translation) * glm::mat4_cast(rotation) * glm::scale(glm::mat4(1), scale);
+    }
+};
+
+void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
+    if (!r.object(e, "environment")) return;
+    cfg.hdriPath = r.file(e, "hdri", "", false);
+    cfg.iblPath = r.file(e, "ibl", "", false);
+    cfg.skyPath = r.file(e, "sky", "", false);
+    cfg.sunDir = r.direction(e, "sun_direction", cfg.sunDir);
+    cfg.sunColor = r.vec3(e, "sun_color", cfg.sunColor);
+    cfg.sunIntensity = r.number(e, "sun_intensity", cfg.sunIntensity);
+    cfg.exposure = r.number(e, "exposure", cfg.exposure);
+}
+
+void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
+    if (!r.object(c, "cinema")) return;
+    cfg.dofEnabled = r.boolean(c, "dof_enabled", cfg.dofEnabled);
+    cfg.dofFocusDistance = r.number(c, "dof_focus_distance", cfg.dofFocusDistance);
+    cfg.dofAperture = r.number(c, "dof_aperture", cfg.dofAperture);
+    cfg.dofMaxBlurPx = r.number(c, "dof_max_blur_px", cfg.dofMaxBlurPx);
+    cfg.bloomEnabled = r.boolean(c, "bloom_enabled", cfg.bloomEnabled);
+    cfg.bloomThreshold = r.number(c, "bloom_threshold", cfg.bloomThreshold);
+    cfg.bloomIntensity = r.number(c, "bloom_intensity", cfg.bloomIntensity);
+    cfg.bloomRadius = r.number(c, "bloom_radius", cfg.bloomRadius);
+    cfg.vignetteStrength = r.number(c, "vignette", cfg.vignetteStrength);
+    cfg.clayRevealEnabled = r.boolean(c, "clay_reveal_enabled", cfg.clayRevealEnabled);
+    cfg.clayProgress = r.number(c, "clay_progress", cfg.clayProgress);
+    cfg.clayColor = r.vec3(c, "clay_color", cfg.clayColor);
+    cfg.clayRoughness = r.number(c, "clay_roughness", cfg.clayRoughness);
+    cfg.revealAxis = r.direction(c, "reveal_axis", cfg.revealAxis);
+    cfg.revealRange = r.vec2(c, "reveal_range", cfg.revealRange);
+    cfg.revealEdgeColor = r.vec3(c, "reveal_edge_color", cfg.revealEdgeColor);
+    cfg.revealEdgeWidth = r.number(c, "reveal_edge_width", cfg.revealEdgeWidth);
+    if (cfg.dofFocusDistance < 0 || cfg.dofAperture < 0 || cfg.dofMaxBlurPx < 0 || cfg.dofMaxBlurPx > 64)
+        r.fail("Invalid cinema DoF settings");
+    if (cfg.bloomThreshold < 0 || cfg.bloomIntensity < 0 || cfg.bloomRadius < 0 || cfg.vignetteStrength < 0 || cfg.vignetteStrength > 2.0f)
+        r.fail("Invalid cinema bloom or vignette settings");
+    if (cfg.clayProgress < 0 || cfg.clayProgress > 1 || cfg.clayRoughness < 0.045f || cfg.clayRoughness > 1.0f || cfg.revealEdgeWidth <= 0)
+        r.fail("Invalid cinema clay reveal settings");
+}
+
+void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
+    if (models.is_null()) return;
+    if (!models.is_array()) { r.fail("models must be an array"); return; }
+    for (const auto& m : models) {
+        if (!r.object(m, "model", true)) continue;
+        ModelEntry model;
+        model.id = r.text(m, "id");
+        model.path = r.file(m, "path", "", true);
+        model.isTerrain = r.boolean(m, "is_terrain", false);
+        model.wetMudAlbedo = r.file(m, "wet_mud_albedo");
+        model.modelTransform = r.transform(m);
+        model.visibleFrom = r.number(m, "visible_from", 0);
+        model.visibleUntil = r.number(m, "visible_until", 1e9f);
+        model.animationStart = r.number(member(m, "animation"), "start_seconds", model.visibleFrom);
+        if(model.visibleFrom<0 || model.visibleUntil<=model.visibleFrom || model.animationStart<0)
+            r.fail("Invalid model time window");
+        model.disabledNodeNames = r.names(m, "disabled_node_names");
+        model.wetTerrainNodeNames = r.names(m, "terrain_nodes");
+        cfg.models.push_back(std::move(model));
+    }
+}
+
+void readKeys(Reader& r, const json& timeline, ProjectConfig& cfg, bool cameras) {
+    const auto& camera = member(timeline, "camera_keyframes");
+    if (cameras && !camera.is_null()) {
+        if (!camera.is_array()) r.fail("camera_keyframes must be an array");
+        else for (const auto& k : camera) {
+            if (!r.object(k, "camera keyframe", true)) continue;
+            CameraKeyframe key;
+            key.time = r.number(k, "time", 0);
+            key.position = r.vec3(k, "position", key.position);
+            key.target = r.vec3(k, "target", key.target);
+            key.fovDeg = r.number(k, "fov_deg", key.fovDeg);
+            key.orthoHeight = r.number(k,"ortho_height",0.0f);
+            key.cut = r.boolean(k,"cut",false);
+            key.focusDistance = r.number(k, "focus_distance", 0.0f);
+            key.aperture = r.number(k, "aperture", -1.0f);
+            if(key.orthoHeight<0 || key.focusDistance<0) r.fail("ortho_height and focus_distance cannot be negative");
+            if (key.time < 0 || key.fovDeg <= 1 || key.fovDeg >= 179 || glm::length(key.position - key.target) < 1e-6f) r.fail("Invalid camera keyframe time, direction or field of view");
+            cfg.cameraKeys.push_back(key);
+        }
+    }
+    const auto& cinema = member(timeline, "cinema_keyframes");
+    if (!cinema.is_null()) {
+        if (!cinema.is_array()) r.fail("cinema_keyframes must be an array");
+        else for (const auto& k : cinema) {
+            if (!r.object(k, "cinema keyframe", true)) continue;
+            CinemaKeyframe key;
+            key.time = r.number(k, "time", 0);
+            key.focusDistance = r.number(k, "focus_distance", -1.0f);
+            key.aperture = r.number(k, "aperture", -1.0f);
+            key.bloomIntensity = r.number(k, "bloom_intensity", -1.0f);
+            key.clayProgress = r.number(k, "clay_progress", -1.0f);
+            key.cut = r.boolean(k, "cut", false);
+            if (key.time < 0) r.fail("Cinema keyframe time must be non-negative");
+            if (key.clayProgress > 1.0f) r.fail("Cinema clay_progress must be <= 1.0");
+            cfg.cinemaKeys.push_back(key);
+        }
+    }
+    const auto& emitter = member(timeline, "emitter_keyframes");
+    if (!emitter.is_null()) {
+        if (!emitter.is_array()) r.fail("emitter_keyframes must be an array");
+        else for (const auto& k : emitter) {
+            if (!r.object(k, "emitter keyframe", true)) continue;
+            EmitterKeyframe key;
+            key.time = r.number(k, "time", 0);
+            key.active = r.boolean(k, "active", true);
+            key.flowScale = r.number(k, "flow_scale", 1);
+            if (key.time < 0 || key.flowScale < 0) r.fail("Emitter times and flow_scale must be non-negative");
+            cfg.emitterKeys.push_back(key);
+        }
+    }
+    std::stable_sort(cfg.cameraKeys.begin(), cfg.cameraKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+    std::stable_sort(cfg.cinemaKeys.begin(), cfg.cinemaKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+    std::stable_sort(cfg.emitterKeys.begin(), cfg.emitterKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+}
+
+void readOutput(Reader& r, const json& o, ProjectConfig& cfg, bool legacy) {
+    if (!r.object(o, legacy ? "output" : "output_defaults")) return;
+    cfg.defaultWidth = r.integer(o, "width", cfg.defaultWidth);
+    int portraitHeight = static_cast<int>(std::lround(cfg.defaultWidth * 16.0 / 9.0));
+    if (portraitHeight % 2) ++portraitHeight;
+    cfg.defaultHeight = r.integer(o, "height", legacy ? portraitHeight : cfg.defaultHeight);
+    cfg.defaultFps = r.integer(o, "fps", cfg.defaultFps);
+    const char* secondsKey = legacy ? "seconds" : "duration_seconds";
+    cfg.durationSec = r.number(o, secondsKey, cfg.durationSec);
+    if (member(o, secondsKey).is_null() && !member(o, "total_frames").is_null()) {
+        int frames = r.integer(o, "total_frames", cfg.totalFrames);
+        if (cfg.defaultFps > 0) cfg.durationSec = float(frames) / cfg.defaultFps;
+    }
+}
+
+void readPreset(Reader& r, const json& p, QualityPreset& preset) {
+    if (!r.object(p, "quality preset")) return;
+    int primary = r.integer(p, "primary_particles", static_cast<int>(preset.primaryParticles));
+    int splash = r.integer(p, "splash_particles", r.integer(p, "secondary_splash_particles", static_cast<int>(preset.splashParticles)));
+    if (primary < 1 || primary > 200000 || splash < 0 || splash > 100000) r.fail("Particle count exceeds supported preset limits");
+    else { preset.primaryParticles = static_cast<uint32_t>(primary); preset.splashParticles = static_cast<uint32_t>(splash); }
+    preset.fluidBufferScale = r.number(p, "fluid_buffer_scale", preset.fluidBufferScale);
+    preset.solverIterations = r.integer(p, "solver_iterations", preset.solverIterations);
+    preset.substepsPerFrame = r.integer(p, "substeps_per_frame", preset.substepsPerFrame);
+    if (preset.fluidBufferScale < .125f || preset.fluidBufferScale > 1 || preset.solverIterations < 1 || preset.solverIterations > 32 || preset.substepsPerFrame < 1 || preset.substepsPerFrame > 32) r.fail("Invalid fluid quality preset");
+}
+
+std::string entry(Reader& r, const json& entries, const char* name, const std::string& fallback) {
+    // Real Water ZIPs use conventional names; entry_files may override them.
+    auto value = member(entries, name);
+    if (value.is_null()) value = member(entries, (std::string(name) + "_json").c_str());
+    if (value.is_null()) return fallback;
+    if (!value.is_string()) { r.fail(std::string("entry_files.") + name + " must be text"); return fallback; }
+    return value.get<std::string>();
+}
+void validateFileMap(Reader& r, const json& map, const char* name) {
+    if (!r.object(map, name)) return;
+    for (auto it = map.begin(); it != map.end(); ++it) {
+        if (!it.value().is_string()) r.fail(std::string(name) + "." + it.key() + " must be a relative file path");
+        else r.path(it.value().get<std::string>());
+    }
+}
 }
 
 std::string ProjectConfig::shaderPath(const std::string& filename) const {
@@ -29,204 +333,280 @@ std::string ProjectConfig::shaderPath(const std::string& filename) const {
 }
 
 bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
+    *this = ProjectConfig{};
     rootDir = projectDir;
-    json manifest, scene, timeline, emitter, sim, col, wmat, wet;
-    if (!loadJson(rootDir + "/manifest.json", manifest)) return false;
+    Reader r{rootDir, ""};
+    const bool legacy = exists(rootDir + "/project.json");
+    json manifest, scene, timeline, water, entries;
+    if (legacy) {
+        if (!r.load("project.json", manifest, true)) { lastError_ = r.error; return false; }
+        if (r.integer(manifest, "version", 1) != 1) r.fail("Unsupported project.json version (expected 1)");
+        projectName = r.text(manifest, "name", r.text(manifest, "project_name", "Animated GLB Project"));
+        fluidEnabled = false;
+        useEmbeddedCamera = r.boolean(manifest, "use_embedded_camera", true);
+        animationIndex = r.integer(manifest, "animation_index", 0);
+        loopAnimation = r.boolean(manifest, "loop_animation", false);
+        readOutput(r, member(manifest, "output"), *this, true);
+        readEnvironment(r, member(manifest, "environment"), *this);
+        readCinema(r, member(manifest, "cinema"), *this);
+        ModelEntry model;
+        model.id = "animated_scene";
+        model.path = r.file(manifest, "renderAsset", "", true);
+        model.modelTransform = r.transform(manifest);
+        model.disabledNodeNames = r.names(manifest, "disabled_node_names");
+        models.push_back(std::move(model));
+        water = member(manifest, "water");
+        if (r.object(water, "water")) {
+            fluidEnabled = r.boolean(water, "enabled", false);
+            if (fluidEnabled) {
+                auto disabled = r.names(water, "disable_baked_nodes");
+                models[0].disabledNodeNames.insert(models[0].disabledNodeNames.end(), disabled.begin(), disabled.end());
+                models[0].wetTerrainNodeNames = r.names(water, "terrain_nodes");
+                models[0].wetMudAlbedo = r.file(water, "wet_mud_albedo");
+                entries = member(water, "files");
+                validateFileMap(r, entries, "water.files");
+            }
+        }
+        readKeys(r, manifest, *this, true);
+        const auto explicitTimeline = r.text(manifest, "timeline");
+        if (!explicitTimeline.empty() && r.load(explicitTimeline, timeline, true)) {
+            readCinema(r, member(timeline, "cinema"), *this);
+            readKeys(r, timeline, *this, true);
+        }
+        readModels(r, member(manifest, "models"), *this);
+    } else {
+        if (!r.load("manifest.json", manifest, true)) { lastError_ = r.error; return false; }
+        projectName = r.text(manifest, "project_name", "GPU Water Project");
+        fluidEnabled = r.boolean(manifest, "fluid_enabled", true);
+        useEmbeddedCamera = r.boolean(manifest, "use_embedded_camera", false);
+        animationIndex = r.integer(manifest, "animation_index", 0);
+        loopAnimation = r.boolean(manifest, "loop_animation", false);
+        readOutput(r, member(manifest, "output_defaults"), *this, false);
+        readCinema(r, member(manifest, "cinema"), *this);
+        entries = member(manifest, "entry_files");
+        validateFileMap(r, entries, "entry_files");
+        validateFileMap(r, member(manifest, "shaders"), "shaders");
+        if (r.load(entry(r, entries, "scene", "scene.json"), scene, true)) {
+            readEnvironment(r, member(scene, "environment"), *this);
+            readCinema(r, member(scene, "cinema"), *this);
+            readModels(r, member(scene, "models"), *this);
+            useEmbeddedCamera = r.boolean(scene, "use_embedded_camera", useEmbeddedCamera);
+        }
+        if (r.load(entry(r, entries, "timeline", "timeline.json"), timeline, false)) {
+            readOutput(r, timeline, *this, false);
+            readCinema(r, member(timeline, "cinema"), *this);
+            readKeys(r, timeline, *this, true);
+        }
+        water = member(manifest, "water");
+    }
+    fluidStartSec = r.number(water, "start_seconds", 0.0f);
+    fluidTimeOffsetSec = r.number(water, "time_offset_seconds", r.number(water, "timeOffsetSec", fluidStartSec));
+    fluidEndSec = r.number(water, "end_seconds", durationSec);
+    if (animationIndex < 0) r.fail("animation_index cannot be negative");
+    if (defaultWidth < 16 || defaultWidth > 8192 || defaultHeight < 16 || defaultHeight > 8192 || defaultWidth % 2 || defaultHeight % 2) r.fail("Output width/height must be even values from 16 to 8192");
+    if (defaultFps < 1 || defaultFps > 120 || durationSec <= 0 || durationSec > 7200) r.fail("Output requires fps 1–120 and duration greater than 0, at most 7200 seconds");
+    if (fluidStartSec < 0 || fluidTimeOffsetSec < 0 || fluidTimeOffsetSec > fluidStartSec || fluidEndSec < fluidStartSec || fluidEndSec > durationSec) r.fail("Invalid water start/end/time offset");
+    if (sunIntensity < 0 || exposure <= 0 || glm::any(glm::lessThan(sunColor, glm::vec3(0)))) r.fail("Invalid environment lighting values");
+    if (r.ok()) totalFrames = std::max(1, static_cast<int>(std::lround(double(durationSec) * defaultFps)));
 
-    projectName = manifest.value("project_name", "Untitled Fluid Project");
-    if (manifest.contains("output_defaults")) {
-        auto& o = manifest["output_defaults"];
-        defaultWidth = o.value("width", 720);
-        defaultHeight = o.value("height", 1280);
-        defaultFps = o.value("fps", 30);
-        durationSec = o.value("duration_seconds", 5.0f);
-        totalFrames = o.value("total_frames", 150);
+    if (fluidEnabled) {
+        std::string dir = r.text(water, "config_dir", "fluid");
+        // Validate the directory lexically via a child filename, then resolve
+        // each individual file. Assets referenced by these files remain root-relative.
+        r.path(dir + "/emitter.json", false);
+        json emitter, sim, col, wmat, wet;
+        r.load(entry(r, entries, "emitter", dir + "/emitter.json"), emitter, true);
+        r.load(entry(r, entries, "simulation", dir + "/simulation.json"), sim, true);
+        r.load(entry(r, entries, "collision", dir + "/collision.json"), col, true);
+        r.load(entry(r, entries, "water_material", dir + "/water_material.json"), wmat, false);
+        r.load(entry(r, entries, "wetness", dir + "/wetness.json"), wet, false);
+        const auto waterTimeline = r.text(water, "timeline");
+        if (!waterTimeline.empty()) {
+            emitterKeys.clear();
+            json keys;
+            if (r.load(waterTimeline, keys, true)) readKeys(r, keys, *this, false);
+        }
+        emitterPos = r.vec3(emitter, "position", emitterPos);
+        emitterDir = r.direction(emitter, "direction", emitterDir);
+        emitterRight = r.direction(emitter, "right_axis", emitterRight);
+        pipeInnerRadius = r.number(emitter, "inner_radius_m", pipeInnerRadius);
+        dischargeVelocity = r.number(emitter, "discharge_velocity_ms", dischargeVelocity);
+        emitRate = r.number(emitter, "particle_emission_rate_per_sec", emitRate);
+        turbulence = r.number(emitter, "turbulence_intensity", turbulence);
+        particleLifetime = r.number(emitter, "particle_lifetime_sec", particleLifetime);
+        gravity = r.vec3(sim, "gravity", gravity);
+        domainMin = r.vec3(sim, "domain_min", domainMin);
+        domainMax = r.vec3(sim, "domain_max", domainMax);
+        particleRadius = r.number(sim, "particle_radius_m", particleRadius);
+        smoothingH = r.number(sim, "smoothing_radius_h_m", smoothingH);
+        cellSize = r.number(sim, "grid_cell_size_m", cellSize);
+        maxParticlesPerCell = r.integer(sim, "max_particles_per_cell", maxParticlesPerCell);
+        restDensity = r.number(sim, "rest_density_kg_m3", restDensity);
+        vorticityEps = r.number(sim, "vorticity_epsilon", vorticityEps);
+        xsphViscosity = r.number(sim, "xsph_viscosity", xsphViscosity);
+        scorrK = r.number(sim, "surface_tension_scorr_k", scorrK);
+        scorrDqRatio = r.number(sim, "surface_tension_dq_ratio", scorrDqRatio);
+        scorrN = r.number(sim, "surface_tension_n", scorrN);
+        cfmEpsilon = r.number(sim, "cfm_epsilon", cfmEpsilon);
+        const auto& presets = member(sim, "quality_presets");
+        readPreset(r, member(presets, "LOW"), presetLow);
+        readPreset(r, member(presets, "MEDIUM"), presetMedium);
+        readPreset(r, member(presets, "HIGH"), presetHigh);
+        readPreset(r, member(presets, "low"), presetLow);
+        readPreset(r, member(presets, "medium"), presetMedium);
+        readPreset(r, member(presets, "high"), presetHigh);
+        const auto& pc = member(col, "pipe_collider");
+        if (r.object(pc, "pipe_collider")) {
+            pipeStart = r.vec3(pc, "start_center", pipeStart);
+            pipeEnd = r.vec3(pc, "end_center", pipeEnd);
+            pipeOuterRadius = r.number(pc, "outer_radius_m", pipeOuterRadius);
+            pipeWallThickness = r.number(pc, "wall_thickness_m", pipeWallThickness);
+        }
+        const auto& th = member(col, "terrain_heightfield");
+        if (r.object(th, "terrain_heightfield")) {
+            terrainHeightfieldPath = r.file(th, "texture", "", true);
+            const auto& b = member(th, "bounds");
+            if (r.object(b, "terrain bounds")) terrainBounds = glm::vec4(r.number(b, "minX", -3), r.number(b, "minZ", -3), r.number(b, "sizeX", 6), r.number(b, "sizeZ", 6));
+            const auto& hr = member(th, "height_range");
+            if (r.object(hr, "height_range")) terrainHeightRange = glm::vec2(r.number(hr, "minY", -.3f), r.number(hr, "maxY", .3f));
+            splashThresholdSpeed = r.number(th, "splash_threshold_speed_ms", splashThresholdSpeed);
+        }
+        const auto& stoneList = member(col, "stone_colliders");
+        if (!stoneList.is_null()) {
+            if (!stoneList.is_array() || stoneList.size() > 8) r.fail("At most 8 stone_colliders are supported");
+            else for (const auto& s : stoneList) {
+                if (!r.object(s, "stone collider", true)) continue;
+                StoneCollider stone;
+                stone.center = r.vec3(s, "center", stone.center);
+                stone.radius = r.number(s, "radius", .06f);
+                if (stone.radius <= 0) r.fail("Stone radius must be positive");
+                stones.push_back(stone);
+            }
+        }
+        ior = r.number(wmat, "ior", ior);
+        absorptionRgb = r.vec3(wmat, "absorption_rgb", absorptionRgb);
+        refractionScale = r.number(wmat, "refraction_scale", refractionScale);
+        specularStrength = r.number(wmat, "specular_strength", specularStrength);
+        foamThreshold = r.number(wmat, "foam_threshold", foamThreshold);
+        const auto& nf = member(wmat, "narrow_range_filter");
+        if (r.object(nf, "narrow_range_filter")) {
+            filterMaxPx = r.integer(nf, "max_filter_size_px", filterMaxPx);
+            filterScale = r.number(nf, "filter_scale", filterScale);
+            filterThresholdRatio = r.number(nf, "threshold_ratio", filterThresholdRatio);
+            filterPasses = r.integer(nf, "passes", filterPasses);
+        }
+        wetnessRate = r.number(wet, "wetness_accumulation_rate", wetnessRate);
+        if (member(wet, "resolution").is_array()) {
+            float size[2];
+            if (r.values(member(wet, "resolution"), "wetness resolution", size, 2)) {
+                if (size[0] != size[1] || size[0] != std::floor(size[0]) || size[0] < 16 || size[0] > 2048) r.fail("Wetness resolution must be a square integer size from 16 to 2048");
+                else wetnessRes = static_cast<int>(size[0]);
+            }
+        } else wetnessRes = r.integer(wet, "resolution", wetnessRes);
+        if (pipeInnerRadius <= 0 || dischargeVelocity < 0 || emitRate < 0 || particleLifetime <= 0 || turbulence < 0) r.fail("Invalid fluid emitter values");
+        if (particleRadius <= 0 || smoothingH <= 0 || cellSize <= 0 || restDensity <= 0 || cfmEpsilon <= 0 || maxParticlesPerCell < 1 || maxParticlesPerCell > 256 || glm::any(glm::lessThanEqual(domainMax, domainMin))) r.fail("Invalid fluid domain, particle or solver values");
+        if (terrainBounds.z <= 0 || terrainBounds.w <= 0 || terrainHeightRange.y < terrainHeightRange.x || pipeOuterRadius <= 0 || pipeWallThickness < 0 || wetnessRate < 0 || wetnessRes < 16 || wetnessRes > 2048) r.fail("Invalid collision or wetness settings");
+        if (ior < 1 || ior > 3 || glm::any(glm::lessThan(absorptionRgb, glm::vec3(0))) || refractionScale < 0 || specularStrength < 0 || filterMaxPx < 1 || filterMaxPx > 64 || filterScale <= 0 || filterThresholdRatio <= 0 || filterPasses < 0 || filterPasses > 16) r.fail("Invalid water optical/filter settings");
+        if (r.ok()) {
+            glm::vec3 extent = (domainMax - domainMin) / cellSize;
+            double cells = std::max(8.0, std::ceil(double(extent.x))) * std::max(8.0, std::ceil(double(extent.y))) * std::max(8.0, std::ceil(double(extent.z)));
+            if (cells * maxParticlesPerCell * sizeof(uint32_t) > 512.0 * 1024 * 1024) r.fail("Fluid grid requires over 512 MiB; increase grid_cell_size_m or reduce domain bounds");
+        }
+    }
+    lastError_ = r.error;
+    return r.ok();
+}
+
+void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight) const {
+    if(orthoHeight)*orthoHeight=0.0f;
+    if (cameraKeys.empty()) { outPos = {0.6f, 0.9f, 1.5f}; outTarget = {0.3f, 0.4f, 0}; outFov = 42; return; }
+    auto next = std::upper_bound(cameraKeys.begin(), cameraKeys.end(), timeSec, [](float t, const CameraKeyframe& k) { return t < k.time; });
+    if (next == cameraKeys.begin()) { outPos = next->position; outTarget = next->target; outFov = next->fovDeg; if(orthoHeight)*orthoHeight=next->orthoHeight; return; }
+    auto prev = next - 1;
+    if (next == cameraKeys.end()) { outPos = prev->position; outTarget = prev->target; outFov = prev->fovDeg; if(orthoHeight)*orthoHeight=prev->orthoHeight; return; }
+    float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+    float s = next->cut?0.0f:t*t*(3-2*t);
+    outPos = glm::mix(prev->position, next->position, s);
+    outTarget = glm::mix(prev->target, next->target, s);
+    outFov = glm::mix(prev->fovDeg, next->fovDeg, s);
+    if(orthoHeight)*orthoHeight=glm::mix(prev->orthoHeight,next->orthoHeight,s);
+}
+
+void ProjectConfig::evaluateCinema(float timeSec, float autoFocusDistance,
+                                   float& outFocusDistance, float& outAperture,
+                                   float& outBloomIntensity, float& outClayProgress) const {
+    const float baseFocus = dofFocusDistance > 0.0f ? dofFocusDistance : std::max(0.1f, autoFocusDistance);
+    outFocusDistance = baseFocus;
+    outAperture = dofEnabled ? dofAperture : 0.0f;
+    outBloomIntensity = bloomEnabled ? bloomIntensity : 0.0f;
+    outClayProgress = clayRevealEnabled ? clayProgress : 1.0f;
+
+    // Optional camera-keyframe DoF focus pulls
+    if (dofEnabled && !cameraKeys.empty()) {
+        auto next = std::upper_bound(cameraKeys.begin(), cameraKeys.end(), timeSec, [](float t, const CameraKeyframe& k) { return t < k.time; });
+        auto resolveFocus = [&](const CameraKeyframe& k) { return k.focusDistance > 0.0f ? k.focusDistance : baseFocus; };
+        auto resolveAp = [&](const CameraKeyframe& k) { return k.aperture >= 0.0f ? k.aperture : outAperture; };
+        if (next == cameraKeys.begin()) {
+            outFocusDistance = resolveFocus(*next);
+            outAperture = resolveAp(*next);
+        } else {
+            auto prev = next - 1;
+            if (next == cameraKeys.end()) {
+                outFocusDistance = resolveFocus(*prev);
+                outAperture = resolveAp(*prev);
+            } else {
+                float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+                float s = next->cut ? 0.0f : t * t * (3.0f - 2.0f * t);
+                outFocusDistance = glm::mix(resolveFocus(*prev), resolveFocus(*next), s);
+                outAperture = glm::mix(resolveAp(*prev), resolveAp(*next), s);
+            }
+        }
     }
 
-    if (loadJson(rootDir + "/scene.json", scene)) {
-        if (scene.contains("environment")) {
-            auto& e = scene["environment"];
-            hdriPath = rootDir + "/" + e.value("hdri", "");
-            sunDir = glm::normalize(readVec3(e["sun_direction"], sunDir));
-            sunColor = readVec3(e["sun_color"], sunColor);
-            sunIntensity = e.value("sun_intensity", 3.4f);
-            exposure = e.value("exposure", 1.05f);
-        }
-        models.clear();
-        if (scene.contains("models") && scene["models"].is_array()) {
-            for (auto& m : scene["models"]) {
-                ModelEntry me;
-                me.id = m.value("id", "");
-                me.path = rootDir + "/" + m.value("path", "");
-                me.isTerrain = m.value("is_terrain", false);
-                if (m.contains("wet_mud_albedo")) {
-                    me.wetMudAlbedo = rootDir + "/" + m.value("wet_mud_albedo", "");
+    // Dedicated cinema_keyframes override (focus pulls, bloom swells, clay-to-code reveal)
+    if (!cinemaKeys.empty()) {
+        auto next = std::upper_bound(cinemaKeys.begin(), cinemaKeys.end(), timeSec, [](float t, const CinemaKeyframe& k) { return t < k.time; });
+        auto pick = [](float v, float fallback) { return v >= 0.0f ? v : fallback; };
+        if (next == cinemaKeys.begin()) {
+            if (dofEnabled) { outFocusDistance = pick(next->focusDistance, outFocusDistance); outAperture = pick(next->aperture, outAperture); }
+            if (bloomEnabled) outBloomIntensity = pick(next->bloomIntensity, outBloomIntensity);
+            if (clayRevealEnabled) outClayProgress = std::clamp(pick(next->clayProgress, outClayProgress), 0.0f, 1.0f);
+        } else {
+            auto prev = next - 1;
+            if (next == cinemaKeys.end()) {
+                if (dofEnabled) { outFocusDistance = pick(prev->focusDistance, outFocusDistance); outAperture = pick(prev->aperture, outAperture); }
+                if (bloomEnabled) outBloomIntensity = pick(prev->bloomIntensity, outBloomIntensity);
+                if (clayRevealEnabled) outClayProgress = std::clamp(pick(prev->clayProgress, outClayProgress), 0.0f, 1.0f);
+            } else {
+                float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+                float s = next->cut ? 0.0f : t * t * (3.0f - 2.0f * t);
+                if (dofEnabled) {
+                    outFocusDistance = glm::mix(pick(prev->focusDistance, outFocusDistance), pick(next->focusDistance, outFocusDistance), s);
+                    outAperture = glm::mix(pick(prev->aperture, outAperture), pick(next->aperture, outAperture), s);
                 }
-                models.push_back(me);
+                if (bloomEnabled) {
+                    outBloomIntensity = glm::mix(pick(prev->bloomIntensity, outBloomIntensity), pick(next->bloomIntensity, outBloomIntensity), s);
+                }
+                if (clayRevealEnabled) {
+                    outClayProgress = std::clamp(glm::mix(pick(prev->clayProgress, outClayProgress), pick(next->clayProgress, outClayProgress), s), 0.0f, 1.0f);
+                }
             }
         }
     }
-
-    if (loadJson(rootDir + "/timeline.json", timeline)) {
-        durationSec = timeline.value("duration_seconds", durationSec);
-        defaultFps = timeline.value("fps", defaultFps);
-        totalFrames = timeline.value("total_frames", totalFrames);
-        cameraKeys.clear();
-        if (timeline.contains("camera_keyframes")) {
-            for (auto& k : timeline["camera_keyframes"]) {
-                CameraKeyframe ck;
-                ck.time = k.value("time", 0.0f);
-                ck.position = readVec3(k["position"], ck.position);
-                ck.target = readVec3(k["target"], ck.target);
-                ck.fovDeg = k.value("fov_deg", 42.0f);
-                cameraKeys.push_back(ck);
-            }
-        }
-        emitterKeys.clear();
-        if (timeline.contains("emitter_keyframes")) {
-            for (auto& k : timeline["emitter_keyframes"]) {
-                EmitterKeyframe ek;
-                ek.time = k.value("time", 0.0f);
-                ek.active = k.value("active", true);
-                ek.flowScale = k.value("flow_scale", 1.0f);
-                emitterKeys.push_back(ek);
-            }
-        }
-    }
-
-    if (loadJson(rootDir + "/fluid/emitter.json", emitter)) {
-        emitterPos = readVec3(emitter["position"], emitterPos);
-        emitterDir = glm::normalize(readVec3(emitter["direction"], emitterDir));
-        emitterRight = glm::normalize(readVec3(emitter["right_axis"], emitterRight));
-        pipeInnerRadius = emitter.value("inner_radius_m", pipeInnerRadius);
-        dischargeVelocity = emitter.value("discharge_velocity_ms", dischargeVelocity);
-        emitRate = emitter.value("particle_emission_rate_per_sec", emitRate);
-        turbulence = emitter.value("turbulence_intensity", turbulence);
-        particleLifetime = emitter.value("particle_lifetime_sec", particleLifetime);
-    }
-
-    if (loadJson(rootDir + "/fluid/simulation.json", sim)) {
-        gravity = readVec3(sim["gravity"], gravity);
-        domainMin = readVec3(sim["domain_min"], domainMin);
-        domainMax = readVec3(sim["domain_max"], domainMax);
-        particleRadius = sim.value("particle_radius_m", particleRadius);
-        smoothingH = sim.value("smoothing_radius_h_m", smoothingH);
-        cellSize = sim.value("grid_cell_size_m", cellSize);
-        maxParticlesPerCell = sim.value("max_particles_per_cell", maxParticlesPerCell);
-        restDensity = sim.value("rest_density_kg_m3", restDensity);
-        vorticityEps = sim.value("vorticity_epsilon", vorticityEps);
-        xsphViscosity = sim.value("xsph_viscosity", xsphViscosity);
-        scorrK = sim.value("surface_tension_scorr_k", scorrK);
-        scorrDqRatio = sim.value("surface_tension_dq_ratio", scorrDqRatio);
-        scorrN = sim.value("surface_tension_n", scorrN);
-        cfmEpsilon = sim.value("cfm_epsilon", cfmEpsilon);
-    }
-
-    if (loadJson(rootDir + "/fluid/collision.json", col)) {
-        if (col.contains("pipe_collider")) {
-            auto& pc = col["pipe_collider"];
-            pipeStart = readVec3(pc["start_center"], pipeStart);
-            pipeEnd = readVec3(pc["end_center"], pipeEnd);
-            pipeOuterRadius = pc.value("outer_radius_m", pipeOuterRadius);
-            pipeWallThickness = pc.value("wall_thickness_m", pipeWallThickness);
-        }
-        if (col.contains("terrain_heightfield")) {
-            auto& th = col["terrain_heightfield"];
-            terrainHeightfieldPath = rootDir + "/" + th.value("texture", "");
-            if (th.contains("bounds")) {
-                auto& b = th["bounds"];
-                terrainBounds = glm::vec4(b.value("minX", -3.0f), b.value("minZ", -3.0f),
-                                          b.value("sizeX", 6.0f), b.value("sizeZ", 6.0f));
-            }
-            if (th.contains("height_range")) {
-                auto& hr = th["height_range"];
-                terrainHeightRange = glm::vec2(hr.value("minY", -0.3f), hr.value("maxY", 0.3f));
-            }
-            splashThresholdSpeed = th.value("splash_threshold_speed_ms", splashThresholdSpeed);
-        }
-        stones.clear();
-        if (col.contains("stone_colliders") && col["stone_colliders"].is_array()) {
-            for (auto& s : col["stone_colliders"]) {
-                StoneCollider sc;
-                sc.center = readVec3(s["center"], sc.center);
-                sc.radius = s.value("radius", 0.06f);
-                stones.push_back(sc);
-            }
-        }
-    }
-
-    if (loadJson(rootDir + "/fluid/water_material.json", wmat)) {
-        ior = wmat.value("ior", 1.333f);
-        absorptionRgb = readVec3(wmat["absorption_rgb"], absorptionRgb);
-        refractionScale = wmat.value("refraction_scale", 0.14f);
-        specularStrength = wmat.value("specular_strength", 1.85f);
-        foamThreshold = wmat.value("foam_threshold", 0.42f);
-        if (wmat.contains("narrow_range_filter")) {
-            auto& nf = wmat["narrow_range_filter"];
-            filterMaxPx = nf.value("max_filter_size_px", 18);
-            filterScale = nf.value("filter_scale", 2.4f);
-            filterThresholdRatio = nf.value("threshold_ratio", 1.25f);
-            filterPasses = nf.value("passes", 2);
-        }
-    }
-
-    if (loadJson(rootDir + "/fluid/wetness.json", wet)) {
-        wetnessRate = wet.value("wetness_accumulation_rate", 0.95f);
-    }
-
-    return true;
 }
 
-void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov) const {
-    if (cameraKeys.empty()) {
-        outPos = glm::vec3(0.6f, 0.9f, 1.5f);
-        outTarget = glm::vec3(0.3f, 0.4f, 0.0f);
-        outFov = 42.0f;
-        return;
+void ProjectConfig::evaluateEmitter(float localTimeSec, bool& outActive, float& outFlowScale) const {
+    const float sceneTime = localTimeSec + fluidTimeOffsetSec;
+    if (!fluidEnabled || sceneTime < fluidStartSec || sceneTime >= fluidEndSec) { outActive = false; outFlowScale = 0; return; }
+    if (emitterKeys.empty()) { outActive = true; outFlowScale = 1; return; }
+    auto next = std::upper_bound(emitterKeys.begin(), emitterKeys.end(), localTimeSec, [](float t, const EmitterKeyframe& k) { return t < k.time; });
+    if (next == emitterKeys.begin()) { outActive = next->active; outFlowScale = next->flowScale; return; }
+    auto prev = next - 1;
+    outActive = prev->active; // Boolean states change AT a keyframe, never half-way.
+    if (next == emitterKeys.end()) outFlowScale = prev->flowScale;
+    else {
+        float t = (localTimeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+        outFlowScale = glm::mix(prev->flowScale, next->flowScale, t);
     }
-    if (timeSec <= cameraKeys.front().time) {
-        outPos = cameraKeys.front().position;
-        outTarget = cameraKeys.front().target;
-        outFov = cameraKeys.front().fovDeg;
-        return;
-    }
-    for (size_t i = 0; i + 1 < cameraKeys.size(); ++i) {
-        if (timeSec >= cameraKeys[i].time && timeSec <= cameraKeys[i + 1].time) {
-            float span = std::max(1e-5f, cameraKeys[i + 1].time - cameraKeys[i].time);
-            float t = (timeSec - cameraKeys[i].time) / span;
-            // Smoothstep cinematic interpolation
-            float s = t * t * (3.0f - 2.0f * t);
-            outPos = glm::mix(cameraKeys[i].position, cameraKeys[i + 1].position, s);
-            outTarget = glm::mix(cameraKeys[i].target, cameraKeys[i + 1].target, s);
-            outFov = glm::mix(cameraKeys[i].fovDeg, cameraKeys[i + 1].fovDeg, s);
-            return;
-        }
-    }
-    outPos = cameraKeys.back().position;
-    outTarget = cameraKeys.back().target;
-    outFov = cameraKeys.back().fovDeg;
-}
-
-void ProjectConfig::evaluateEmitter(float timeSec, bool& outActive, float& outFlowScale) const {
-    if (emitterKeys.empty()) {
-        outActive = true;
-        outFlowScale = 1.0f;
-        return;
-    }
-    if (timeSec <= emitterKeys.front().time) {
-        outActive = emitterKeys.front().active;
-        outFlowScale = emitterKeys.front().flowScale;
-        return;
-    }
-    for (size_t i = 0; i + 1 < emitterKeys.size(); ++i) {
-        if (timeSec >= emitterKeys[i].time && timeSec <= emitterKeys[i + 1].time) {
-            float span = std::max(1e-5f, emitterKeys[i + 1].time - emitterKeys[i].time);
-            float t = (timeSec - emitterKeys[i].time) / span;
-            outActive = emitterKeys[i].active || (t > 0.5f && emitterKeys[i + 1].active);
-            outFlowScale = glm::mix(emitterKeys[i].flowScale, emitterKeys[i + 1].flowScale, t);
-            return;
-        }
-    }
-    outActive = emitterKeys.back().active;
-    outFlowScale = emitterKeys.back().flowScale;
+    if (!outActive) outFlowScale = 0;
 }

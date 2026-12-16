@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+RENDERER_REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$RENDERER_REPO_ROOT"
+RENDERER_TEST_BUILD="${RENDERER_TEST_BUILD:-$(mktemp -d)}"
+mkdir -p "$RENDERER_TEST_BUILD"
+CPP=app/src/main/cpp
+INCLUDES=(-Itests/support -I"$CPP" -I"$CPP/third_party/glm" -I"$CPP/third_party/tinygltf")
+if [[ -n "${RENDERER_GLES_INCLUDE:-}" ]]; then INCLUDES+=(-I"$RENDERER_GLES_INCLUDE"); fi
+FLAGS=(-std=c++17 -O1 -fno-exceptions -DTINYGLTF_NOEXCEPTION -DJSON_NOEXCEPTION)
+LIBS=(-l:libEGL.so.1 -l:libGLESv2.so.2)
+
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/project_config_test.cpp "$CPP/ProjectConfig.cpp" -o "$RENDERER_TEST_BUILD/project_config_test"
+"$RENDERER_TEST_BUILD/project_config_test" "$@"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/gltf_runtime_test.cpp -o "$RENDERER_TEST_BUILD/gltf_runtime_test"
+"$RENDERER_TEST_BUILD/gltf_runtime_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_state_gles" "$RENDERER_REPO_ROOT/app/src/main/assets"
+
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/smoke_gles.cpp \
+  "$CPP/GltfSceneRenderer.cpp" "$CPP/ProjectConfig.cpp" "$CPP/GpuCapabilities.cpp" \
+  "$CPP/ShaderUtils.cpp" "$CPP/FluidEngine.cpp" "$CPP/SSFRRenderer.cpp" \
+  "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/smoke_gles"
+python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/projects"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
+printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="GPU Fluid Renderer"
+        android:label="GPU Scene &amp; Water Renderer"
         android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">

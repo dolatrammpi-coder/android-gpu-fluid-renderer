@@ -7,8 +7,8 @@
 class EGLSurfaceBridge {
 public:
     bool init(ANativeWindow* encoderWindow);
-    void makeCurrent();
-    void setPresentationTimeNs(int64_t ptsNs);
+    bool makeCurrent();
+    bool setPresentationTimeNs(int64_t ptsNs);
     bool swapBuffers();
     void release();
 

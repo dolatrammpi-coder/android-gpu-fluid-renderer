@@ -1,6 +1,10 @@
 #include <jni.h>
 #include <android/native_window_jni.h>
 #include <memory>
+#include <mutex>
+#include <thread>
+#include <cmath>
+#include <string>
 #include "GpuCapabilities.h"
 #include "ProjectConfig.h"
 #include "FluidEngine.h"
@@ -15,101 +19,213 @@ struct RenderSession {
     GltfSceneRenderer scene;
     SSFRRenderer ssfr;
     EGLSurfaceBridge egl;
+    EGLContext ownerContext = EGL_NO_CONTEXT;
+    std::thread::id ownerThread = std::this_thread::get_id();
+    int lastSimulationFrame = -1;
+    float lastFrameDt = 0.0f;
     bool loaded = false;
 };
 
 static std::unique_ptr<RenderSession> gPreview;
 static std::unique_ptr<RenderSession> gExport;
+static std::mutex gPreviewMutex, gExportMutex;
+static std::string gPreviewError, gExportError;
+
+// Delete GL objects only in their owning context. A lost context already frees its objects;
+// deleting their old integer IDs in a replacement context could delete unrelated new objects.
+static void releaseObjects(RenderSession& session) {
+    if (session.ownerContext != EGL_NO_CONTEXT && session.ownerContext == eglGetCurrentContext()) {
+        session.ssfr.release();
+        session.scene.release();
+        session.fluid.release();
+    }
+    session.loaded = false;
+}
+
+static bool initializeSession(RenderSession& session, const char* directory, int width, int height,
+                              int quality, std::string& error) {
+    error.clear();
+    session.ownerContext = eglGetCurrentContext();
+    if (session.ownerContext == EGL_NO_CONTEXT) {
+        error = "No current OpenGL ES context";
+        return false;
+    }
+    session.caps.probe();
+    if (!session.caps.supportsCompute) {
+        error = "This renderer requires OpenGL ES 3.1 or newer";
+        return false;
+    }
+    if (!session.cfg.loadFromDirectory(directory)) {
+        error = session.cfg.getLastError();
+        if (error.empty()) error = "Could not read the project configuration";
+        return false;
+    }
+    if (!session.scene.init(session.cfg)) {
+        error = session.scene.getLastError();
+        if (error.empty()) error = "Could not load the GLB scene";
+        return false;
+    }
+    if (session.cfg.fluidEnabled && !session.fluid.init(session.cfg, session.caps, quality)) {
+        error = session.fluid.getLastError();
+        return false;
+    }
+    const float scale = quality == 2 ? session.cfg.presetHigh.fluidBufferScale
+                      : quality == 0 ? session.cfg.presetLow.fluidBufferScale
+                      : session.cfg.presetMedium.fluidBufferScale;
+    if (!session.ssfr.init(session.cfg, session.caps, width, height, scale)) {
+        error = session.ssfr.getLastError();
+        return false;
+    }
+    session.loaded = true;
+    return true;
+}
+
+static bool drawFrame(RenderSession& session, int frameIndex, float fps, std::string& error) {
+    if (!session.loaded) return false;
+    if (session.ownerContext != eglGetCurrentContext()) {
+        error = "The render session does not belong to the current EGL context";
+        return false;
+    }
+    if (frameIndex < 0 || !std::isfinite(fps) || fps < 1.0f || fps > 240.0f) {
+        error = "Invalid frame number or frame rate";
+        return false;
+    }
+    const float dt = 1.0f / fps;
+    if (session.cfg.fluidEnabled) {
+        if (frameIndex < session.lastSimulationFrame || std::fabs(dt - session.lastFrameDt) > 1.0e-7f) {
+            session.fluid.reset();
+            session.lastSimulationFrame = -1;
+        }
+        // Replay skipped frames from a known dry state. Jumping to a saved frame number alone
+        // does not restore particle velocities, emitter counters or persistent wetness maps.
+        for (int frame = session.lastSimulationFrame + 1; frame <= frameIndex; ++frame) {
+            session.fluid.stepFrame(session.cfg, frame, dt);
+        }
+    }
+    session.lastSimulationFrame = frameIndex;
+    session.lastFrameDt = dt;
+    if (!session.ssfr.renderFrame(session.cfg, session.fluid, session.scene, frameIndex, frameIndex * dt, 0)) {
+        error = session.ssfr.getLastError();
+        session.loaded = false;
+        return false;
+    }
+    return true;
+}
 
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeLoadPreview(
         JNIEnv* env, jobject, jstring jDir, jint width, jint height, jint qualityIdx) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (gPreview) { releaseObjects(*gPreview); gPreview.reset(); }
+    if (!jDir) { gPreviewError = "No project directory"; return JNI_FALSE; }
     const char* dir = env->GetStringUTFChars(jDir, nullptr);
+    if (!dir) return JNI_FALSE;
     gPreview = std::make_unique<RenderSession>();
-    gPreview->caps.probe();
-    bool ok = gPreview->cfg.loadFromDirectory(dir);
+    const bool ok = initializeSession(*gPreview, dir, width, height, qualityIdx, gPreviewError);
     env->ReleaseStringUTFChars(jDir, dir);
-    if (!ok) return JNI_FALSE;
-
-    float scale = (qualityIdx == 2) ? gPreview->cfg.presetHigh.fluidBufferScale
-                : (qualityIdx == 0) ? gPreview->cfg.presetLow.fluidBufferScale
-                : gPreview->cfg.presetMedium.fluidBufferScale;
-    ok = gPreview->fluid.init(gPreview->cfg, gPreview->caps, qualityIdx)
-      && gPreview->scene.init(gPreview->cfg)
-      && gPreview->ssfr.init(gPreview->cfg, gPreview->caps, width, height, scale);
-    gPreview->loaded = ok;
+    if (!ok) { releaseObjects(*gPreview); gPreview.reset(); }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
-JNIEXPORT void JNICALL
+JNIEXPORT jboolean JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStepPreviewFrame(
         JNIEnv*, jobject, jint frameIdx, jfloat fps) {
-    if (!gPreview || !gPreview->loaded) return;
-    float dt = 1.0f / (fps > 1.0f ? fps : 30.0f);
-    gPreview->fluid.stepFrame(gPreview->cfg, frameIdx, dt);
-    gPreview->ssfr.renderFrame(gPreview->cfg, gPreview->fluid, gPreview->scene, frameIdx, frameIdx * dt, 0);
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if (!gPreview) return JNI_FALSE;
+    return drawFrame(*gPreview, frameIdx, fps, gPreviewError) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_fluidrenderer_app_NativeFluidRenderer_nativeLastError(JNIEnv* env, jobject, jboolean isExport) {
+    std::lock_guard<std::mutex> lock(isExport ? gExportMutex : gPreviewMutex);
+    return env->NewStringUTF((isExport ? gExportError : gPreviewError).c_str());
 }
 
 JNIEXPORT jfloatArray JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeGetTimings(JNIEnv* env, jobject, jboolean isExport) {
+    std::lock_guard<std::mutex> lock(isExport ? gExportMutex : gPreviewMutex);
     auto* s = isExport ? gExport.get() : gPreview.get();
-    jfloat vals[2] = { s ? s->fluid.getLastSimMs() : 0.0f, s ? s->ssfr.getLastGpuMs() : 0.0f };
-    jfloatArray arr = env->NewFloatArray(2);
-    env->SetFloatArrayRegion(arr, 0, 2, vals);
-    return arr;
+    const jfloat values[2] = {s ? s->fluid.getLastSimMs() : 0.0f, s ? s->ssfr.getLastGpuMs() : 0.0f};
+    jfloatArray result = env->NewFloatArray(2);
+    if (result) env->SetFloatArrayRegion(result, 0, 2, values);
+    return result;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStartExport(
         JNIEnv* env, jobject, jobject surface, jstring jDir, jint width, jint height, jint qualityIdx) {
-    ANativeWindow* win = ANativeWindow_fromSurface(env, surface);
-    if (!win) return JNI_FALSE;
-
-    const char* dir = env->GetStringUTFChars(jDir, nullptr);
-    gExport = std::make_unique<RenderSession>();
-    bool ok = gExport->egl.init(win);
-    ANativeWindow_release(win);
-    if (!ok) {
-        env->ReleaseStringUTFChars(jDir, dir);
+    std::lock_guard<std::mutex> lock(gExportMutex);
+    // Native sessions outlive an Activity while its export worker finishes cancelling.
+    // A replacement Activity must not release a context still current on that worker.
+    if (gExport && gExport->ownerThread != std::this_thread::get_id()) {
+        gExportError = "Another render is still finishing. Wait for it to stop, then retry.";
         return JNI_FALSE;
     }
-
-    gExport->caps.probe();
-    ok = gExport->cfg.loadFromDirectory(dir);
-    env->ReleaseStringUTFChars(jDir, dir);
-    if (!ok) return JNI_FALSE;
-
-    float scale = (qualityIdx == 2) ? gExport->cfg.presetHigh.fluidBufferScale
-                : (qualityIdx == 0) ? gExport->cfg.presetLow.fluidBufferScale
-                : gExport->cfg.presetMedium.fluidBufferScale;
-    ok = gExport->fluid.init(gExport->cfg, gExport->caps, qualityIdx)
-      && gExport->scene.init(gExport->cfg)
-      && gExport->ssfr.init(gExport->cfg, gExport->caps, width, height, scale);
-    gExport->loaded = ok;
+    if (gExport) {
+        gExport->egl.makeCurrent();
+        releaseObjects(*gExport);
+        gExport->egl.release();
+        gExport.reset();
+    }
+    gExportError.clear();
+    if (!surface || !jDir) { gExportError = "Missing encoder surface or project directory"; return JNI_FALSE; }
+    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+    if (!window) { gExportError = "Could not acquire the hardware encoder surface"; return JNI_FALSE; }
+    gExport = std::make_unique<RenderSession>();
+    const bool eglReady = gExport->egl.init(window);
+    ANativeWindow_release(window);
+    if (!eglReady) {
+        gExportError = "Could not initialize an EGL context on the encoder surface";
+        gExport->egl.release();
+        gExport.reset();
+        return JNI_FALSE;
+    }
+    const char* dir = env->GetStringUTFChars(jDir, nullptr);
+    bool ok = false;
+    if (dir) {
+        ok = initializeSession(*gExport, dir, width, height, qualityIdx, gExportError);
+        env->ReleaseStringUTFChars(jDir, dir);
+    }
+    if (!ok) {
+        releaseObjects(*gExport);
+        gExport->egl.release();
+        gExport.reset();
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeRenderExportFrame(
         JNIEnv*, jobject, jint frameIdx, jfloat fps, jlong ptsNs) {
+    std::lock_guard<std::mutex> lock(gExportMutex);
     if (!gExport || !gExport->loaded) return JNI_FALSE;
-    gExport->egl.makeCurrent();
-    float dt = 1.0f / (fps > 1.0f ? fps : 30.0f);
-    gExport->fluid.stepFrame(gExport->cfg, frameIdx, dt);
-    gExport->ssfr.renderFrame(gExport->cfg, gExport->fluid, gExport->scene, frameIdx, frameIdx * dt, 0);
-    gExport->egl.setPresentationTimeNs(ptsNs);
-    return gExport->egl.swapBuffers() ? JNI_TRUE : JNI_FALSE;
+    if (gExport->ownerThread != std::this_thread::get_id()) {
+        gExportError = "This export belongs to another render task";
+        return JNI_FALSE;
+    }
+    if (!gExport->egl.makeCurrent()) {
+        gExportError = "EGL context was lost while exporting";
+        return JNI_FALSE;
+    }
+    if (!drawFrame(*gExport, frameIdx, fps, gExportError)) return JNI_FALSE;
+    if (!gExport->egl.setPresentationTimeNs(ptsNs) || !gExport->egl.swapBuffers()) {
+        gExportError = "Could not submit a frame to the hardware encoder";
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStopExport(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gExportMutex);
+    // A rejected start also reaches Kotlin's finally block. It may close only its own
+    // encoder resources, never another Activity's still-running native export session.
+    if (gExport && gExport->ownerThread != std::this_thread::get_id()) return;
     if (gExport) {
         gExport->egl.makeCurrent();
-        gExport->ssfr.release();
-        gExport->scene.release();
-        gExport->fluid.release();
+        releaseObjects(*gExport);
         gExport->egl.release();
         gExport.reset();
     }
@@ -117,10 +233,9 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStopExport(JNIEnv*, jobject
 
 JNIEXPORT void JNICALL
 Java_com_fluidrenderer_app_NativeFluidRenderer_nativeReleasePreview(JNIEnv*, jobject) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
     if (gPreview) {
-        gPreview->ssfr.release();
-        gPreview->scene.release();
-        gPreview->fluid.release();
+        releaseObjects(*gPreview);
         gPreview.reset();
     }
 }

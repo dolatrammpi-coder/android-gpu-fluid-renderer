@@ -1,14 +1,107 @@
-# Android GPU Fluid Renderer (OpenGL ES 3.2 + GLSL ES 3.10 + MediaCodec)
+# GPU Scene & Water Renderer
 
-Photorealistic GPU Position Based Fluids (PBF) + 10-Pass Screen-Space Fluid Rendering (SSFR) + PBR glTF 2.0/GLB + Hardware H.264 (`c2.qti.avc.encoder`) renderer optimized for **Qualcomm Adreno 710**.
+Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-## Building the APK (No PC Required!)
-1. Upload this repository to GitHub (or push to `main`).
-2. Open the **Actions** tab → run **Build Android GPU Fluid Renderer APK**.
-3. Download `AndroidGPUFluidRenderer-debug-apk` directly on your Android phone and install `app-debug.apk`.
+Version **1.1.0** adds scene animation to the existing Real Water app. Previously the loader drew meshes without evaluating glTF nodes, animation or authored cameras. This made full engineering animations incompatible even when individual water scenes worked.
 
-## Rendering `Realistic_Water_Test_5s.zip`
-1. Launch **GPU Fluid Renderer** on your phone.
-2. Tap **Import Project ZIP** and select `Realistic_Water_Test_5s.zip`.
-3. Select **720 x 1280 (Test)**, **30 FPS**, and **MEDIUM (12k / 3k)** preset.
-4. Tap **Play / Pause Preview** to inspect, then tap **Start GPU Render (MP4)** to encode the 150-frame vertical video on your Adreno 710 GPU.
+## Install and render
+
+1. Download the `AndroidGPUFluidRenderer-debug-apk` artifact from a successful **Build Android GPU Fluid Renderer APK** Actions run. Extract and install `app-debug.apk`.
+2. Open **GPU Scene & Water Renderer** and import a project ZIP.
+3. Preview, choose resolution/FPS/fluid quality, choose an output MP4 location and render. Start with 720×1280, 30 FPS and MEDIUM for Borewell.
+4. Keep the app in the foreground. Pause retains the active GPU simulation state; resume continues that export.
+
+The review APK uses `com.fluidrenderer.app.unified`, so it can install alongside an older debug APK with a different signing key without deleting existing projects. Production updates should use the production installation's persistent signing key.
+
+An interrupted or closed render restarts at frame zero. Progress checkpoints are diagnostic metadata, not serialized GPU/encoder state. MP4 completion is reported only after the encoder drains and the muxer finishes.
+
+## Package compatibility
+
+| Package | Behavior |
+| --- | --- |
+| Real Water `manifest.json`, `scene.json`, `timeline.json`, `fluid/*.json` | Preserves custom water/compute shaders, model transforms and JSON camera/emitter timing. |
+| GPU Project Renderer `project.json` with `renderAsset` | Loads animated GLB/glTF, embedded camera and environment; fluid is disabled. |
+| `project.json` with `water.enabled: true` | Renders animation and GPU water in the same scene and camera. |
+
+ZIPs may have one enclosing folder. Extraction streams to staging and validates paths, required files and limits before replacing the active project. The new PBR shader pair is installed separately; project water and compute overrides remain intact.
+
+### Scene-only project
+
+```json
+{
+  "version": 1,
+  "renderAsset": "assets/scene.glb",
+  "output": {"width": 720, "fps": 30, "seconds": 60, "profile": 1},
+  "environment": {"ibl": "env/ibl.ktx", "sky": "env/sky.ktx"}
+}
+```
+
+Optional `output.height` defaults to portrait 9:16. Embedded camera selection defaults to true. `animation_index` defaults to 0; `loop_animation` defaults to false, holding the last pose after the animation ends. Set `use_embedded_camera: false` to use a JSON camera timeline instead. Export duration is independent of selected FPS: 60 seconds produces 1800 frames at 30 FPS or 1440 at 24 FPS.
+
+### Add GPU water
+
+Add this block to `project.json` and include the existing fluid configuration files:
+
+```json
+"water": {
+  "enabled": true,
+  "start_seconds": 42,
+  "end_seconds": 60,
+  "time_offset_seconds": 42,
+  "config_dir": "fluid",
+  "timeline": "water_timeline.json",
+  "disable_baked_nodes": ["Baked outlet jet", "Baked splash"],
+  "terrain_nodes": ["Soil"],
+  "wet_mud_albedo": "textures/wet_mud.jpg"
+}
+```
+
+`fluid/emitter.json`, `simulation.json`, `collision.json`, `water_material.json` and `wetness.json` retain the existing schema. `water.files` can override conventional paths. GLB animation uses absolute scene time; emitter keys and water shaders use `scene time - time_offset_seconds`. A V7 jet beginning at local second 1 begins at scene second 43 in this example. Start/end gate emission; existing particles can continue moving afterward.
+
+`disable_baked_nodes` matches exact node names, all matching instances and descendants. It replaces baked water without drawing two jets. `terrain_nodes` marks selected meshes for dynamic wetness. Coordinates must agree: metres, right-handed, Y up, heightmap V increasing with world Z. The app cannot infer arbitrary outlet and collision geometry.
+
+`tools/prepare_borewell_water.py` combines the extracted **Borewell_Realistic_60s_Corrected_V2** and **Realistic_Water_Test_5s_V7** packages. It preserves GLB bytes/camera, disables 174 baked exterior-water instances, starts V7 discharge at 43 seconds, and flips that package's collision heightfield to match the corrected ground. Private input models/textures are not committed here. Internal explanatory water remains authored GLB animation.
+
+## Scene features
+
+- Active scene traversal, parent transforms, matrix/TRS nodes, mesh instancing and external model transforms.
+- STEP, LINEAR and CUBICSPLINE animation, quaternion interpolation, morph weights and GPU morph/skin deformation.
+- Animated perspective/orthographic cameras and JSON camera fallback.
+- Strided/sparse accessors, normalized attributes, byte/short/int indices, vertex color and alpha.
+- PBR base color, normal, metallic/roughness, occlusion and emissive inputs; UV0/UV1 and `KHR_texture_transform`.
+- OPAQUE, MASK and depth-sorted BLEND materials, double-sided surfaces and transformed normals.
+- HDR equirectangular environments and supported uncompressed KTX1 cubemaps, including the existing Borewell packed HDR header convention. Prefiltered IBL mip levels are retained.
+
+This GLES PBR renderer is not pixel-identical Filament. Unsupported required glTF extensions, unsupported compressed data, invalid resources and higher material UV sets produce errors. Blender-only procedural shaders and arbitrary fluid/cloth caches need a supported exported representation. Intersecting transparent glass and screen-space water retain screen-space compositing limitations.
+
+## Water and export details
+
+Existing compute PBF, depth/thickness filtering, water composition, splash and persistent wetness use the animated scene camera. Plain GLB projects skip fluid programs, buffers and render passes. The V7 384-byte std140 simulation block and shader uniforms remain compatible. The once-per-frame wetness pass now receives the full frame duration instead of one substep.
+
+V7 uses a scene-specific analytic gravity jet plus GPU particles/splash/wetness. It is a visual approximation, not a validated CFD solver or an automatic photorealism guarantee. Quality also depends on assets, lighting, camera and authored settings.
+
+Preview GPU resources are released before export to reduce memory pressure. EGL and MediaCodec run on one dedicated thread. Another Activity/thread cannot replace or destroy an active export. Hardware AVC encoder selection is validated; EOS draining has a timeout and failures reach the UI.
+
+Displayed **Submit sim/render** timings measure CPU command submission, not hardware GPU time. Offline export need not sustain real-time speed. The full Borewell source uses approximately 448 MiB of mipmapped GPU textures plus 40 MiB of geometry/morph data; decoded import images are released after their last upload.
+
+## Build and verification
+
+Android requirements: JDK 17, Gradle 8.7, SDK 35, NDK 26.3.11579264, CMake 3.22.1. Actions builds `main` and `feat/**`, runs regressions and uploads the APK.
+
+```sh
+gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
+```
+
+Host tests require g++, Python 3, EGL and GLES development headers/libraries (Ubuntu: `libegl1-mesa-dev libgles2-mesa-dev`):
+
+```sh
+bash tests/run_native_tests.sh
+```
+
+Tests cover both schemas and invalid inputs; accessor/hierarchy/interpolation behavior; KTX decoding; actual GLES shader compilation and drawing; GPU reset/replay, wetness and delayed emission. Generated fixtures exercise animated cameras, morphs, skinning, color and transparency. JVM tests check import paths, wrapped roots, transactional failure and frame counts. Software Mesa is only a correctness test environment, not a phone performance measurement or a final video renderer.
+
+The actual corrected Borewell GLB was also loaded and rendered at 0, 8, 22, 32, 45 and 58 seconds: 501 nodes, 218 meshes and 512 animation channels. These are representative scene-state checks, not a complete phone/MediaCodec run.
+
+## Dependencies and notices
+
+The repository retains its vendored tinygltf, stb and GLM and existing GLES compute water implementation. Notices are in `THIRD_PARTY_LICENSES/`.

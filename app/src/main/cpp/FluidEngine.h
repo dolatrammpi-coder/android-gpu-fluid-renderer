@@ -45,11 +45,13 @@ public:
     GLuint getWetnessTexture() const { return wetnessTex_[wetnessReadIdx_]; }
     uint32_t getNumParticles() const { return preset_.primaryParticles; }
     uint32_t getMaxSplashParticles() const { return preset_.splashParticles; }
+    // CPU submission duration (does not stall the GPU).
     float getLastSimMs() const { return lastSimMs_; }
+    const std::string& getLastError() const { return lastError_; }
 
 private:
     void uploadUbo(const SimulationParamsUBO& ubo);
-    void loadTerrainHeightfield(const std::string& path);
+    bool loadTerrainHeightfield(const std::string& path);
 
     QualityPreset preset_;
     glm::ivec3 gridDim_{64, 32, 64};
@@ -75,4 +77,5 @@ private:
     int wetnessRes_ = 256;
     float simTime_ = 0.0f;
     float lastSimMs_ = 0.0f;
+    std::string lastError_;
 };

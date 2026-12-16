@@ -1,50 +1,91 @@
 package com.fluidrenderer.app
 
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.opengl.GLES30
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var glView: GLSurfaceView
+    private lateinit var glView: ProjectSurfaceView
     private lateinit var statusText: TextView
     private lateinit var telemetryText: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var resSpinner: Spinner
     private lateinit var fpsSpinner: Spinner
     private lateinit var presetSpinner: Spinner
-
-    private var currentProject: ImportedProject? = null
-    private var outputUri: Uri? = null
+    private lateinit var importButton: Button
+    private lateinit var folderButton: Button
+    private lateinit var reloadFolderButton: Button
+    private lateinit var renderButton: Button
+    private lateinit var previewButton: Button
+    @Volatile private var currentProject: ImportedProject? = null
+    @Volatile private var lastFolderUri: Uri? = null
+    @Volatile private var previewFrame = 0
+    @Volatile private var previewWidth = 360
+    @Volatile private var previewHeight = 640
+    @Volatile private var previewFps = 30
+    @Volatile private var previewQuality = 1
+    @Volatile private var previewReady = false
+    @Volatile private var previewReloadRequested = true
+    @Volatile private var announcePreviewReady = false
+    private val previewEnabled = AtomicBoolean(true)
     private val previewPlaying = AtomicBoolean(false)
     private val renderPaused = AtomicBoolean(false)
     private val renderCancelled = AtomicBoolean(false)
     private val isExporting = AtomicBoolean(false)
+    private val isImporting = AtomicBoolean(false)
+    private val destroyed = AtomicBoolean(false)
     private val exportExecutor = Executors.newSingleThreadExecutor()
-    private var previewFrame = 0
-
+    private val handler = Handler(Looper.getMainLooper())
     private lateinit var telemetryMonitor: TelemetryMonitor
     private lateinit var checkpointManager: RenderCheckpointManager
 
-    private val pickZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importProjectZip(uri)
-    }
-
-    private val pickOutputMp4 = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
-        if (uri != null) {
-            outputUri = uri
-            startOfflineRender()
+    private val previewTick = object : Runnable {
+        override fun run() {
+            if (previewPlaying.get() && !isExporting.get() && !isImporting.get() && !destroyed.get()) {
+                glView.requestRender()
+                handler.postDelayed(this, (1000L / previewFps.coerceAtLeast(1)).coerceAtLeast(1))
+            }
         }
+    }
+    private val pickZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !isExporting.get() && !isImporting.get()) importProjectZip(uri)
+    }
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && !isExporting.get() && !isImporting.get()) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            lastFolderUri = uri
+            getSharedPreferences("cinema_renderer_prefs", Context.MODE_PRIVATE)
+                .edit().putString("last_folder_uri", uri.toString()).apply()
+            reloadFolderButton.visibility = View.VISIBLE
+            importProjectFolder(uri)
+        }
+    }
+    private val pickOutputMp4 = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
+        if (uri != null && !isImporting.get()) startOfflineRender(uri)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,215 +93,402 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         telemetryMonitor = TelemetryMonitor(this)
         checkpointManager = RenderCheckpointManager(this)
+        val checkpoint = checkpointManager.load()
+        val savedFolder = getSharedPreferences("cinema_renderer_prefs", Context.MODE_PRIVATE).getString("last_folder_uri", null)
+        if (!savedFolder.isNullOrBlank()) lastFolderUri = Uri.parse(savedFolder)
 
-        val crashFile = File(filesDir, "last_crash.txt")
-        val prevCrash = if (crashFile.exists()) crashFile.readText().take(240) else null
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(24, 36, 24, 24)
-        }
-
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20, 24, 20, 16) }
         statusText = TextView(this).apply {
-            text = prevCrash?.let { "Prev error: $it" } ?: "Import a Project ZIP to begin (no hardcoded scene)"
+            text = if (checkpoint == null) "Open a phone project folder (/CodedShorts3D/...) or import a project ZIP"
+            else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
         }
-        telemetryText = TextView(this).apply { text = "GPU: -- | Sim: -- | RAM: -- | Thermal: --"; textSize = 12f }
+        telemetryText = TextView(this).apply { text = "Adreno GPU Cinema Renderer v1.3 • Bokeh DoF • Bloom • Clay Reveal"; textSize = 12f }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
-
-        glView = GLSurfaceView(this).apply {
+        resSpinner = Spinner(this)
+        fpsSpinner = Spinner(this)
+        presetSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("LOW water", "MEDIUM water", "HIGH water"))
+            setSelection(1)
+        }
+        updateOutputChoices(null)
+        glView = ProjectSurfaceView(this).apply {
             setEGLContextClientVersion(3)
             setRenderer(object : GLSurfaceView.Renderer {
-                override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {}
+                override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+                    previewReady = false
+                    previewReloadRequested = true
+                    previewFrame = 0
+                }
                 override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
-                    if (!isExporting.get()) {
-                        currentProject?.let {
-                            NativeFluidRenderer.nativeLoadPreview(it.rootDir.absolutePath, width, height, presetSpinner.selectedItemPosition)
-                        }
-                    }
+                    previewWidth = width.coerceAtLeast(1)
+                    previewHeight = height.coerceAtLeast(1)
+                    previewReloadRequested = true
                 }
                 override fun onDrawFrame(gl: GL10?) {
-                    if (isExporting.get()) return
-                    val proj = currentProject ?: return
-                    if (previewPlaying.get()) {
-                        NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, selectedFps().toFloat())
-                        previewFrame = (previewFrame + 1) % proj.totalFrames
+                    if (isExporting.get() || isImporting.get() || !previewEnabled.get()) return
+                    val project = currentProject
+                    if (project == null) {
+                        GLES30.glClearColor(.07f, .08f, .1f, 1f)
+                        GLES30.glClear(GLES30.GL_COLOR_BUFFER_BIT)
+                        return
                     }
+                    if (previewReloadRequested) {
+                        previewReady = NativeFluidRenderer.nativeLoadPreview(project.rootDir.absolutePath, previewWidth, previewHeight, previewQuality)
+                        previewReloadRequested = false
+                        previewFrame = 0
+                        if (!previewReady) {
+                            showPreviewError(NativeFluidRenderer.nativeLastError(false))
+                            return
+                        }
+                        if (announcePreviewReady) runOnUiThread {
+                            if (!isExporting.get() && !isImporting.get()) statusText.text = "Ready: ${project.name} • ${project.durationSeconds}s • ${project.formatName}"
+                        }
+                        announcePreviewReady = false
+                    }
+                    if (!previewReady) return
+                    if (!NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, previewFps.toFloat())) {
+                        previewReady = false
+                        showPreviewError(NativeFluidRenderer.nativeLastError(false))
+                        return
+                    }
+                    if (previewPlaying.get()) previewFrame = (previewFrame + 1) % project.frameCount(previewFps)
                 }
             })
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
+        val previewArea = FrameLayout(this)
+        previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
 
-        resSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("720 x 1280 (Test)", "1080 x 1920 (Full HD)"))
+        folderButton = Button(this).apply {
+            text = "Open Folder"
+            setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickFolder.launch(lastFolderUri) }
         }
-        fpsSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("30 FPS", "24 FPS"))
+        importButton = Button(this).apply {
+            text = "Import ZIP"
+            setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
         }
-        presetSpinner = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("LOW (4k fluid / 1k splash)", "MEDIUM (12k / 3k)", "HIGH (20k / 5k)"))
-            setSelection(1)
-        }
-
-        val btnImport = Button(this).apply { text = "Import Project ZIP"; setOnClickListener { pickZip.launch(arrayOf("application/zip", "*/*")) } }
-        val btnPlayPause = Button(this).apply {
-            text = "Play / Pause Preview"
+        reloadFolderButton = Button(this).apply {
+            text = "Reload Last Folder"
+            visibility = if (lastFolderUri != null) View.VISIBLE else View.GONE
             setOnClickListener {
-                val next = !previewPlaying.get()
-                previewPlaying.set(next)
-                glView.renderMode = if (next) GLSurfaceView.RENDERMODE_CONTINUOUSLY else GLSurfaceView.RENDERMODE_WHEN_DIRTY
-                if (next) glView.requestRender()
+                val uri = lastFolderUri
+                if (uri != null && !isExporting.get() && !isImporting.get()) importProjectFolder(uri)
             }
         }
-        val btnStartRender = Button(this).apply {
-            text = "Start GPU Render (MP4)"
+        previewButton = Button(this).apply {
+            text = "Play / Pause Preview"
             setOnClickListener {
-                if (currentProject == null) {
-                    Toast.makeText(context, "Import a project ZIP first", Toast.LENGTH_SHORT).show()
-                } else if (!isExporting.get()) {
-                    pickOutputMp4.launch("Realistic_Water_Render.mp4")
+                if (currentProject != null && !isExporting.get() && !isImporting.get()) {
+                    previewEnabled.set(true)
+                    val play = !previewPlaying.get()
+                    previewPlaying.set(play)
+                    handler.removeCallbacks(previewTick)
+                    if (play) handler.post(previewTick)
                 }
             }
         }
-        val btnPauseResume = Button(this).apply {
+        renderButton = Button(this).apply {
+            text = "Render MP4 on Phone GPU"
+            setOnClickListener {
+                val project = currentProject
+                if (project == null) Toast.makeText(context, "Open a folder or import a ZIP first", Toast.LENGTH_SHORT).show()
+                else if (!isExporting.get() && !isImporting.get()) {
+                    val name = project.name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(70)
+                    pickOutputMp4.launch("${name}_Render.mp4")
+                }
+            }
+        }
+        val pauseResume = Button(this).apply {
             text = "Pause / Resume Render"
-            setOnClickListener { renderPaused.set(!renderPaused.get()) }
+            setOnClickListener {
+                if (isExporting.get()) {
+                    val pause = !renderPaused.get()
+                    renderPaused.set(pause)
+                    statusText.text = if (pause) "Render paused; GPU simulation state is retained." else "Resuming render…"
+                }
+            }
         }
-        val btnCancel = Button(this).apply {
+        val cancel = Button(this).apply {
             text = "Cancel Render"
-            setOnClickListener { renderCancelled.set(true) }
+            setOnClickListener { if (isExporting.get()) { renderCancelled.set(true); renderPaused.set(false) } }
         }
-
         root.addView(statusText)
         root.addView(telemetryText)
-        root.addView(glView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(previewArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(resSpinner)
         root.addView(fpsSpinner)
         root.addView(presetSpinner)
         root.addView(progressBar)
-        root.addView(btnImport)
-        root.addView(btnPlayPause)
-        root.addView(btnStartRender)
-        root.addView(btnPauseResume)
-        root.addView(btnCancel)
+        val sourceControls = LinearLayout(this)
+        sourceControls.addView(folderButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sourceControls.addView(importButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(sourceControls)
+        root.addView(reloadFolderButton)
+        root.addView(previewButton)
+        root.addView(renderButton)
+        val renderControls = LinearLayout(this)
+        renderControls.addView(pauseResume, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        renderControls.addView(cancel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(renderControls)
         setContentView(root)
+        val listener = object : AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                previewFps = selectedFps()
+                previewQuality = presetSpinner.selectedItemPosition.coerceIn(0, 2)
+                val (width, height) = selectedResolution()
+                glView.setAspect(width, height)
+                if (!isExporting.get() && !isImporting.get()) {
+                    previewReloadRequested = true
+                    glView.requestRender()
+                }
+            }
+        }
+        resSpinner.onItemSelectedListener = listener
+        fpsSpinner.onItemSelectedListener = listener
+        presetSpinner.onItemSelectedListener = listener
     }
 
-    private fun selectedResolution(): Pair<Int, Int> =
-        if (resSpinner.selectedItemPosition == 1) 1080 to 1920 else 720 to 1280
+    private fun updateOutputChoices(project: ImportedProject?) {
+        val width = project?.defaultWidth ?: 720
+        val height = project?.defaultHeight ?: 1280
+        val fps = project?.defaultFps ?: 30
+        resSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $width × $height", "720 × 1280", "1080 × 1920"))
+        fpsSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $fps FPS", "30 FPS", "24 FPS"))
+        resSpinner.setSelection(0)
+        fpsSpinner.setSelection(0)
+    }
 
-    private fun selectedFps(): Int = if (fpsSpinner.selectedItemPosition == 1) 24 else 30
+    private fun selectedResolution(): Pair<Int, Int> = when (resSpinner.selectedItemPosition) {
+        1 -> 720 to 1280
+        2 -> 1080 to 1920
+        else -> (currentProject?.defaultWidth ?: 720) to (currentProject?.defaultHeight ?: 1280)
+    }
+    private fun selectedFps(): Int = when (fpsSpinner.selectedItemPosition) {
+        1 -> 30
+        2 -> 24
+        else -> currentProject?.defaultFps ?: 30
+    }
+    private fun stopPreview() {
+        previewPlaying.set(false)
+        handler.removeCallbacks(previewTick)
+    }
+    private fun setBusy(busy: Boolean) {
+        importButton.isEnabled = !busy
+        folderButton.isEnabled = !busy
+        reloadFolderButton.isEnabled = !busy
+        renderButton.isEnabled = !busy
+        previewButton.isEnabled = !busy
+        resSpinner.isEnabled = !busy
+        fpsSpinner.isEnabled = !busy
+        presetSpinner.isEnabled = !busy
+    }
+    private fun showPreviewError(message: String) {
+        previewPlaying.set(false)
+        runOnUiThread {
+            handler.removeCallbacks(previewTick)
+            if (!isExporting.get()) statusText.text = "Preview error: ${message.ifBlank { "GPU initialization or rendering failed" }}"
+        }
+    }
+    private fun releasePreview(): CountDownLatch {
+        val released = CountDownLatch(1)
+        glView.queueEvent {
+            try {
+                NativeFluidRenderer.nativeReleasePreview()
+                previewReady = false
+                previewReloadRequested = true
+            } finally { released.countDown() }
+        }
+        return released
+    }
+
+    private fun onProjectLoaded(project: ImportedProject) {
+        currentProject = project
+        previewEnabled.set(true)
+        announcePreviewReady = true
+        previewFrame = 0
+        previewFps = project.defaultFps
+        previewQuality = project.defaultQualityIndex
+        updateOutputChoices(project)
+        presetSpinner.setSelection(project.defaultQualityIndex)
+        glView.setAspect(project.defaultWidth, project.defaultHeight)
+        progressBar.max = project.totalFrames
+        progressBar.progress = 0
+        statusText.text = "Loaded ${project.name}; preparing GPU preview…"
+    }
 
     private fun importProjectZip(uri: Uri) {
-        statusText.text = "Streaming ZIP extraction & validation..."
-        lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
-                val targetDir = File(filesDir, "active_project")
-                StreamingZipExtractor.extractAndValidate(this@MainActivity, uri, targetDir)
-            }.onSuccess { proj ->
-                currentProject = proj
-                previewFrame = 0
-                withContext(Dispatchers.Main) {
-                    progressBar.max = proj.totalFrames
-                    statusText.text = "Loaded: ${proj.name} (${proj.totalFrames} frames)"
-                    glView.queueEvent {
-                        NativeFluidRenderer.nativeLoadPreview(
-                            proj.rootDir.absolutePath, glView.width.coerceAtLeast(360),
-                            glView.height.coerceAtLeast(640), presetSpinner.selectedItemPosition
-                        )
-                        glView.requestRender()
-                    }
-                }
-            }.onFailure { err ->
-                withContext(Dispatchers.Main) {
-                    statusText.text = "Import failed: ${err.message}"
+        if (isExporting.get() || !isImporting.compareAndSet(false, true)) return
+        stopPreview()
+        setBusy(true)
+        statusText.text = "Importing and validating ZIP project…"
+        val released = releasePreview()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    check(released.await(30, TimeUnit.SECONDS)) { "Preview did not release its GPU assets; reopen the app and retry" }
+                    StreamingZipExtractor.extractAndValidate(this@MainActivity, uri, File(filesDir, "active_project"))
                 }
             }
+            result.onSuccess { onProjectLoaded(it) }
+                .onFailure { statusText.text = "Import failed: ${it.message}" }
+            isImporting.set(false)
+            setBusy(false)
+            previewReloadRequested = true
+            glView.requestRender()
         }
     }
 
-    private fun startOfflineRender() {
-        val proj = currentProject ?: return
-        val outUri = outputUri ?: return
-        val (w, h) = selectedResolution()
-        val fps = selectedFps()
-        val quality = presetSpinner.selectedItemPosition
+    private fun importProjectFolder(treeUri: Uri) {
+        if (isExporting.get() || !isImporting.compareAndSet(false, true)) return
+        stopPreview()
+        setBusy(true)
+        statusText.text = "Syncing project folder from phone storage…"
+        val released = releasePreview()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    check(released.await(30, TimeUnit.SECONDS)) { "Preview did not release its GPU assets; reopen the app and retry" }
+                    StreamingZipExtractor.importFromFolder(this@MainActivity, treeUri, File(filesDir, "active_project"))
+                }
+            }
+            result.onSuccess { onProjectLoaded(it) }
+                .onFailure { statusText.text = "Folder load failed: ${it.message}" }
+            isImporting.set(false)
+            setBusy(false)
+            previewReloadRequested = true
+            glView.requestRender()
+        }
+    }
 
-        previewPlaying.set(false)
-        glView.renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
+    private fun startOfflineRender(outputUri: Uri) {
+        val project = currentProject ?: return
+        if (!isExporting.compareAndSet(false, true)) return
+        val (width, height) = selectedResolution()
+        val fps = selectedFps()
+        val quality = presetSpinner.selectedItemPosition.coerceIn(0, 2)
+        val frames = project.frameCount(fps) // preserve duration when switching 30 ↔ 24 fps
+        stopPreview()
+        previewEnabled.set(false)
         renderPaused.set(false)
         renderCancelled.set(false)
-        isExporting.set(true)
-
-        // Release preview GPU assets first on GLThread so export has full Adreno VRAM/RAM headroom
-        glView.queueEvent {
-            NativeFluidRenderer.nativeReleasePreview()
-        }
-
-        // Run entire EGL + OpenGL ES + MediaCodec loop on ONE dedicated OS thread (never Dispatchers.Default!)
+        setBusy(true)
+        progressBar.max = frames
+        progressBar.progress = 0
+        statusText.text = "Preparing $width × $height, $fps FPS, $frames frames…"
+        val released = releasePreview()
         exportExecutor.execute {
             var encoder: VideoEncoder? = null
+            var submittedFrames = 0
+            var finalized = false
+            var nativeStarted = false
+            var failure: Throwable? = null
             try {
-                Thread.sleep(150) // allow GLThread to finish nativeReleasePreview()
-                val pfd = contentResolver.openFileDescriptor(outUri, "w")
-                    ?: throw IllegalStateException("Cannot open output MP4 file descriptor")
-                val bitrate = if (w >= 1080) 14_000_000 else 8_000_000
-                encoder = VideoEncoder(w, h, fps, bitrate, pfd)
-
-                val started = NativeFluidRenderer.nativeStartExport(
-                    encoder.inputSurface, proj.rootDir.absolutePath, w, h, quality
-                )
-                if (!started) {
-                    throw IllegalStateException("GPU Export init failed (check shaders / EGL / GLES 3.2)")
+                check(released.await(30, TimeUnit.SECONDS)) { "Preview GPU release timed out" }
+                val descriptor = contentResolver.openFileDescriptor(outputUri, "rw") ?: error("Cannot open MP4 destination")
+                val activeEncoder = VideoEncoder(width, height, fps, if (width >= 1080) 14_000_000 else 8_000_000, descriptor)
+                encoder = activeEncoder
+                check(NativeFluidRenderer.nativeStartExport(activeEncoder.inputSurface, project.rootDir.absolutePath, width, height, quality)) {
+                    NativeFluidRenderer.nativeLastError(true).ifBlank { "Cannot initialize GPU export" }
                 }
-
-                for (f in 0 until proj.totalFrames) {
+                nativeStarted = true
+                for (frame in 0 until frames) {
                     if (renderCancelled.get()) break
-                    while (renderPaused.get() && !renderCancelled.get()) Thread.sleep(150)
-
-                    val tel = telemetryMonitor.sample()
-                    if (tel.thermalSevere) Thread.sleep(400)
-
-                    val ptsNs = f.toLong() * 1_000_000_000L / fps.toLong()
-                    val okFrame = NativeFluidRenderer.nativeRenderExportFrame(f, fps.toFloat(), ptsNs)
-                    if (!okFrame) {
-                        throw IllegalStateException("eglSwapBuffers failed at frame $f")
+                    while (renderPaused.get() && !renderCancelled.get()) Thread.sleep(100)
+                    if (renderCancelled.get()) break
+                    val telemetry = telemetryMonitor.sample()
+                    if (telemetry.thermalSevere) Thread.sleep(300)
+                    activeEncoder.drain(false)
+                    val ptsNs = frame.toLong() * 1_000_000_000L / fps
+                    check(NativeFluidRenderer.nativeRenderExportFrame(frame, fps.toFloat(), ptsNs)) {
+                        NativeFluidRenderer.nativeLastError(true).ifBlank { "GPU export failed at frame $frame" }
                     }
-                    encoder.drain(endOfStream = false)
-
+                    submittedFrames = frame + 1
+                    activeEncoder.drain(false)
+                    if (frame % fps == 0 || submittedFrames == frames) checkpointManager.save(RenderCheckpoint(project.rootDir.absolutePath, width, height, fps, quality, frame, frames))
                     val timings = NativeFluidRenderer.nativeGetTimings(true)
-                    checkpointManager.save(RenderCheckpoint(proj.rootDir.absolutePath, w, h, fps, quality, f, proj.totalFrames))
-
                     runOnUiThread {
-                        progressBar.progress = f + 1
-                        statusText.text = "Rendering Frame ${f + 1} / ${proj.totalFrames}"
-                        telemetryText.text = "Sim: %.1f ms | GPU: %.1f ms | RAM: %d/%d MB | Thermal: %s".format(
-                            timings[0], timings[1], tel.usedRamMb, tel.totalRamMb, tel.thermalLabel
-                        )
+                        if (!destroyed.get()) {
+                            progressBar.progress = frame + 1
+                            statusText.text = "Rendering ${frame + 1} / $frames • ${activeEncoder.codecName}"
+                            telemetryText.text = "Submit sim/render: %.1f / %.1f ms | RAM: %d/%d MB | %s".format(
+                                timings.getOrElse(0) { 0f }, timings.getOrElse(1) { 0f }, telemetry.usedRamMb, telemetry.totalRamMb, telemetry.thermalLabel
+                            )
+                        }
                     }
                 }
-                File(filesDir, "last_crash.txt").delete()
-                runOnUiThread {
-                    statusText.text = if (renderCancelled.get()) "Render cancelled." else "Render complete! MP4 finalized."
+                NativeFluidRenderer.nativeStopExport()
+                nativeStarted = false
+                if (submittedFrames > 0) { activeEncoder.finish(); finalized = true }
+                if (!renderCancelled.get() && finalized) {
+                    checkpointManager.clear()
+                    File(filesDir, "last_crash.txt").delete()
                 }
-            } catch (t: Throwable) {
-                File(filesDir, "last_crash.txt").writeText("${t::class.java.simpleName}: ${t.message}")
-                runOnUiThread {
-                    statusText.text = "Render error: ${t::class.java.simpleName}: ${t.message}"
-                }
+            } catch (error: Throwable) {
+                failure = error
+                runCatching { File(filesDir, "last_crash.txt").writeText("${error.javaClass.simpleName}: ${error.message}") }
             } finally {
-                try { encoder?.finish() } catch (_: Throwable) {}
-                try { NativeFluidRenderer.nativeStopExport() } catch (_: Throwable) {}
-                if (!renderCancelled.get()) checkpointManager.clear()
+                if (nativeStarted) runCatching { NativeFluidRenderer.nativeStopExport() }
+                encoder?.close()
+                if (!finalized) runCatching { contentResolver.delete(outputUri, null, null) }
                 isExporting.set(false)
+                val error = failure
+                runOnUiThread {
+                    if (!destroyed.get()) {
+                        setBusy(false)
+                        statusText.text = when {
+                            error != null -> "Render error: ${error.message}"
+                            renderCancelled.get() && finalized -> "Cancelled. Saved a $submittedFrames-frame partial MP4."
+                            renderCancelled.get() -> "Render cancelled before the first frame."
+                            finalized -> "Render complete: $frames frames, ${project.durationSeconds}s. MP4 saved."
+                            else -> "No frames were written."
+                        }
+                        previewReloadRequested = true
+                        previewFrame = 0
+                        // Keep the large GLB unloaded until Play is requested.
+                    }
+                }
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::glView.isInitialized) { glView.onResume(); glView.requestRender() }
+    }
+    override fun onPause() {
+        stopPreview()
+        if (::glView.isInitialized) {
+            // Export already released preview. Do not block the UI pause path
+            // waiting for its unrelated native rendering mutex.
+            if (!isExporting.get() && !isImporting.get()) releasePreview()
+            glView.onPause()
+        }
+        super.onPause()
+    }
     override fun onDestroy() {
+        destroyed.set(true)
         renderCancelled.set(true)
-        exportExecutor.shutdownNow()
-        NativeFluidRenderer.nativeReleasePreview()
+        renderPaused.set(false)
+        handler.removeCallbacksAndMessages(null)
+        // Let the dedicated export thread release EGL, MediaCodec and the FD.
+        exportExecutor.shutdown()
         super.onDestroy()
+    }
+}
+
+private class ProjectSurfaceView(context: Context) : GLSurfaceView(context) {
+    private var aspect = 9.0 / 16.0
+    fun setAspect(width: Int, height: Int) {
+        aspect = width.toDouble() / height.coerceAtLeast(1)
+        requestLayout()
+    }
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val maxWidth = MeasureSpec.getSize(widthMeasureSpec)
+        val maxHeight = MeasureSpec.getSize(heightMeasureSpec)
+        val width = minOf(maxWidth, (maxHeight * aspect).toInt()).coerceAtLeast(1)
+        val height = minOf(maxHeight, (width / aspect).toInt()).coerceAtLeast(1)
+        setMeasuredDimension(width, height)
     }
 }

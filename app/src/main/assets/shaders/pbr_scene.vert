@@ -1,14 +1,24 @@
 #version 310 es
-/*
- * pbr_scene.vert — Pass 1 Opaque Metallic-Roughness PBR Scene Vertex Shader
- */
 precision highp float;
+precision highp int;
 
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aTexCoord;
 layout(location = 3) in vec4 aTangent;
+layout(location = 4) in vec4 aColor;
+layout(location = 5) in vec2 aTexCoord1;
 
+struct MorphDelta { vec4 position; vec4 normal; vec4 tangent; };
+struct Influence { uvec4 joints; vec4 weights; };
+layout(std430, binding = 4) readonly buffer MorphTargets { MorphDelta morphTargets[]; };
+layout(std430, binding = 5) readonly buffer MorphWeights { float morphWeights[]; };
+layout(std430, binding = 6) readonly buffer JointMatrices { mat4 jointMatrices[]; };
+layout(std430, binding = 7) readonly buffer SkinInfluences { Influence influences[]; };
+uniform int uVertexCount;
+uniform int uMorphCount;
+uniform int uInfluenceSets;
+uniform float uHandedness;
 uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
@@ -17,13 +27,56 @@ uniform mat3 uNormalMatrix;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUV;
+out vec2 vUV1;
 out vec4 vTangent;
+out vec4 vColor;
 
+vec3 safeNormalize(vec3 value, vec3 fallback) {
+    float lengthSquared = dot(value, value);
+    return lengthSquared > 1e-16 ? value * inversesqrt(lengthSquared) : fallback;
+}
 void main() {
-    vec4 wp = uModel * vec4(aPosition, 1.0);
-    vWorldPos = wp.xyz;
-    vNormal = normalize(uNormalMatrix * aNormal);
+    vec3 position = aPosition;
+    vec3 normal = aNormal;
+    vec3 tangent = aTangent.xyz;
+    for (int target = 0; target < uMorphCount; ++target) {
+        float weight = morphWeights[target];
+        if (abs(weight) < 1e-8) continue;
+        MorphDelta delta = morphTargets[target * uVertexCount + gl_VertexID];
+        position += weight * delta.position.xyz;
+        normal += weight * delta.normal.xyz;
+        tangent += weight * delta.tangent.xyz;
+    }
+    float skinHandedness = 1.0;
+    if (uInfluenceSets > 0) {
+        mat4 skin = mat4(0.0);
+        float totalWeight = 0.0;
+        for (int set = 0; set < uInfluenceSets; ++set) {
+            Influence influence = influences[gl_VertexID * uInfluenceSets + set];
+            for (int joint = 0; joint < 4; ++joint) {
+                float weight = influence.weights[joint];
+                if (weight > 0.0) {
+                    skin += weight * jointMatrices[influence.joints[joint]];
+                    totalWeight += weight;
+                }
+            }
+        }
+        if (totalWeight > 1e-8) {
+            skin /= totalWeight;
+            position = (skin * vec4(position, 1.0)).xyz;
+            mat3 linearSkin = mat3(skin);
+            float det = determinant(linearSkin);
+            normal = abs(det) > 1e-12 ? transpose(inverse(linearSkin)) * normal : normal;
+            tangent = linearSkin * tangent;
+            skinHandedness = det < 0.0 ? -1.0 : 1.0;
+        }
+    }
+    vec4 worldPosition = uModel * vec4(position, 1.0);
+    vWorldPos = worldPosition.xyz;
+    vNormal = safeNormalize(uNormalMatrix * normal, vec3(0.0, 1.0, 0.0));
+    vTangent = vec4(safeNormalize(mat3(uModel) * tangent, vec3(1.0, 0.0, 0.0)), aTangent.w * uHandedness * skinHandedness);
     vUV = aTexCoord;
-    vTangent = vec4(normalize(uNormalMatrix * aTangent.xyz), aTangent.w);
-    gl_Position = uProjection * uView * wp;
+    vUV1 = aTexCoord1;
+    vColor = aColor;
+    gl_Position = uProjection * uView * worldPosition;
 }

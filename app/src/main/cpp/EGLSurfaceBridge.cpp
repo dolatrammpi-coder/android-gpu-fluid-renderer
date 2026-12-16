@@ -34,20 +34,21 @@ bool EGLSurfaceBridge::init(ANativeWindow* encoderWindow) {
     eglPresentationTimeANDROID_ = reinterpret_cast<PFNEGLPRESENTATIONTIMEANDROIDPROC>(
         eglGetProcAddress("eglPresentationTimeANDROID"));
 
-    makeCurrent();
-    return true;
+    return eglPresentationTimeANDROID_ && makeCurrent();
 }
 
-void EGLSurfaceBridge::makeCurrent() {
+bool EGLSurfaceBridge::makeCurrent() {
     if (display_ != EGL_NO_DISPLAY && surface_ != EGL_NO_SURFACE && context_ != EGL_NO_CONTEXT) {
-        eglMakeCurrent(display_, surface_, surface_, context_);
+        return eglMakeCurrent(display_, surface_, surface_, context_) == EGL_TRUE;
     }
+    return false;
 }
 
-void EGLSurfaceBridge::setPresentationTimeNs(int64_t ptsNs) {
+bool EGLSurfaceBridge::setPresentationTimeNs(int64_t ptsNs) {
     if (eglPresentationTimeANDROID_ && display_ != EGL_NO_DISPLAY && surface_ != EGL_NO_SURFACE) {
-        eglPresentationTimeANDROID_(display_, surface_, ptsNs);
+        return eglPresentationTimeANDROID_(display_, surface_, ptsNs) == EGL_TRUE;
     }
+    return false;
 }
 
 bool EGLSurfaceBridge::swapBuffers() {
@@ -64,4 +65,5 @@ void EGLSurfaceBridge::release() {
     display_ = EGL_NO_DISPLAY;
     context_ = EGL_NO_CONTEXT;
     surface_ = EGL_NO_SURFACE;
+    eglPresentationTimeANDROID_ = nullptr;
 }

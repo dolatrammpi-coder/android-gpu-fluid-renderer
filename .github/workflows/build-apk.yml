@@ -1,14 +1,19 @@
 name: Build Android GPU Fluid Renderer APK
 on:
   push:
-    branches: [ main ]
+    branches: [ main, 'feat/**' ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Install native validation dependencies
+        run: sudo apt-get update && sudo apt-get install -y g++ libegl1-mesa-dev libgles2-mesa-dev
+      - name: Validate animation, project loading and GLES rendering
+        run: bash tests/run_native_tests.sh
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -22,8 +27,9 @@ jobs:
         with:
           gradle-version: 8.7
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: gradle testDebugUnitTest assembleDebug --no-daemon --stacktrace
       - uses: actions/upload-artifact@v4
         with:
           name: AndroidGPUFluidRenderer-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

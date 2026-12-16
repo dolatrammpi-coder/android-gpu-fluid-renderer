@@ -125,8 +125,8 @@ void main() {
             float edgeW = max(uRevealEdgeWidth, 0.005);
             float front = mix(uRevealRange.x - edgeW, uRevealRange.y + edgeW, progress);
             revealMask = 1.0 - smoothstep(front - edgeW, front + edgeW, axisPos);
-            float active = step(0.001, progress) * step(progress, 0.999);
-            float glowBand = exp(-pow((axisPos - front) / max(edgeW * 0.42, 0.002), 2.0)) * active;
+            float sweepActive = step(0.001, progress) * step(progress, 0.999);
+            float glowBand = exp(-pow((axisPos - front) / max(edgeW * 0.42, 0.002), 2.0)) * sweepActive;
             revealGlow = uRevealEdgeColor * glowBand * 2.4;
         } else {
             revealMask = progress;

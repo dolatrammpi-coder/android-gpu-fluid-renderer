@@ -5,6 +5,16 @@
 #include <chrono>
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+
+static bool shaderFileExists(const std::string& path) {
+    return std::ifstream(path).good();
+}
+
+static std::string bundledPostPath(const ProjectConfig& cfg, const std::string& filename) {
+    const std::string bundled = cfg.rootDir + "/shaders/_engine_" + filename;
+    return shaderFileExists(bundled) ? bundled : cfg.shaderPath(filename);
+}
 
 static GLuint makeTex2D(int w, int h, GLenum internalFmt, GLenum fmt, GLenum type, GLenum filter = GL_LINEAR) {
     GLuint t = 0;
@@ -39,7 +49,7 @@ bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, i
     progWater_     = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("water_surface.frag"));
     progSplash_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("splash.vert"), cfg.shaderPath("splash.frag"));
     }
-    progPostAA_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), cfg.shaderPath("post_aa.frag"));
+    progPostAA_    = ShaderUtils::linkGraphicsProgram(cfg.shaderPath("quad.vert"), bundledPostPath(cfg, "post_aa.frag"));
 
     if (!progSkybox_ || !progPostAA_ || (fluidEnabled_ &&
         (!progDepth_ || !progThickness_ || !progSmooth_ || !progWater_ || !progSplash_))) {
@@ -111,16 +121,23 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
                                int frameIdx, float timeSec, GLuint targetFbo) {
     auto t0 = std::chrono::steady_clock::now();
 
-    scene.updateAnimation(timeSec);
+    if(!scene.updateAnimation(cfg,timeSec)) {lastError_=scene.getLastError();return false;}
     glm::vec3 camPos, camTarget;
-    float fovDeg = 42.0f;
-    cfg.evaluateCamera(timeSec, camPos, camTarget, fovDeg);
+    float fovDeg=42.0f,ortho=0.0f;
+    cfg.evaluateCamera(timeSec,camPos,camTarget,fovDeg,&ortho);
+    const float autoFocusDist = std::max(0.1f, glm::length(camTarget - camPos));
 
     glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
-    glm::mat4 proj = glm::perspective(glm::radians(fovDeg), float(width_) / float(height_), 0.05f, 50.0f);
+    const float aspect=float(width_)/float(height_);
+    glm::mat4 proj=ortho>0
+        ?glm::ortho(-ortho*aspect*.5f,ortho*aspect*.5f,-ortho*.5f,ortho*.5f,.0005f,200.f)
+        :glm::perspective(glm::radians(fovDeg),aspect,.05f,200.f);
     if (cfg.useEmbeddedCamera) scene.getCamera(float(width_) / float(height_), view, proj, camPos);
     glm::mat4 invProj = glm::inverse(proj);
     glm::mat4 invView = glm::inverse(view);
+
+    float focusDist = autoFocusDist, dofAperture = 0.0f, bloomIntensity = 0.0f, clayProgress = 1.0f;
+    cfg.evaluateCinema(timeSec, autoFocusDist, focusDist, dofAperture, bloomIntensity, clayProgress);
 
     // PASS 1: HDRI Skybox + Opaque PBR environment (pump, pipe, terrain with dynamic wetness, stones, crops)
     glBindFramebuffer(GL_FRAMEBUFFER, fboScene_);
@@ -148,10 +165,10 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glEnable(GL_DEPTH_TEST);
     glDepthMask(GL_TRUE);
     const GLuint wetness = fluidEnabled_ ? fluid.getWetnessTexture() : 0;
-    scene.renderOpaque(cfg, view, proj, camPos, wetness);
+    scene.renderOpaque(cfg, view, proj, camPos, wetness, clayProgress);
     // Sorted glTF alpha materials are retained in the background image used for refraction.
     // Intersecting transparent meshes still require authoring their draw order or avoiding overlap.
-    scene.renderTransparent(cfg, view, proj, camPos, wetness);
+    scene.renderTransparent(cfg, view, proj, camPos, wetness, clayProgress);
     glBindVertexArray(emptyVao_);
     glDisable(GL_CULL_FACE);
     GLuint outputColor = texSceneColor_;
@@ -280,7 +297,7 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     outputColor = texComposite_;
     }
 
-    // PASS 9: FXAA + Temporal Stabilization + ACES Filmic Tone Mapping -> Output FBO (Screen or MediaCodec EGL Surface)
+    // PASS 9: FXAA + Bokeh DoF + Selective Bloom + Vignette + ACES Filmic Tone Mapping
     glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     glViewport(0, 0, width_, height_);
     glDisable(GL_DEPTH_TEST);
@@ -292,11 +309,21 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, outputColor);
     // No motion vectors exist yet: keep temporal blending disabled to avoid camera ghosts.
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, outputColor);
+    glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
     glUniform1i(glGetUniformLocation(progPostAA_, "uCurrentFrameTex"), 0);
     glUniform1i(glGetUniformLocation(progPostAA_, "uPrevFrameTex"), 1);
+    glUniform1i(glGetUniformLocation(progPostAA_, "uSceneDepthTex"), 2);
     glUniform2f(glGetUniformLocation(progPostAA_, "uInvScreenSize"), 1.0f / float(width_), 1.0f / float(height_));
     glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), 0.0f);
     glUniform1f(glGetUniformLocation(progPostAA_, "uExposure"), cfg.exposure);
+    glUniformMatrix4fv(glGetUniformLocation(progPostAA_, "uInvProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
+    glUniform1f(glGetUniformLocation(progPostAA_, "uDofFocusDistance"), focusDist);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uDofAperture"), dofAperture);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uDofMaxBlurPx"), cfg.dofMaxBlurPx);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uBloomThreshold"), cfg.bloomThreshold);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uBloomIntensity"), bloomIntensity);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uBloomRadius"), cfg.bloomRadius);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uVignetteStrength"), cfg.vignetteStrength);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     glDepthMask(GL_TRUE);

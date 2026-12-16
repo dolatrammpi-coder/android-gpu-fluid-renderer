@@ -41,6 +41,16 @@ uniform vec4 uTerrainBounds;  // minX, minZ, sizeX, sizeZ
 uniform vec3 uCameraPos;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
+// Cinema Clay-to-Code Reveal uniforms (v1.3.0)
+uniform float uClayRevealEnabled;
+uniform float uClayProgress;
+uniform vec3 uClayColor;
+uniform float uClayRoughness;
+uniform vec3 uRevealAxis;
+uniform vec2 uRevealRange;
+uniform vec3 uRevealEdgeColor;
+uniform float uRevealEdgeWidth;
+
 layout(location = 0) out vec4 outColor;
 const float PI = 3.14159265359;
 
@@ -104,6 +114,29 @@ void main() {
     vec3 mappedNormal = texture(uNormalTex, normalUV).xyz * 2.0 - 1.0;
     mappedNormal.xy *= uMaterialFactors.z;
     N = safeNormalize(mat3(T, B, N) * mappedNormal, N);
+
+    // Native Clay-to-Code Reveal: smooth global blend or world-space scanline sweep
+    float revealMask = 1.0;
+    vec3 revealGlow = vec3(0.0);
+    if (uClayRevealEnabled > 0.5) {
+        float progress = clamp(uClayProgress, 0.0, 1.0);
+        if (uRevealRange.y > uRevealRange.x) {
+            float axisPos = dot(vWorldPos, safeNormalize(uRevealAxis, vec3(1.0, 0.0, 0.0)));
+            float edgeW = max(uRevealEdgeWidth, 0.005);
+            float front = mix(uRevealRange.x - edgeW, uRevealRange.y + edgeW, progress);
+            revealMask = 1.0 - smoothstep(front - edgeW, front + edgeW, axisPos);
+            float active = step(0.001, progress) * step(progress, 0.999);
+            float glowBand = exp(-pow((axisPos - front) / max(edgeW * 0.42, 0.002), 2.0)) * active;
+            revealGlow = uRevealEdgeColor * glowBand * 2.4;
+        } else {
+            revealMask = progress;
+        }
+        vec3 clayLinear = srgbToLinear(uClayColor);
+        albedo = mix(clayLinear, albedo, revealMask);
+        roughness = mix(clamp(uClayRoughness, 0.045, 1.0), roughness, revealMask);
+        metallic = mix(0.0, metallic, revealMask);
+        emissive = emissive * revealMask + revealGlow;
+    }
 
     float waterFilm = 0.0, filmDepth = 0.0;
     vec3 filmNormal = vec3(0.0, 1.0, 0.0);

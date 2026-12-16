@@ -9,6 +9,19 @@ struct CameraKeyframe {
     glm::vec3 position{0.5f, 1.0f, 1.6f};
     glm::vec3 target{0.2f, 0.5f, 0.0f};
     float fovDeg = 42.0f;
+    float orthoHeight = 0.0f;
+    bool cut = false;
+    float focusDistance = 0.0f; // 0 = auto distance from camera to target
+    float aperture = -1.0f;     // < 0 = inherit cinema.dof_aperture
+};
+
+struct CinemaKeyframe {
+    float time = 0.0f;
+    float focusDistance = -1.0f;   // < 0 = inherit
+    float aperture = -1.0f;        // < 0 = inherit
+    float bloomIntensity = -1.0f;  // < 0 = inherit
+    float clayProgress = -1.0f;    // < 0 = inherit; 0 = clay, 1 = full PBR
+    bool cut = false;
 };
 
 struct EmitterKeyframe {
@@ -23,6 +36,7 @@ struct ModelEntry {
     bool isTerrain = false;
     std::string wetMudAlbedo;
     glm::mat4 modelTransform{1.0f};
+    float visibleFrom = 0.0f, visibleUntil = 1e9f, animationStart = 0.0f;
     std::vector<std::string> disabledNodeNames;
     std::vector<std::string> wetTerrainNodeNames;
 };
@@ -68,6 +82,25 @@ struct ProjectConfig {
     float sunIntensity = 3.4f;
     float exposure = 1.05f;
     std::vector<ModelEntry> models;
+
+    // Cinema post-processing & Clay-to-Code reveal (v1.3.0)
+    bool dofEnabled = false;
+    float dofFocusDistance = 0.0f; // 0 = auto focus on camera target
+    float dofAperture = 0.0f;
+    float dofMaxBlurPx = 14.0f;
+    bool bloomEnabled = false;
+    float bloomThreshold = 1.15f;
+    float bloomIntensity = 0.0f;
+    float bloomRadius = 2.5f;
+    float vignetteStrength = 0.0f;
+    bool clayRevealEnabled = false;
+    float clayProgress = 1.0f; // 0 = studio clay, 1 = full PBR
+    glm::vec3 clayColor{0.84f, 0.82f, 0.79f};
+    float clayRoughness = 0.82f;
+    glm::vec3 revealAxis{1.0f, 0.0f, 0.0f};
+    glm::vec2 revealRange{0.0f, 0.0f}; // max > min enables spatial wipe; else global blend
+    glm::vec3 revealEdgeColor{0.25f, 0.78f, 1.0f};
+    float revealEdgeWidth = 0.18f;
 
     // Emitter
     glm::vec3 emitterPos{0.0f, 0.85f, 0.0f};
@@ -128,9 +161,11 @@ struct ProjectConfig {
     // Timeline
     std::vector<CameraKeyframe> cameraKeys;
     std::vector<EmitterKeyframe> emitterKeys;
+    std::vector<CinemaKeyframe> cinemaKeys;
 
     bool loadFromDirectory(const std::string& projectDir);
-    void evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov) const;
+    void evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight = nullptr) const;
+    void evaluateCinema(float timeSec, float autoFocusDistance, float& outFocusDistance, float& outAperture, float& outBloomIntensity, float& outClayProgress) const;
     void evaluateEmitter(float timeSec, bool& outActive, float& outFlowScale) const;
     std::string shaderPath(const std::string& filename) const;
     const std::string& getLastError() const { return lastError_; }

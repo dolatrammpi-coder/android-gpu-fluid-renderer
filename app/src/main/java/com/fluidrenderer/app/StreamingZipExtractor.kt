@@ -2,6 +2,7 @@ package com.fluidrenderer.app
 
 import android.content.Context
 import android.net.Uri
+import androidx.documentfile.provider.DocumentFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -39,6 +40,82 @@ object StreamingZipExtractor {
     fun extractAndValidate(context: Context, zipUri: Uri, targetDir: File): ImportedProject {
         val input = context.contentResolver.openInputStream(zipUri) ?: error("Unable to open ZIP stream")
         return input.use { extractAndValidate(it, targetDir) { projectRoot -> installShaders(context, projectRoot) } }
+    }
+
+    /** Import an unzipped project folder directly from phone storage via SAF (e.g. /sdcard/CodedShorts3D/...). */
+    fun importFromFolder(context: Context, treeUri: Uri, targetDir: File): ImportedProject {
+        val tree = DocumentFile.fromTreeUri(context, treeUri) ?: error("Unable to open selected folder")
+        require(tree.isDirectory && tree.canRead()) { "Selected folder is not readable" }
+        val parent = targetDir.parentFile ?: error("Project storage is unavailable")
+        require(parent.exists() || parent.mkdirs()) { "Cannot create project storage" }
+        val staging = File(parent, "folder_import_${UUID.randomUUID()}")
+        val backup = File(parent, "previous_${UUID.randomUUID()}")
+        require(staging.mkdirs()) { "Cannot create folder import staging directory" }
+        try {
+            val rootPath = staging.canonicalPath + File.separator
+            val buffer = ByteArray(BUFFER_SIZE)
+            var fileCount = 0
+            var totalBytes = 0L
+
+            fun copyNode(node: DocumentFile, relDir: String) {
+                for (child in node.listFiles()) {
+                    val rawName = child.name ?: continue
+                    if (rawName == "__MACOSX" || rawName == ".DS_Store") continue
+                    require(rawName.isNotBlank() && rawName != "." && rawName != ".." && !rawName.contains('/') && !rawName.contains('\\') && !rawName.contains('\u0000')) {
+                        "Unsafe folder entry name: $rawName"
+                    }
+                    val relPath = if (relDir.isEmpty()) rawName else "$relDir/$rawName"
+                    val outFile = File(staging, relPath).canonicalFile
+                    require(outFile.path.startsWith(rootPath)) { "Folder path traversal blocked: $relPath" }
+                    if (child.isDirectory) {
+                        require(outFile.mkdirs() || outFile.isDirectory) { "Cannot create directory: $relPath" }
+                        copyNode(child, relPath)
+                    } else if (child.isFile) {
+                        require(++fileCount <= MAX_FILES) { "Folder has too many files (limit $MAX_FILES)" }
+                        require(outFile.parentFile?.let { it.mkdirs() || it.isDirectory } == true) { "Cannot create parent directory" }
+                        require(staging.usableSpace > DISK_RESERVE_BYTES) { "Not enough free space to import this folder" }
+                        val input = context.contentResolver.openInputStream(child.uri) ?: error("Unable to read $relPath")
+                        var fileBytes = 0L
+                        var sinceSpaceCheck = 0L
+                        input.use { src ->
+                            FileOutputStream(outFile).use { dst ->
+                                while (true) {
+                                    val count = src.read(buffer)
+                                    if (count < 0) break
+                                    if (count == 0) continue
+                                    fileBytes += count
+                                    totalBytes += count
+                                    sinceSpaceCheck += count
+                                    require(fileBytes <= MAX_FILE_BYTES && totalBytes <= MAX_TOTAL_BYTES) { "Project folder exceeds size limit" }
+                                    if (sinceSpaceCheck >= 16L * 1024 * 1024) {
+                                        require(staging.usableSpace > DISK_RESERVE_BYTES) { "Not enough free space to finish importing" }
+                                        sinceSpaceCheck = 0
+                                    }
+                                    dst.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            copyNode(tree, "")
+            require(fileCount > 0) { "The selected folder is empty" }
+            val projectRoot = findProjectRoot(staging)
+            val metadata = readProject(projectRoot)
+            installShaders(context, projectRoot)
+            val relativeRoot = projectRoot.relativeTo(staging).path
+            if (targetDir.exists()) require(targetDir.renameTo(backup)) { "Cannot replace the previous project" }
+            if (!staging.renameTo(targetDir)) {
+                if (backup.exists()) backup.renameTo(targetDir)
+                error("Cannot finish importing this project folder")
+            }
+            backup.deleteRecursively()
+            return metadata.copy(rootDir = if (relativeRoot.isEmpty()) targetDir else File(targetDir, relativeRoot))
+        } finally {
+            staging.deleteRecursively()
+            if (backup.exists() && !targetDir.exists()) backup.renameTo(targetDir)
+        }
     }
 
     internal fun extractAndValidate(input: InputStream, targetDir: File, installRuntime: (File) -> Unit = {}): ImportedProject {
@@ -118,7 +195,7 @@ object StreamingZipExtractor {
             .filter { it.isDirectory && isRoot(it) }.toList()
         require(matches.size == 1) {
             if (matches.isEmpty()) "Missing project.json or manifest.json (including wrapped ZIP folders)"
-            else "ZIP contains multiple projects; import one project at a time"
+            else "Project contains multiple project.json/manifest.json roots; select one project folder at a time"
         }
         return matches.single()
     }
@@ -249,9 +326,9 @@ object StreamingZipExtractor {
         for (name in context.assets.list("shaders").orEmpty()) {
             val target = File(directory, name)
             if (!target.exists()) context.assets.open("shaders/$name").use { input -> target.outputStream().use { input.copyTo(it) } }
-            // Animated vertex layout is renderer-owned. Keep the older project
-            // PBR pair untouched; all project water/compute overrides remain active.
-            if (name == "pbr_scene.vert" || name == "pbr_scene.frag") {
+            // Animated vertex layout and cinema post-processing are renderer-owned.
+            // Keep older project PBR/post shaders untouched; water/compute overrides remain active.
+            if (name == "pbr_scene.vert" || name == "pbr_scene.frag" || name == "post_aa.frag") {
                 context.assets.open("shaders/$name").use { input ->
                     File(directory, "_engine_$name").outputStream().use { input.copyTo(it) }
                 }

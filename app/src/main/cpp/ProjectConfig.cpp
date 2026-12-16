@@ -79,6 +79,12 @@ struct Reader {
         }
         return true;
     }
+    glm::vec2 vec2(const json& j, const char* key, glm::vec2 def) {
+        const auto& v = member(j, key);
+        if (v.is_null()) return def;
+        float x[2];
+        return values(v, key, x, 2) ? glm::vec2(x[0], x[1]) : def;
+    }
     glm::vec3 vec3(const json& j, const char* key, glm::vec3 def) {
         const auto& v = member(j, key);
         if (v.is_null()) return def;
@@ -174,6 +180,33 @@ void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
     cfg.exposure = r.number(e, "exposure", cfg.exposure);
 }
 
+void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
+    if (!r.object(c, "cinema")) return;
+    cfg.dofEnabled = r.boolean(c, "dof_enabled", cfg.dofEnabled);
+    cfg.dofFocusDistance = r.number(c, "dof_focus_distance", cfg.dofFocusDistance);
+    cfg.dofAperture = r.number(c, "dof_aperture", cfg.dofAperture);
+    cfg.dofMaxBlurPx = r.number(c, "dof_max_blur_px", cfg.dofMaxBlurPx);
+    cfg.bloomEnabled = r.boolean(c, "bloom_enabled", cfg.bloomEnabled);
+    cfg.bloomThreshold = r.number(c, "bloom_threshold", cfg.bloomThreshold);
+    cfg.bloomIntensity = r.number(c, "bloom_intensity", cfg.bloomIntensity);
+    cfg.bloomRadius = r.number(c, "bloom_radius", cfg.bloomRadius);
+    cfg.vignetteStrength = r.number(c, "vignette", cfg.vignetteStrength);
+    cfg.clayRevealEnabled = r.boolean(c, "clay_reveal_enabled", cfg.clayRevealEnabled);
+    cfg.clayProgress = r.number(c, "clay_progress", cfg.clayProgress);
+    cfg.clayColor = r.vec3(c, "clay_color", cfg.clayColor);
+    cfg.clayRoughness = r.number(c, "clay_roughness", cfg.clayRoughness);
+    cfg.revealAxis = r.direction(c, "reveal_axis", cfg.revealAxis);
+    cfg.revealRange = r.vec2(c, "reveal_range", cfg.revealRange);
+    cfg.revealEdgeColor = r.vec3(c, "reveal_edge_color", cfg.revealEdgeColor);
+    cfg.revealEdgeWidth = r.number(c, "reveal_edge_width", cfg.revealEdgeWidth);
+    if (cfg.dofFocusDistance < 0 || cfg.dofAperture < 0 || cfg.dofMaxBlurPx < 0 || cfg.dofMaxBlurPx > 64)
+        r.fail("Invalid cinema DoF settings");
+    if (cfg.bloomThreshold < 0 || cfg.bloomIntensity < 0 || cfg.bloomRadius < 0 || cfg.vignetteStrength < 0 || cfg.vignetteStrength > 2.0f)
+        r.fail("Invalid cinema bloom or vignette settings");
+    if (cfg.clayProgress < 0 || cfg.clayProgress > 1 || cfg.clayRoughness < 0.045f || cfg.clayRoughness > 1.0f || cfg.revealEdgeWidth <= 0)
+        r.fail("Invalid cinema clay reveal settings");
+}
+
 void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
     if (models.is_null()) return;
     if (!models.is_array()) { r.fail("models must be an array"); return; }
@@ -185,6 +218,11 @@ void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
         model.isTerrain = r.boolean(m, "is_terrain", false);
         model.wetMudAlbedo = r.file(m, "wet_mud_albedo");
         model.modelTransform = r.transform(m);
+        model.visibleFrom = r.number(m, "visible_from", 0);
+        model.visibleUntil = r.number(m, "visible_until", 1e9f);
+        model.animationStart = r.number(member(m, "animation"), "start_seconds", model.visibleFrom);
+        if(model.visibleFrom<0 || model.visibleUntil<=model.visibleFrom || model.animationStart<0)
+            r.fail("Invalid model time window");
         model.disabledNodeNames = r.names(m, "disabled_node_names");
         model.wetTerrainNodeNames = r.names(m, "terrain_nodes");
         cfg.models.push_back(std::move(model));
@@ -202,8 +240,30 @@ void readKeys(Reader& r, const json& timeline, ProjectConfig& cfg, bool cameras)
             key.position = r.vec3(k, "position", key.position);
             key.target = r.vec3(k, "target", key.target);
             key.fovDeg = r.number(k, "fov_deg", key.fovDeg);
+            key.orthoHeight = r.number(k,"ortho_height",0.0f);
+            key.cut = r.boolean(k,"cut",false);
+            key.focusDistance = r.number(k, "focus_distance", 0.0f);
+            key.aperture = r.number(k, "aperture", -1.0f);
+            if(key.orthoHeight<0 || key.focusDistance<0) r.fail("ortho_height and focus_distance cannot be negative");
             if (key.time < 0 || key.fovDeg <= 1 || key.fovDeg >= 179 || glm::length(key.position - key.target) < 1e-6f) r.fail("Invalid camera keyframe time, direction or field of view");
             cfg.cameraKeys.push_back(key);
+        }
+    }
+    const auto& cinema = member(timeline, "cinema_keyframes");
+    if (!cinema.is_null()) {
+        if (!cinema.is_array()) r.fail("cinema_keyframes must be an array");
+        else for (const auto& k : cinema) {
+            if (!r.object(k, "cinema keyframe", true)) continue;
+            CinemaKeyframe key;
+            key.time = r.number(k, "time", 0);
+            key.focusDistance = r.number(k, "focus_distance", -1.0f);
+            key.aperture = r.number(k, "aperture", -1.0f);
+            key.bloomIntensity = r.number(k, "bloom_intensity", -1.0f);
+            key.clayProgress = r.number(k, "clay_progress", -1.0f);
+            key.cut = r.boolean(k, "cut", false);
+            if (key.time < 0) r.fail("Cinema keyframe time must be non-negative");
+            if (key.clayProgress > 1.0f) r.fail("Cinema clay_progress must be <= 1.0");
+            cfg.cinemaKeys.push_back(key);
         }
     }
     const auto& emitter = member(timeline, "emitter_keyframes");
@@ -220,6 +280,7 @@ void readKeys(Reader& r, const json& timeline, ProjectConfig& cfg, bool cameras)
         }
     }
     std::stable_sort(cfg.cameraKeys.begin(), cfg.cameraKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+    std::stable_sort(cfg.cinemaKeys.begin(), cfg.cinemaKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
     std::stable_sort(cfg.emitterKeys.begin(), cfg.emitterKeys.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
 }
 
@@ -287,6 +348,7 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
         loopAnimation = r.boolean(manifest, "loop_animation", false);
         readOutput(r, member(manifest, "output"), *this, true);
         readEnvironment(r, member(manifest, "environment"), *this);
+        readCinema(r, member(manifest, "cinema"), *this);
         ModelEntry model;
         model.id = "animated_scene";
         model.path = r.file(manifest, "renderAsset", "", true);
@@ -305,8 +367,12 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
                 validateFileMap(r, entries, "water.files");
             }
         }
+        readKeys(r, manifest, *this, true);
         const auto explicitTimeline = r.text(manifest, "timeline");
-        if (!explicitTimeline.empty() && r.load(explicitTimeline, timeline, true)) readKeys(r, timeline, *this, true);
+        if (!explicitTimeline.empty() && r.load(explicitTimeline, timeline, true)) {
+            readCinema(r, member(timeline, "cinema"), *this);
+            readKeys(r, timeline, *this, true);
+        }
         readModels(r, member(manifest, "models"), *this);
     } else {
         if (!r.load("manifest.json", manifest, true)) { lastError_ = r.error; return false; }
@@ -316,16 +382,19 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
         animationIndex = r.integer(manifest, "animation_index", 0);
         loopAnimation = r.boolean(manifest, "loop_animation", false);
         readOutput(r, member(manifest, "output_defaults"), *this, false);
+        readCinema(r, member(manifest, "cinema"), *this);
         entries = member(manifest, "entry_files");
         validateFileMap(r, entries, "entry_files");
         validateFileMap(r, member(manifest, "shaders"), "shaders");
         if (r.load(entry(r, entries, "scene", "scene.json"), scene, true)) {
             readEnvironment(r, member(scene, "environment"), *this);
+            readCinema(r, member(scene, "cinema"), *this);
             readModels(r, member(scene, "models"), *this);
             useEmbeddedCamera = r.boolean(scene, "use_embedded_camera", useEmbeddedCamera);
         }
         if (r.load(entry(r, entries, "timeline", "timeline.json"), timeline, false)) {
             readOutput(r, timeline, *this, false);
+            readCinema(r, member(timeline, "cinema"), *this);
             readKeys(r, timeline, *this, true);
         }
         water = member(manifest, "water");
@@ -448,17 +517,82 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
     return r.ok();
 }
 
-void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov) const {
+void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight) const {
+    if(orthoHeight)*orthoHeight=0.0f;
     if (cameraKeys.empty()) { outPos = {0.6f, 0.9f, 1.5f}; outTarget = {0.3f, 0.4f, 0}; outFov = 42; return; }
     auto next = std::upper_bound(cameraKeys.begin(), cameraKeys.end(), timeSec, [](float t, const CameraKeyframe& k) { return t < k.time; });
-    if (next == cameraKeys.begin()) { outPos = next->position; outTarget = next->target; outFov = next->fovDeg; return; }
+    if (next == cameraKeys.begin()) { outPos = next->position; outTarget = next->target; outFov = next->fovDeg; if(orthoHeight)*orthoHeight=next->orthoHeight; return; }
     auto prev = next - 1;
-    if (next == cameraKeys.end()) { outPos = prev->position; outTarget = prev->target; outFov = prev->fovDeg; return; }
+    if (next == cameraKeys.end()) { outPos = prev->position; outTarget = prev->target; outFov = prev->fovDeg; if(orthoHeight)*orthoHeight=prev->orthoHeight; return; }
     float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
-    float s = t * t * (3 - 2 * t);
+    float s = next->cut?0.0f:t*t*(3-2*t);
     outPos = glm::mix(prev->position, next->position, s);
     outTarget = glm::mix(prev->target, next->target, s);
     outFov = glm::mix(prev->fovDeg, next->fovDeg, s);
+    if(orthoHeight)*orthoHeight=glm::mix(prev->orthoHeight,next->orthoHeight,s);
+}
+
+void ProjectConfig::evaluateCinema(float timeSec, float autoFocusDistance,
+                                   float& outFocusDistance, float& outAperture,
+                                   float& outBloomIntensity, float& outClayProgress) const {
+    const float baseFocus = dofFocusDistance > 0.0f ? dofFocusDistance : std::max(0.1f, autoFocusDistance);
+    outFocusDistance = baseFocus;
+    outAperture = dofEnabled ? dofAperture : 0.0f;
+    outBloomIntensity = bloomEnabled ? bloomIntensity : 0.0f;
+    outClayProgress = clayRevealEnabled ? clayProgress : 1.0f;
+
+    // Optional camera-keyframe DoF focus pulls
+    if (dofEnabled && !cameraKeys.empty()) {
+        auto next = std::upper_bound(cameraKeys.begin(), cameraKeys.end(), timeSec, [](float t, const CameraKeyframe& k) { return t < k.time; });
+        auto resolveFocus = [&](const CameraKeyframe& k) { return k.focusDistance > 0.0f ? k.focusDistance : baseFocus; };
+        auto resolveAp = [&](const CameraKeyframe& k) { return k.aperture >= 0.0f ? k.aperture : outAperture; };
+        if (next == cameraKeys.begin()) {
+            outFocusDistance = resolveFocus(*next);
+            outAperture = resolveAp(*next);
+        } else {
+            auto prev = next - 1;
+            if (next == cameraKeys.end()) {
+                outFocusDistance = resolveFocus(*prev);
+                outAperture = resolveAp(*prev);
+            } else {
+                float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+                float s = next->cut ? 0.0f : t * t * (3.0f - 2.0f * t);
+                outFocusDistance = glm::mix(resolveFocus(*prev), resolveFocus(*next), s);
+                outAperture = glm::mix(resolveAp(*prev), resolveAp(*next), s);
+            }
+        }
+    }
+
+    // Dedicated cinema_keyframes override (focus pulls, bloom swells, clay-to-code reveal)
+    if (!cinemaKeys.empty()) {
+        auto next = std::upper_bound(cinemaKeys.begin(), cinemaKeys.end(), timeSec, [](float t, const CinemaKeyframe& k) { return t < k.time; });
+        auto pick = [](float v, float fallback) { return v >= 0.0f ? v : fallback; };
+        if (next == cinemaKeys.begin()) {
+            if (dofEnabled) { outFocusDistance = pick(next->focusDistance, outFocusDistance); outAperture = pick(next->aperture, outAperture); }
+            if (bloomEnabled) outBloomIntensity = pick(next->bloomIntensity, outBloomIntensity);
+            if (clayRevealEnabled) outClayProgress = std::clamp(pick(next->clayProgress, outClayProgress), 0.0f, 1.0f);
+        } else {
+            auto prev = next - 1;
+            if (next == cinemaKeys.end()) {
+                if (dofEnabled) { outFocusDistance = pick(prev->focusDistance, outFocusDistance); outAperture = pick(prev->aperture, outAperture); }
+                if (bloomEnabled) outBloomIntensity = pick(prev->bloomIntensity, outBloomIntensity);
+                if (clayRevealEnabled) outClayProgress = std::clamp(pick(prev->clayProgress, outClayProgress), 0.0f, 1.0f);
+            } else {
+                float t = (timeSec - prev->time) / std::max(1e-5f, next->time - prev->time);
+                float s = next->cut ? 0.0f : t * t * (3.0f - 2.0f * t);
+                if (dofEnabled) {
+                    outFocusDistance = glm::mix(pick(prev->focusDistance, outFocusDistance), pick(next->focusDistance, outFocusDistance), s);
+                    outAperture = glm::mix(pick(prev->aperture, outAperture), pick(next->aperture, outAperture), s);
+                }
+                if (bloomEnabled) {
+                    outBloomIntensity = glm::mix(pick(prev->bloomIntensity, outBloomIntensity), pick(next->bloomIntensity, outBloomIntensity), s);
+                }
+                if (clayRevealEnabled) {
+                    outClayProgress = std::clamp(glm::mix(pick(prev->clayProgress, outClayProgress), pick(next->clayProgress, outClayProgress), s), 0.0f, 1.0f);
+                }
+            }
+        }
+    }
 }
 
 void ProjectConfig::evaluateEmitter(float localTimeSec, bool& outActive, float& outFlowScale) const {

@@ -60,6 +60,17 @@ struct Asset {
     std::vector<std::vector<Primitive>> meshes;
     std::vector<bool> terrainNodes;
     GLuint wetMud = 0;
+    size_t modelIndex = 0;
+    std::vector<GLuint> ownedTextures;
+
+    void release() {
+        for(auto& mesh:meshes)for(auto& primitive:mesh) {
+            if(primitive.vao)glDeleteVertexArrays(1,&primitive.vao);
+            const std::array<GLuint,4> objects={primitive.vbo,primitive.ebo,primitive.morphBuffer,primitive.influenceBuffer};
+            glDeleteBuffers(GLsizei(objects.size()),objects.data());
+        }
+        if(!ownedTextures.empty())glDeleteTextures(GLsizei(ownedTextures.size()),ownedTextures.data());
+    }
 };
 struct Draw {
     Asset* asset = nullptr;
@@ -426,6 +437,35 @@ struct GltfSceneRenderer::Impl {
         LOGI("Loaded %s: %zu nodes, %zu meshes, %zu animation channels", entry.path.c_str(), asset.timeline.nodes.size(), asset.meshes.size(), asset.timeline.channels.size());
         return true;
     }
+    bool syncAssets(const ProjectConfig& cfg,float seconds) {
+        const auto at=[&](size_t i){
+            const auto& m=cfg.models[i];
+            return seconds+1e-5f>=m.visibleFrom && seconds+1e-5f<m.visibleUntil;
+        };
+        // Free ended shots before loading the next GLB so memory is bounded
+        // by concurrent models, not the duration of the reel.
+        if(std::any_of(assets.begin(),assets.end(),[&](const Asset& a){return !at(a.modelIndex);})) {
+            // Only at a shot boundary: retire the previous frame's GPU references
+            // before allocating the next shot's textures.
+            glFinish();
+        }
+        for(auto i=assets.begin();i!=assets.end();) {
+            if(!at(i->modelIndex)) {i->release();i=assets.erase(i);}
+            else ++i;
+        }
+        for(size_t i=0;i<cfg.models.size();++i) {
+            if(!at(i)||std::any_of(assets.begin(),assets.end(),[&](const Asset& a){return a.modelIndex==i;}))continue;
+            size_t first=textures.size(), count=assets.size();
+            bool ok=load(cfg.models[i],cfg);
+            if(assets.size()==count) return false;
+            auto& asset=assets.back();
+            asset.modelIndex=i;
+            asset.ownedTextures.assign(textures.begin()+first,textures.end());
+            textures.resize(first);
+            if(!ok){asset.release();assets.pop_back();return false;}
+        }
+        return true;
+    }
     GLint uniform(const char* name) {
         const auto found = uniformLocations.find(name);
         if (found != uniformLocations.end()) return found->second;
@@ -440,7 +480,7 @@ struct GltfSceneRenderer::Impl {
         glUniform1i(uniform(uvSet), binding.uvSet);
     }
     void render(bool transparent, const ProjectConfig& cfg, const glm::mat4& view,
-                const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
+                const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
         if (!program) return;
         std::vector<Draw> draws;
         for (auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
@@ -470,6 +510,14 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uEnvironmentMaxLod"), iblMaxLod);
         glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, wetness ? wetness : dry); glUniform1i(uniform("uWetnessTex"), 6);
         glUniform1i(uniform("uWetMudAlbedoTex"), 7);
+        glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
+        glUniform1f(uniform("uClayProgress"), clayProgress);
+        glUniform3fv(uniform("uClayColor"), 1, glm::value_ptr(cfg.clayColor));
+        glUniform1f(uniform("uClayRoughness"), cfg.clayRoughness);
+        glUniform3fv(uniform("uRevealAxis"), 1, glm::value_ptr(cfg.revealAxis));
+        glUniform2fv(uniform("uRevealRange"), 1, glm::value_ptr(cfg.revealRange));
+        glUniform3fv(uniform("uRevealEdgeColor"), 1, glm::value_ptr(cfg.revealEdgeColor));
+        glUniform1f(uniform("uRevealEdgeWidth"), cfg.revealEdgeWidth);
         for (const auto& draw : draws) {
             auto& asset = *draw.asset; const auto& p = *draw.primitive;
             const auto& node = asset.timeline.nodes[size_t(draw.node)]; const auto& m = p.material;
@@ -557,12 +605,14 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
         !state.storage(state.morphWeights, zeros.data(), sizeof(zeros), "Morph weight buffer") ||
         !state.storage(state.jointMatrices, zeros.data(), sizeof(zeros), "Joint matrix buffer")) return false;
     state.assets.reserve(cfg.models.size());
-    for (const auto& entry : cfg.models) if (!state.load(entry, cfg)) return false;
+    if(!state.syncAssets(cfg,0.0f))return false;
     return state.checkGl("glTF scene initialization");
 }
 
-void GltfSceneRenderer::updateAnimation(float seconds) {
-    for (auto& asset : impl_->assets) asset.timeline.sample(seconds);
+bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
+    if(!impl_->syncAssets(cfg,seconds))return false;
+    for(auto& asset:impl_->assets)asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
+    return true;
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
     if (!impl_->embeddedCamera) return false;
@@ -597,21 +647,17 @@ bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& proj
     }
     return false;
 }
-void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
-    impl_->render(false, cfg, view, projection, camera, wetness);
+void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
+    impl_->render(false, cfg, view, projection, camera, wetness, clayProgress);
 }
-void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness) {
-    impl_->render(true, cfg, view, projection, camera, wetness);
+void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
+    impl_->render(true, cfg, view, projection, camera, wetness, clayProgress);
 }
 GLuint GltfSceneRenderer::getHdriTexture() const { return impl_->hdri; }
 const std::string& GltfSceneRenderer::getLastError() const { return impl_->error; }
 void GltfSceneRenderer::release() {
     auto& state = *impl_;
-    for (auto& asset : state.assets) for (auto& mesh : asset.meshes) for (auto& primitive : mesh) {
-        if (primitive.vao) glDeleteVertexArrays(1, &primitive.vao);
-        const std::array<GLuint, 4> buffers = {primitive.vbo, primitive.ebo, primitive.morphBuffer, primitive.influenceBuffer};
-        glDeleteBuffers(GLsizei(buffers.size()), buffers.data());
-    }
+    for(auto& asset:state.assets)asset.release();
     state.assets.clear();
     state.uniformLocations.clear();
     if (!state.textures.empty()) glDeleteTextures(GLsizei(state.textures.size()), state.textures.data());

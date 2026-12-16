@@ -1,6 +1,7 @@
 package com.fluidrenderer.app
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
@@ -34,9 +35,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fpsSpinner: Spinner
     private lateinit var presetSpinner: Spinner
     private lateinit var importButton: Button
+    private lateinit var folderButton: Button
+    private lateinit var reloadFolderButton: Button
     private lateinit var renderButton: Button
     private lateinit var previewButton: Button
     @Volatile private var currentProject: ImportedProject? = null
+    @Volatile private var lastFolderUri: Uri? = null
     @Volatile private var previewFrame = 0
     @Volatile private var previewWidth = 360
     @Volatile private var previewHeight = 640
@@ -68,6 +72,18 @@ class MainActivity : AppCompatActivity() {
     private val pickZip = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !isExporting.get() && !isImporting.get()) importProjectZip(uri)
     }
+    private val pickFolder = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null && !isExporting.get() && !isImporting.get()) {
+            runCatching {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            lastFolderUri = uri
+            getSharedPreferences("cinema_renderer_prefs", Context.MODE_PRIVATE)
+                .edit().putString("last_folder_uri", uri.toString()).apply()
+            reloadFolderButton.visibility = View.VISIBLE
+            importProjectFolder(uri)
+        }
+    }
     private val pickOutputMp4 = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
         if (uri != null && !isImporting.get()) startOfflineRender(uri)
     }
@@ -78,13 +94,16 @@ class MainActivity : AppCompatActivity() {
         telemetryMonitor = TelemetryMonitor(this)
         checkpointManager = RenderCheckpointManager(this)
         val checkpoint = checkpointManager.load()
+        val savedFolder = getSharedPreferences("cinema_renderer_prefs", Context.MODE_PRIVATE).getString("last_folder_uri", null)
+        if (!savedFolder.isNullOrBlank()) lastFolderUri = Uri.parse(savedFolder)
+
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20, 24, 20, 16) }
         statusText = TextView(this).apply {
-            text = if (checkpoint == null) "Import an animated GLB or Real Water project ZIP"
+            text = if (checkpoint == null) "Open a phone project folder (/CodedShorts3D/...) or import a project ZIP"
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
         }
-        telemetryText = TextView(this).apply { text = "Phone GPU rendering • hardware H.264 export"; textSize = 12f }
+        telemetryText = TextView(this).apply { text = "Adreno GPU Cinema Renderer v1.3 • Bokeh DoF • Bloom • Clay Reveal"; textSize = 12f }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
         resSpinner = Spinner(this)
         fpsSpinner = Spinner(this)
@@ -140,9 +159,22 @@ class MainActivity : AppCompatActivity() {
         }
         val previewArea = FrameLayout(this)
         previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+
+        folderButton = Button(this).apply {
+            text = "Open Folder"
+            setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickFolder.launch(lastFolderUri) }
+        }
         importButton = Button(this).apply {
-            text = "Import Project ZIP"
+            text = "Import ZIP"
             setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+        }
+        reloadFolderButton = Button(this).apply {
+            text = "Reload Last Folder"
+            visibility = if (lastFolderUri != null) View.VISIBLE else View.GONE
+            setOnClickListener {
+                val uri = lastFolderUri
+                if (uri != null && !isExporting.get() && !isImporting.get()) importProjectFolder(uri)
+            }
         }
         previewButton = Button(this).apply {
             text = "Play / Pause Preview"
@@ -160,7 +192,7 @@ class MainActivity : AppCompatActivity() {
             text = "Render MP4 on Phone GPU"
             setOnClickListener {
                 val project = currentProject
-                if (project == null) Toast.makeText(context, "Import a project first", Toast.LENGTH_SHORT).show()
+                if (project == null) Toast.makeText(context, "Open a folder or import a ZIP first", Toast.LENGTH_SHORT).show()
                 else if (!isExporting.get() && !isImporting.get()) {
                     val name = project.name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(70)
                     pickOutputMp4.launch("${name}_Render.mp4")
@@ -188,7 +220,11 @@ class MainActivity : AppCompatActivity() {
         root.addView(fpsSpinner)
         root.addView(presetSpinner)
         root.addView(progressBar)
-        root.addView(importButton)
+        val sourceControls = LinearLayout(this)
+        sourceControls.addView(folderButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        sourceControls.addView(importButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(sourceControls)
+        root.addView(reloadFolderButton)
         root.addView(previewButton)
         root.addView(renderButton)
         val renderControls = LinearLayout(this)
@@ -240,6 +276,8 @@ class MainActivity : AppCompatActivity() {
     }
     private fun setBusy(busy: Boolean) {
         importButton.isEnabled = !busy
+        folderButton.isEnabled = !busy
+        reloadFolderButton.isEnabled = !busy
         renderButton.isEnabled = !busy
         previewButton.isEnabled = !busy
         resSpinner.isEnabled = !busy
@@ -265,11 +303,26 @@ class MainActivity : AppCompatActivity() {
         return released
     }
 
+    private fun onProjectLoaded(project: ImportedProject) {
+        currentProject = project
+        previewEnabled.set(true)
+        announcePreviewReady = true
+        previewFrame = 0
+        previewFps = project.defaultFps
+        previewQuality = project.defaultQualityIndex
+        updateOutputChoices(project)
+        presetSpinner.setSelection(project.defaultQualityIndex)
+        glView.setAspect(project.defaultWidth, project.defaultHeight)
+        progressBar.max = project.totalFrames
+        progressBar.progress = 0
+        statusText.text = "Loaded ${project.name}; preparing GPU preview…"
+    }
+
     private fun importProjectZip(uri: Uri) {
         if (isExporting.get() || !isImporting.compareAndSet(false, true)) return
         stopPreview()
         setBusy(true)
-        statusText.text = "Importing and validating project…"
+        statusText.text = "Importing and validating ZIP project…"
         val released = releasePreview()
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
@@ -278,20 +331,30 @@ class MainActivity : AppCompatActivity() {
                     StreamingZipExtractor.extractAndValidate(this@MainActivity, uri, File(filesDir, "active_project"))
                 }
             }
-            result.onSuccess { project ->
-                currentProject = project
-                previewEnabled.set(true)
-                announcePreviewReady = true
-                previewFrame = 0
-                previewFps = project.defaultFps
-                previewQuality = project.defaultQualityIndex
-                updateOutputChoices(project)
-                presetSpinner.setSelection(project.defaultQualityIndex)
-                glView.setAspect(project.defaultWidth, project.defaultHeight)
-                progressBar.max = project.totalFrames
-                progressBar.progress = 0
-                statusText.text = "Imported ${project.name}; preparing GPU preview…"
-            }.onFailure { statusText.text = "Import failed: ${it.message}" }
+            result.onSuccess { onProjectLoaded(it) }
+                .onFailure { statusText.text = "Import failed: ${it.message}" }
+            isImporting.set(false)
+            setBusy(false)
+            previewReloadRequested = true
+            glView.requestRender()
+        }
+    }
+
+    private fun importProjectFolder(treeUri: Uri) {
+        if (isExporting.get() || !isImporting.compareAndSet(false, true)) return
+        stopPreview()
+        setBusy(true)
+        statusText.text = "Syncing project folder from phone storage…"
+        val released = releasePreview()
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    check(released.await(30, TimeUnit.SECONDS)) { "Preview did not release its GPU assets; reopen the app and retry" }
+                    StreamingZipExtractor.importFromFolder(this@MainActivity, treeUri, File(filesDir, "active_project"))
+                }
+            }
+            result.onSuccess { onProjectLoaded(it) }
+                .onFailure { statusText.text = "Folder load failed: ${it.message}" }
             isImporting.set(false)
             setBusy(false)
             previewReloadRequested = true

@@ -74,6 +74,82 @@ Add this block to `project.json` and include the existing fluid configuration fi
 
 This GLES PBR renderer is not pixel-identical Filament. Unsupported required glTF extensions, unsupported compressed data, invalid resources and higher material UV sets produce errors. Blender-only procedural shaders and arbitrary fluid/cloth caches need a supported exported representation. Intersecting transparent glass and screen-space water retain screen-space compositing limitations.
 
+## Real-Time Shadows, Atmosphere & Physics
+
+The renderer includes built-in real-time shadows, outdoor atmosphere, and deterministic scene physics that work automatically with sensible defaults and can be customized per project in `project.json`, `manifest.json`, `scene.json`, or `timeline.json`.
+
+### Automatic defaults (zero config required)
+
+- **2048×2048 PCF Soft Shadows:** Directional sun shadows (following `environment.sun_direction`) automatically cover static, skinned, and morph-target opaque meshes.
+- **Auto Foliage Wind Sway:** Any glTF node whose name contains `grass`, `fern`, `bush`, `leaf`, `leaves`, `foliage`, `canopy`, `plant`, `shrub`, `vine`, `flower`, `weed`, or `twig` automatically sways in the wind in both the main and shadow passes.
+- **Atmospheric Jungle & Golden-Hour Polish:** Subtle height-aware exponential fog, animated canopy dapple lighting, 12-tap screen-space volumetric god rays, warm filmic color grading, and 42 floating ambient sunlit pollen motes are enabled by default.
+
+### `environment` atmosphere keys
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `fog_density` | `0.018` | Exponential distance fog thickness (`0.010`–`0.012` for crisp contrast; `0.0` disables). |
+| `fog_color` | `[0.62, 0.72, 0.58]` | Linear-converted RGB fog color (`0.0`–`1.0`). |
+| `fog_height_falloff` | `0.22` | Higher values keep mist closer to the ground. |
+| `canopy_dapple` | `0.22` | Strength of animated leaf-canopy sunlight dapple (`0.0` disables). |
+| `god_rays` | `0.22` | Screen-space volumetric sun shaft intensity (`0.40`–`0.50` for stronger beams; `0.0` disables). |
+| `warmth` | `0.14` | Golden-hour highlight warmth and shadow separation (`0.0` disables). |
+
+### `physics` block keys
+
+- **Wind & Ambient Pollen:** `wind_strength` (`0.045`), `wind_speed` (`1.6`), `wind_direction` (`[0.85, 0.0, 0.52]`), `wind_nodes` (optional array of extra node names), `ambient_pollen` (`42`; set `0` to disable).
+- **`spring_bones` (array):** Damped spring secondary motion for hair, cloth hems, veils, or hanging props (`node`, `stiffness`, `damping`, `gravity`, `max_offset`).
+- **`rigid_bodies` (array):** Deterministic ballistic drop, spin, floor bounce, and optional container walls (`node`, `detach_at`, `gravity`, `restitution`, `friction`, `floor_y`, `radius`, `initial_velocity`, `angular_velocity`, optional `container_min` / `container_max`).
+- **`emitters` (array):** Timed GPU point-sprite VFX bursts with built-in presets for `type`: `"dust"`, `"smoke"`, `"embers"`, `"sparks"`, or `"pollen"` (`position`, `start_time`, `end_time`, `count`, `velocity`, `spread`, `gravity`, `drag`, `floor_y`, `color`, `size`, `lifetime`).
+
+### Example `environment` + `physics` configuration
+
+```json
+"environment": {
+  "sun_direction": [0.45, 0.78, 0.42],
+  "sun_color": [1.0, 0.90, 0.72],
+  "sun_intensity": 3.4,
+  "exposure": 1.05,
+  "fog_density": 0.011,
+  "fog_color": [0.60, 0.70, 0.56],
+  "fog_height_falloff": 0.24,
+  "canopy_dapple": 0.25,
+  "god_rays": 0.40,
+  "warmth": 0.16
+},
+"physics": {
+  "wind_strength": 0.045,
+  "wind_speed": 1.6,
+  "wind_direction": [0.85, 0.0, 0.52],
+  "wind_nodes": [],
+  "ambient_pollen": 42,
+  "spring_bones": [
+    { "node": "Honeycomb_Big", "stiffness": 18.0, "damping": 4.5, "gravity": 0.35, "max_offset": 0.18 }
+  ],
+  "rigid_bodies": [
+    {
+      "node": "Honeycomb_Big",
+      "detach_at": 35.0,
+      "gravity": -9.81,
+      "restitution": 0.32,
+      "friction": 0.80,
+      "floor_y": 0.0,
+      "radius": 0.14,
+      "initial_velocity": [0.0, -0.2, 0.0],
+      "angular_velocity": [1.5, 0.0, 0.8],
+      "container_min": [0.2, 0.05, -0.4],
+      "container_max": [0.9, 0.55, 0.4]
+    }
+  ],
+  "emitters": [
+    { "type": "smoke", "position": [0.4, 2.2, 0.1], "start_time": 24.5, "end_time": 29.5, "count": 64, "spread": 0.35 },
+    { "type": "dust", "position": [0.3, 0.05, 0.0], "start_time": 32.0, "end_time": 32.3, "count": 36 }
+  ]
+}
+```
+
+For clean indoor or studio scenes, set `"fog_density": 0.0`, `"canopy_dapple": 0.0`, `"god_rays": 0.0`, `"wind_strength": 0.0`, and `"ambient_pollen": 0` while keeping real-time shadows enabled.
+
 ## Water and export details
 
 Existing compute PBF, depth/thickness filtering, water composition, splash and persistent wetness use the animated scene camera. Plain GLB projects skip fluid programs, buffers and render passes. The V7 384-byte std140 simulation block and shader uniforms remain compatible. The once-per-frame wetness pass now receives the full frame duration instead of one substep.

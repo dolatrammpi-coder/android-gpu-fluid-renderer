@@ -123,7 +123,9 @@ struct ProjectConfig {
     // Atmospheric forest/cinema lighting (v1.4.0)
     float fogDensity = 0.018f;
     glm::vec3 fogColor{0.62f, 0.72f, 0.58f};
+    float fogStart = 7.5f;
     float fogHeightFalloff = 0.22f;
+    float foliageSssStrength = 0.55f;
     float canopyDappleStrength = 0.22f;
     float godRaysIntensity = 0.22f;
     float colorGradeWarmth = 0.14f;

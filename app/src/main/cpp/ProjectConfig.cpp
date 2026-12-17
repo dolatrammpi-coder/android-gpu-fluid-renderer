@@ -180,7 +180,9 @@ void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
     cfg.exposure = r.number(e, "exposure", cfg.exposure);
     cfg.fogDensity = r.number(e, "fog_density", cfg.fogDensity);
     cfg.fogColor = r.vec3(e, "fog_color", cfg.fogColor);
+    cfg.fogStart = r.number(e, "fog_start", cfg.fogStart);
     cfg.fogHeightFalloff = r.number(e, "fog_height_falloff", cfg.fogHeightFalloff);
+    cfg.foliageSssStrength = r.number(e, "foliage_sss", cfg.foliageSssStrength);
     cfg.canopyDappleStrength = r.number(e, "canopy_dapple", cfg.canopyDappleStrength);
     cfg.godRaysIntensity = r.number(e, "god_rays", cfg.godRaysIntensity);
     cfg.colorGradeWarmth = r.number(e, "warmth", cfg.colorGradeWarmth);

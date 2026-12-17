@@ -9,6 +9,7 @@ in vec2 vUV1;
 in vec4 vTangent;
 in vec4 vColor;
 in vec4 vLightSpacePos;
+in float vLocalY;
 
 uniform sampler2D uAlbedoTex;
 uniform sampler2D uNormalTex;
@@ -21,7 +22,10 @@ uniform sampler2D uWetMudAlbedoTex;
 uniform sampler2D uShadowMap;
 uniform int uShadowsEnabled;
 uniform vec4 uFogParams; // rgb = fog color, a = density
+uniform float uFogStart;
 uniform float uFogHeightFalloff;
+uniform float uFoliageSss;
+uniform int uIsFoliage;
 uniform float uCanopyDapple;
 uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
@@ -201,6 +205,26 @@ void main() {
             N = normalize(mix(N, filmNormal, waterFilm * 0.65));
         }
     }
+    // Realistic foliage color variation + deep base/core AO (breaks flat uniform green)
+    if (uIsFoliage != 0) {
+        float v1 = sin(vWorldPos.x * 1.9 + vWorldPos.z * 1.4) * cos(vWorldPos.z * 2.1 - vWorldPos.y * 1.3);
+        float v2 = sin((vWorldPos.x - vWorldPos.z) * 4.3 + vWorldPos.y * 3.1);
+        float patchVar = clamp(0.5 + 0.35 * v1 + 0.15 * v2, 0.0, 1.0);
+        vec3 deepForest = vec3(0.76, 0.86, 0.72);
+        vec3 warmOlive  = vec3(1.14, 1.06, 0.76);
+        albedo *= mix(deepForest, warmOlive, patchVar);
+        // Darken lower/interior bush crevices for 3D volume
+        float heightAo = mix(0.48, 1.04, smoothstep(0.0, 0.85, max(vLocalY, 0.0)));
+        float crownAo = mix(0.72, 1.05, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
+        ao *= clamp(heightAo * crownAo, 0.35, 1.0);
+        roughness = clamp(max(roughness, 0.62), 0.045, 1.0);
+    } else if (uMaterialFactors.w > 0.5) {
+        // Subtle organic moss/soil micro-variation on terrain ground
+        float g1 = sin(vWorldPos.x * 1.3 + cos(vWorldPos.z * 1.1)) * cos(vWorldPos.z * 1.5);
+        float g2 = sin((vWorldPos.x + vWorldPos.z) * 3.7);
+        albedo *= mix(vec3(0.88, 0.90, 0.84), vec3(1.08, 1.04, 0.92), clamp(0.5 + 0.35 * g1 + 0.15 * g2, 0.0, 1.0));
+    }
+
     vec3 V = safeNormalize(uCameraPos - vWorldPos, N);
     vec3 L = safeNormalize(uSunDir, vec3(0.0, 1.0, 0.0));
     vec3 H = safeNormalize(V + L, N);
@@ -219,7 +243,15 @@ void main() {
     vec3 envF = fresnel(nv, f0);
     vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * envDiffuse * 0.42 +
                     envF * envSpecular * mix(0.85, 0.2, roughness)) * ao;
-    vec3 result = direct + ambient + emissive;
+    vec3 foliageSss = vec3(0.0);
+    if (uIsFoliage != 0 && uFoliageSss > 0.001) {
+        float backLight = pow(clamp(dot(V, -L), 0.0, 1.0), 3.0);
+        float wrapLight = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+        float tipMask = smoothstep(0.05, 0.95, max(vLocalY, 0.15));
+        vec3 sssTint = albedo * vec3(1.18, 1.28, 0.58);
+        foliageSss = sssTint * uSunColor * (backLight * 0.55 + wrapLight * 0.16) * tipMask * uFoliageSss * (1.0 - shadow * 0.55);
+    }
+    vec3 result = direct + ambient + foliageSss + emissive;
     if (waterFilm > 0.0) {
         float filmNv = max(dot(filmNormal, V), 0.0), filmNl = max(dot(filmNormal, L), 0.0);
         float filmFresnel = 0.02037 + 0.97963 * pow(1.0 - filmNv, 5.0);
@@ -235,7 +267,8 @@ void main() {
         float dist = length(toFrag);
         vec3 viewDir = toFrag / max(dist, 1e-4);
         float heightAtten = exp(-max(vWorldPos.y, 0.0) * max(uFogHeightFalloff, 0.0));
-        float fogAmount = clamp((1.0 - exp(-dist * uFogParams.a)) * mix(0.45, 1.0, heightAtten), 0.0, 0.85);
+        float fogDist = max(dist - max(uFogStart, 0.0), 0.0);
+        float fogAmount = clamp((1.0 - exp(-fogDist * uFogParams.a)) * mix(0.45, 1.0, heightAtten), 0.0, 0.82);
         float sunScatter = pow(max(dot(viewDir, L), 0.0), 6.0);
         vec3 sunTint = clamp(uSunColor * 0.35, vec3(0.0), vec3(1.2));
         vec3 fogCol = mix(srgbToLinear(uFogParams.rgb), sunTint, clamp(sunScatter * 0.55, 0.0, 0.65));

@@ -806,7 +806,9 @@ struct GltfSceneRenderer::Impl {
         glUniform1i(uniform("uShadowMap"), 8);
         glUniform1i(uniform("uShadowsEnabled"), shadowsReady ? 1 : 0);
         glUniform4f(uniform("uFogParams"), cfg.fogColor.r, cfg.fogColor.g, cfg.fogColor.b, cfg.fogDensity);
+        glUniform1f(uniform("uFogStart"), cfg.fogStart);
         glUniform1f(uniform("uFogHeightFalloff"), cfg.fogHeightFalloff);
+        glUniform1f(uniform("uFoliageSss"), cfg.foliageSssStrength);
         glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
         glUniform1f(uniform("uSceneTime"), lastTimeSec);
         glUniform1f(uniform("uWindTime"), lastTimeSec * cfg.windSpeed);
@@ -828,8 +830,10 @@ struct GltfSceneRenderer::Impl {
             if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-16f) continue;
             const glm::mat3 normal = glm::transpose(glm::inverse(glm::mat3(node.world)));
             glUniformMatrix4fv(uniform("uModel"), 1, GL_FALSE, glm::value_ptr(node.world));
-            const float nodeWind = (!asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)]) ? cfg.windStrength : 0.0f;
+            const bool isFoliage = !asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)];
+            const float nodeWind = isFoliage ? cfg.windStrength : 0.0f;
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
+            glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
             glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
             glFrontFace(determinant < 0 ? GL_CW : GL_CCW);

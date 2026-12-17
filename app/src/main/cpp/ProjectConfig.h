@@ -41,6 +41,45 @@ struct ModelEntry {
     std::vector<std::string> wetTerrainNodeNames;
 };
 
+struct SpringBoneConfig {
+    std::string nodeName;
+    float stiffness = 18.0f;
+    float damping = 4.5f;
+    float gravity = 0.4f;
+    float maxOffset = 0.25f;
+};
+
+struct RigidBodyConfig {
+    std::string nodeName;
+    float detachAt = 0.0f;
+    float gravity = -9.81f;
+    float restitution = 0.38f;
+    float friction = 0.78f;
+    float floorY = 0.0f;
+    float radius = 0.12f;
+    glm::vec3 initialVelocity{0.0f};
+    glm::vec3 angularVelocity{0.0f};
+    bool hasContainer = false;
+    glm::vec3 containerMin{0.0f};
+    glm::vec3 containerMax{0.0f};
+};
+
+struct ParticleEmitterConfig {
+    std::string type = "dust";
+    glm::vec3 position{0.0f};
+    float startTime = 0.0f;
+    float endTime = 1.0f;
+    int count = 32;
+    glm::vec3 velocity{0.0f, 1.0f, 0.0f};
+    float spread = 0.6f;
+    float gravity = -2.0f;
+    float drag = 1.2f;
+    float floorY = 0.0f;
+    glm::vec4 color{0.82f, 0.76f, 0.62f, 0.75f};
+    float size = 0.12f;
+    float lifetime = 1.2f;
+};
+
 struct StoneCollider {
     glm::vec3 center{0.0f};
     float radius = 0.05f;
@@ -88,6 +127,15 @@ struct ProjectConfig {
     float canopyDappleStrength = 0.22f;
     float godRaysIntensity = 0.22f;
     float colorGradeWarmth = 0.14f;
+    // Unified Scene Physics (Wind, Spring Bones, Rigid Bodies, VFX Particles)
+    float windStrength = 0.045f;
+    float windSpeed = 1.6f;
+    glm::vec3 windDirection{0.85f, 0.0f, 0.52f};
+    std::vector<std::string> windNodeNames;
+    int ambientPollenCount = 42;
+    std::vector<SpringBoneConfig> springBones;
+    std::vector<RigidBodyConfig> rigidBodies;
+    std::vector<ParticleEmitterConfig> particleEmitters;
     std::vector<ModelEntry> models;
 
     // Cinema post-processing & Clay-to-Code reveal (v1.3.0)

@@ -8,6 +8,7 @@
 #include "GltfSceneRenderer.h"
 #include "GltfRuntime.h"
 #include "GltfEnvironment.h"
+#include "ScenePhysics.h"
 #include "ShaderUtils.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -60,6 +61,7 @@ struct Asset {
     gltfruntime::SceneAnimation timeline;
     std::vector<std::vector<Primitive>> meshes;
     std::vector<bool> terrainNodes;
+    std::vector<bool> windNodes;
     GLuint wetMud = 0;
     size_t modelIndex = 0;
     std::vector<GLuint> ownedTextures;
@@ -108,6 +110,8 @@ uniform int uMorphCount;
 uniform int uInfluenceSets;
 uniform mat4 uModel;
 uniform mat4 uLightSpaceMatrix;
+uniform vec4 uWindParams;
+uniform float uWindTime;
 
 void main() {
     vec3 position = aPosition;
@@ -134,7 +138,14 @@ void main() {
             position = (skin * vec4(position, 1.0)).xyz;
         }
     }
-    gl_Position = uLightSpaceMatrix * uModel * vec4(position, 1.0);
+    vec4 wp = uModel * vec4(position, 1.0);
+    if (uWindParams.w > 0.0001) {
+        float heightMask = clamp(aPosition.y, 0.0, 2.5);
+        float phase = wp.x * 1.4 + wp.z * 1.1 + uWindTime;
+        float gust = sin(phase) + 0.45 * sin(phase * 2.3 + 1.1);
+        wp.xyz += uWindParams.xyz * (gust * uWindParams.w * heightMask);
+    }
+    gl_Position = uLightSpaceMatrix * wp;
 }
 )GLSL";
 
@@ -200,6 +211,8 @@ struct GltfSceneRenderer::Impl {
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
+    GLint shadowWindParamsLoc = -1, shadowWindTimeLoc = -1;
+    scenephysics::ScenePhysicsSystem physics;
     GLuint morphWeights = 0, jointMatrices = 0, dummyBuffer = 0;
     float iblMaxLod = 0;
     GLint maxTexture = 0;
@@ -482,6 +495,14 @@ struct GltfSceneRenderer::Impl {
         Asset& asset = assets.back();
         if (!asset.timeline.load(model, cfg.animationIndex, cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
         asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
+        asset.windNodes.assign(asset.timeline.nodes.size(), false);
+        for (int index : asset.timeline.order) {
+            const auto& node = asset.timeline.nodes[size_t(index)];
+            if (scenephysics::isFoliageNodeName(node.name, cfg.windNodeNames) ||
+                (node.parent >= 0 && asset.windNodes[size_t(node.parent)])) {
+                asset.windNodes[size_t(index)] = true;
+            }
+        }
         const std::unordered_set<std::string> terrainNames(entry.wetTerrainNodeNames.begin(), entry.wetTerrainNodeNames.end());
         for (int index : asset.timeline.order) {
             auto& terrain = asset.terrainNodes;
@@ -591,6 +612,8 @@ struct GltfSceneRenderer::Impl {
         shadowVertLoc = glGetUniformLocation(shadowProgram, "uVertexCount");
         shadowMorphLoc = glGetUniformLocation(shadowProgram, "uMorphCount");
         shadowInfLoc = glGetUniformLocation(shadowProgram, "uInfluenceSets");
+        shadowWindParamsLoc = glGetUniformLocation(shadowProgram, "uWindParams");
+        shadowWindTimeLoc = glGetUniformLocation(shadowProgram, "uWindTime");
 
         glGenFramebuffers(1, &shadowFbo);
         glGenTextures(1, &shadowTex);
@@ -702,6 +725,8 @@ struct GltfSceneRenderer::Impl {
 
         glUseProgram(shadowProgram);
         glUniformMatrix4fv(shadowLightMatLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        glUniform1f(shadowWindTimeLoc, lastTimeSec * cfg.windSpeed);
+        const glm::vec3 shadowWindDir = glm::dot(cfg.windDirection, cfg.windDirection) > 1e-6f ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
         for (const auto& draw : draws) {
             auto& asset = *draw.asset;
             const auto& p = *draw.primitive;
@@ -711,6 +736,8 @@ struct GltfSceneRenderer::Impl {
             if (!std::isfinite(det) || std::fabs(det) < 1e-16f) continue;
             if (m.unlit) continue;
             glUniformMatrix4fv(shadowModelLoc, 1, GL_FALSE, glm::value_ptr(node.world));
+            const float nodeWind = (!asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)]) ? cfg.windStrength : 0.0f;
+            glUniform4f(shadowWindParamsLoc, shadowWindDir.x, shadowWindDir.y, shadowWindDir.z, nodeWind);
             glFrontFace(det < 0 ? GL_CW : GL_CCW);
             if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
             glUniform1i(shadowVertLoc, p.vertexCount);
@@ -782,6 +809,8 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uFogHeightFalloff"), cfg.fogHeightFalloff);
         glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
         glUniform1f(uniform("uSceneTime"), lastTimeSec);
+        glUniform1f(uniform("uWindTime"), lastTimeSec * cfg.windSpeed);
+        const glm::vec3 mainWindDir = glm::dot(cfg.windDirection, cfg.windDirection) > 1e-6f ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
         glUniform1f(uniform("uClayProgress"), clayProgress);
         glUniform3fv(uniform("uClayColor"), 1, glm::value_ptr(cfg.clayColor));
@@ -799,6 +828,8 @@ struct GltfSceneRenderer::Impl {
             if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-16f) continue;
             const glm::mat3 normal = glm::transpose(glm::inverse(glm::mat3(node.world)));
             glUniformMatrix4fv(uniform("uModel"), 1, GL_FALSE, glm::value_ptr(node.world));
+            const float nodeWind = (!asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)]) ? cfg.windStrength : 0.0f;
+            glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
             glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
             glFrontFace(determinant < 0 ? GL_CW : GL_CCW);
@@ -842,6 +873,7 @@ struct GltfSceneRenderer::Impl {
         }
         glBindVertexArray(0);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
+        if (transparent) physics.renderParticles(cfg, lastTimeSec, view, projection, camera);
     }
 };
 
@@ -879,13 +911,17 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     state.assets.reserve(cfg.models.size());
     if(!state.syncAssets(cfg,0.0f))return false;
     state.initShadowMap();
+    state.physics.initParticles();
     return state.checkGl("glTF scene initialization");
 }
 
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
     impl_->lastTimeSec = seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
-    for(auto& asset:impl_->assets)asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
+    for(auto& asset:impl_->assets) {
+        asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
+        impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds);
+    }
     return true;
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
@@ -946,4 +982,5 @@ void GltfSceneRenderer::release() {
     state.morphWeights = state.jointMatrices = state.dummyBuffer = 0;
     state.shadowProgram = state.shadowFbo = state.shadowTex = 0;
     state.shadowsReady = false;
+    state.physics.release();
 }

@@ -1,0 +1,430 @@
+#pragma once
+
+#include "GltfRuntime.h"
+#include "ProjectConfig.h"
+#include <GLES3/gl32.h>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/type_ptr.hpp>
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace scenephysics {
+
+inline std::string toLowerAscii(std::string s) {
+    for (char& c : s) c = char(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
+
+inline bool isFoliageNodeName(const std::string& name, const std::vector<std::string>& explicitNodes) {
+    if (name.empty()) return false;
+    for (const auto& target : explicitNodes) {
+        if (target == name) return true;
+    }
+    const std::string low = toLowerAscii(name);
+    static const char* kKeywords[] = {
+        "grass", "fern", "bush", "leaf", "leaves", "foliage",
+        "canopy", "plant", "shrub", "vine", "flower", "weed", "twig"
+    };
+    for (const char* kw : kKeywords) {
+        if (low.find(kw) != std::string::npos) return true;
+    }
+    return false;
+}
+
+struct SpringState {
+    glm::vec3 tipPos{0.0f};
+    glm::vec3 velocity{0.0f};
+    bool initialized = false;
+};
+
+struct RigidState {
+    glm::vec3 position{0.0f};
+    glm::vec3 velocity{0.0f};
+    glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::vec3 angularVelocity{0.0f};
+    glm::vec3 scale{1.0f};
+    glm::mat4 detachWorld{1.0f};
+    bool detached = false;
+};
+
+struct ParticleVertex {
+    glm::vec3 position;
+    float size;
+    glm::vec4 color;
+};
+
+inline float hash01(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return float(x & 0x00FFFFFFu) / float(0x01000000u);
+}
+
+class ScenePhysicsSystem {
+public:
+    void resetSimulation() {
+        springs_.clear();
+        rigids_.clear();
+        lastSimTime_ = -1.0f;
+    }
+
+    // Apply deterministic Rigid-Body Drop/Bounce & Spring-Bone Secondary Physics
+    // right after glTF keyframe sampling.
+    void stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline, float timeSec) {
+        if (cfg.springBones.empty() && cfg.rigidBodies.empty()) return;
+
+        if (lastSimTime_ < 0.0f || timeSec < lastSimTime_ - 1e-4f) {
+            springs_.clear();
+            rigids_.clear();
+            lastSimTime_ = timeSec;
+        }
+        const float dtRaw = std::clamp(timeSec - lastSimTime_, 0.0f, 0.1f);
+        lastSimTime_ = timeSec;
+
+        bool anyNodeModified = false;
+
+        // 1. Rigid-Body Drop & Bounce Physics
+        for (size_t rbIdx = 0; rbIdx < cfg.rigidBodies.size(); ++rbIdx) {
+            const auto& rbCfg = cfg.rigidBodies[rbIdx];
+            if (rbCfg.nodeName.empty()) continue;
+            for (int nodeIdx : timeline.order) {
+                auto& node = timeline.nodes[size_t(nodeIdx)];
+                if (node.name != rbCfg.nodeName) continue;
+                const uint64_t key = (uint64_t(modelIndex) << 32) | (uint64_t(nodeIdx) << 16) | uint64_t(rbIdx & 0xFFFFu);
+                auto& st = rigids_[key];
+
+                if (timeSec < rbCfg.detachAt) {
+                    st.detached = false;
+                    st.detachWorld = node.world;
+                    continue;
+                }
+                if (!st.detached) {
+                    st.detached = true;
+                    const glm::mat4 m = st.detachWorld[3][3] > 0.5f ? st.detachWorld : node.world;
+                    st.position = glm::vec3(m[3]);
+                    glm::vec3 sx(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])));
+                    st.scale = glm::max(sx, glm::vec3(1e-4f));
+                    glm::mat3 rotM(glm::vec3(m[0]) / st.scale.x, glm::vec3(m[1]) / st.scale.y, glm::vec3(m[2]) / st.scale.z);
+                    st.rotation = glm::normalize(glm::quat_cast(rotM));
+                    st.velocity = rbCfg.initialVelocity;
+                    st.angularVelocity = rbCfg.angularVelocity;
+                }
+
+                // Fixed substep integration for stable bounce & settling
+                const int substeps = std::max(1, int(std::ceil(dtRaw / (1.0f / 120.0f))));
+                const float h = dtRaw / float(substeps);
+                for (int s = 0; s < substeps; ++s) {
+                    st.velocity.y += rbCfg.gravity * h;
+                    st.position += st.velocity * h;
+
+                    // Optional container floor (e.g., tub/bucket catching falling honeycomb)
+                    float activeFloor = rbCfg.floorY + rbCfg.radius;
+                    if (rbCfg.hasContainer &&
+                        st.position.x >= rbCfg.containerMin.x && st.position.x <= rbCfg.containerMax.x &&
+                        st.position.z >= rbCfg.containerMin.z && st.position.z <= rbCfg.containerMax.z) {
+                        activeFloor = std::max(activeFloor, rbCfg.containerMin.y + rbCfg.radius);
+                        // Keep inside container walls once below rim
+                        if (st.position.y < rbCfg.containerMax.y) {
+                            if (st.position.x - rbCfg.radius < rbCfg.containerMin.x) {
+                                st.position.x = rbCfg.containerMin.x + rbCfg.radius;
+                                st.velocity.x = std::fabs(st.velocity.x) * rbCfg.restitution;
+                            } else if (st.position.x + rbCfg.radius > rbCfg.containerMax.x) {
+                                st.position.x = rbCfg.containerMax.x - rbCfg.radius;
+                                st.velocity.x = -std::fabs(st.velocity.x) * rbCfg.restitution;
+                            }
+                            if (st.position.z - rbCfg.radius < rbCfg.containerMin.z) {
+                                st.position.z = rbCfg.containerMin.z + rbCfg.radius;
+                                st.velocity.z = std::fabs(st.velocity.z) * rbCfg.restitution;
+                            } else if (st.position.z + rbCfg.radius > rbCfg.containerMax.z) {
+                                st.position.z = rbCfg.containerMax.z - rbCfg.radius;
+                                st.velocity.z = -std::fabs(st.velocity.z) * rbCfg.restitution;
+                            }
+                        }
+                    }
+
+                    if (st.position.y < activeFloor) {
+                        st.position.y = activeFloor;
+                        if (st.velocity.y < -0.15f) {
+                            st.velocity.y = -st.velocity.y * rbCfg.restitution;
+                        } else {
+                            st.velocity.y = 0.0f;
+                        }
+                        const float damp = std::max(0.0f, 1.0f - rbCfg.friction * h * 8.0f);
+                        st.velocity.x *= damp;
+                        st.velocity.z *= damp;
+                        st.angularVelocity *= damp;
+                    }
+
+                    const float angSpeed = glm::length(st.angularVelocity);
+                    if (angSpeed > 1e-4f) {
+                        const glm::quat dq = glm::angleAxis(angSpeed * h, st.angularVelocity / angSpeed);
+                        st.rotation = glm::normalize(dq * st.rotation);
+                    }
+                }
+
+                const glm::mat4 newWorld =
+                    glm::translate(glm::mat4(1.0f), st.position) *
+                    glm::mat4_cast(st.rotation) *
+                    glm::scale(glm::mat4(1.0f), st.scale);
+                const glm::mat4 delta = newWorld * glm::inverse(node.world);
+                propagateSubtree(timeline, nodeIdx, delta);
+                anyNodeModified = true;
+            }
+        }
+
+        // 2. Spring-Bone Secondary Physics (Hair, Kurta, Veil, Hanging Props)
+        for (size_t spIdx = 0; spIdx < cfg.springBones.size(); ++spIdx) {
+            const auto& spCfg = cfg.springBones[spIdx];
+            if (spCfg.nodeName.empty()) continue;
+            for (int nodeIdx : timeline.order) {
+                auto& node = timeline.nodes[size_t(nodeIdx)];
+                if (node.name != spCfg.nodeName) continue;
+                const uint64_t key = (uint64_t(modelIndex) << 32) | (uint64_t(nodeIdx) << 16) | uint64_t(spIdx & 0xFFFFu);
+                auto& st = springs_[key];
+                const glm::vec3 targetPos = glm::vec3(node.world[3]);
+
+                if (!st.initialized || dtRaw <= 0.0f) {
+                    st.tipPos = targetPos;
+                    st.velocity = glm::vec3(0.0f);
+                    st.initialized = true;
+                    continue;
+                }
+
+                const int substeps = std::max(1, int(std::ceil(dtRaw / (1.0f / 60.0f))));
+                const float h = dtRaw / float(substeps);
+                for (int s = 0; s < substeps; ++s) {
+                    const glm::vec3 disp = targetPos - st.tipPos;
+                    const glm::vec3 force = disp * spCfg.stiffness - st.velocity * spCfg.damping + glm::vec3(0.0f, -spCfg.gravity, 0.0f);
+                    st.velocity += force * h;
+                    st.tipPos += st.velocity * h;
+                }
+
+                glm::vec3 offset = st.tipPos - targetPos;
+                const float len = glm::length(offset);
+                if (len > spCfg.maxOffset && len > 1e-5f) {
+                    offset = offset * (spCfg.maxOffset / len);
+                    st.tipPos = targetPos + offset;
+                }
+                if (glm::length(offset) > 1e-5f) {
+                    const glm::mat4 delta = glm::translate(glm::mat4(1.0f), offset);
+                    propagateSubtree(timeline, nodeIdx, delta);
+                    anyNodeModified = true;
+                }
+            }
+        }
+        (void)anyNodeModified;
+    }
+
+    // Initialize lightweight GPU point-sprite particle renderer (inline GLSL ES 3.10)
+    bool initParticles() {
+        static constexpr const char* kParticleVert = R"GLSL(#version 310 es
+precision highp float;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in float aSize;
+layout(location = 2) in vec4 aColor;
+uniform mat4 uView;
+uniform mat4 uProjection;
+uniform float uViewportHeight;
+out vec4 vColor;
+void main() {
+    vec4 viewPos = uView * vec4(aPos, 1.0);
+    gl_Position = uProjection * viewPos;
+    float dist = max(-viewPos.z, 0.25);
+    gl_PointSize = clamp(aSize * uViewportHeight / dist, 1.5, 96.0);
+    vColor = aColor;
+}
+)GLSL";
+
+        static constexpr const char* kParticleFrag = R"GLSL(#version 310 es
+precision highp float;
+in vec4 vColor;
+layout(location = 0) out vec4 outColor;
+void main() {
+    vec2 p = gl_PointCoord * 2.0 - 1.0;
+    float r2 = dot(p, p);
+    if (r2 > 1.0) discard;
+    float soft = exp(-r2 * 2.8) * (1.0 - r2);
+    outColor = vec4(vColor.rgb, vColor.a * soft);
+}
+)GLSL";
+
+        auto compile = [](GLenum type, const char* src) -> GLuint {
+            GLuint s = glCreateShader(type);
+            glShaderSource(s, 1, &src, nullptr);
+            glCompileShader(s);
+            GLint ok = 0;
+            glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+            if (!ok) { glDeleteShader(s); return 0; }
+            return s;
+        };
+        GLuint vs = compile(GL_VERTEX_SHADER, kParticleVert);
+        GLuint fs = compile(GL_FRAGMENT_SHADER, kParticleFrag);
+        if (!vs || !fs) {
+            if (vs) glDeleteShader(vs);
+            if (fs) glDeleteShader(fs);
+            return false;
+        }
+        particleProg_ = glCreateProgram();
+        glAttachShader(particleProg_, vs);
+        glAttachShader(particleProg_, fs);
+        glLinkProgram(particleProg_);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        GLint ok = 0;
+        glGetProgramiv(particleProg_, GL_LINK_STATUS, &ok);
+        if (!ok) { glDeleteProgram(particleProg_); particleProg_ = 0; return false; }
+
+        glGenVertexArrays(1, &particleVao_);
+        glGenBuffers(1, &particleVbo_);
+        glBindVertexArray(particleVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, particleVbo_);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(ParticleVertex), reinterpret_cast<const void*>(offsetof(ParticleVertex, position)));
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(ParticleVertex), reinterpret_cast<const void*>(offsetof(ParticleVertex, size)));
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ParticleVertex), reinterpret_cast<const void*>(offsetof(ParticleVertex, color)));
+        glBindVertexArray(0);
+        return true;
+    }
+
+    // Deterministic particle evaluation & rendering (ambient forest pollen + project VFX emitters)
+    void renderParticles(const ProjectConfig& cfg, float timeSec, const glm::mat4& view,
+                         const glm::mat4& projection, const glm::vec3& cameraPos) {
+        if (!particleProg_ || !particleVao_) return;
+        const int pollenN = std::clamp(cfg.ambientPollenCount, 0, 256);
+        if (pollenN == 0 && cfg.particleEmitters.empty()) return;
+
+        particles_.clear();
+        particles_.reserve(size_t(pollenN) + cfg.particleEmitters.size() * 48u);
+
+        // 1. Ambient sunlit forest pollen / floating dust motes near camera
+        if (pollenN > 0) {
+            const glm::vec3 wind = glm::length(cfg.windDirection) > 1e-4f
+                ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
+            const glm::vec3 forward = -glm::vec3(view[0][2], view[1][2], view[2][2]);
+            const glm::vec3 boxCenter = cameraPos + forward * 3.8f;
+            for (int i = 0; i < pollenN; ++i) {
+                const uint32_t seed = uint32_t(i + 1) * 747796405u + 2891336453u;
+                const float rx = hash01(seed) * 2.0f - 1.0f;
+                const float ry = hash01(seed + 11u) * 2.0f - 1.0f;
+                const float rz = hash01(seed + 23u) * 2.0f - 1.0f;
+                const float phase = hash01(seed + 37u) * 6.28318f;
+                const float drift = timeSec * (0.22f + 0.18f * hash01(seed + 53u));
+                glm::vec3 local(
+                    std::fmod(rx * 3.5f + wind.x * drift + 10.5f, 7.0f) - 3.5f,
+                    ry * 2.2f + std::sin(timeSec * 0.9f + phase) * 0.25f,
+                    std::fmod(rz * 3.5f + wind.z * drift + 10.5f, 7.0f) - 3.5f
+                );
+                const float twinkle = 0.55f + 0.45f * std::sin(timeSec * 2.1f + phase);
+                const float size = 0.022f + 0.024f * hash01(seed + 71u);
+                const glm::vec3 warmGold = glm::mix(glm::vec3(1.0f, 0.92f, 0.68f), cfg.sunColor, 0.4f);
+                particles_.push_back(ParticleVertex{
+                    boxCenter + local,
+                    size,
+                    glm::vec4(warmGold * 1.4f, 0.34f * twinkle)
+                });
+            }
+        }
+
+        // 2. Custom deterministic VFX emitters (dust puffs, smoke, fire embers, sparks)
+        for (size_t eIdx = 0; eIdx < cfg.particleEmitters.size(); ++eIdx) {
+            const auto& em = cfg.particleEmitters[eIdx];
+            const float life = std::max(em.lifetime, 0.1f);
+            if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
+            const int count = std::clamp(em.count, 1, 256);
+            const float emitDur = std::max(em.endTime - em.startTime, 0.05f);
+            for (int i = 0; i < count; ++i) {
+                const uint32_t seed = uint32_t(eIdx * 997u + size_t(i) * 131u + 17u);
+                const float spawnT = em.startTime + hash01(seed) * emitDur;
+                const float age = timeSec - spawnT;
+                if (age < 0.0f || age > life) continue;
+                const float normAge = age / life;
+
+                glm::vec3 randDir(
+                    hash01(seed + 5u) * 2.0f - 1.0f,
+                    hash01(seed + 13u) * 2.0f - 1.0f,
+                    hash01(seed + 29u) * 2.0f - 1.0f
+                );
+                const glm::vec3 v0 = em.velocity + randDir * em.spread;
+                const float drag = std::max(em.drag, 0.0f);
+                const float dragFactor = drag > 1e-3f ? (1.0f - std::exp(-drag * age)) / drag : age;
+                glm::vec3 pos = em.position + v0 * dragFactor;
+                pos.y += 0.5f * em.gravity * age * age;
+                if (pos.y < em.floorY) pos.y = em.floorY;
+
+                const float fadeIn = std::clamp(normAge * 5.0f, 0.0f, 1.0f);
+                const float fadeOut = 1.0f - normAge;
+                const float alpha = em.color.a * fadeIn * fadeOut * fadeOut;
+                const float size = em.size * (0.7f + 0.9f * normAge);
+                particles_.push_back(ParticleVertex{
+                    pos,
+                    size,
+                    glm::vec4(em.color.r, em.color.g, em.color.b, alpha)
+                });
+            }
+        }
+
+        if (particles_.empty()) return;
+
+        GLint vp[4] = {0, 0, 720, 1280};
+        glGetIntegerv(GL_VIEWPORT, vp);
+
+        glUseProgram(particleProg_);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_FALSE);
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glUniformMatrix4fv(glGetUniformLocation(particleProg_, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(glGetUniformLocation(particleProg_, "uProjection"), 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform1f(glGetUniformLocation(particleProg_, "uViewportHeight"), float(std::max(vp[3], 1)));
+
+        glBindVertexArray(particleVao_);
+        glBindBuffer(GL_ARRAY_BUFFER, particleVbo_);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(particles_.size() * sizeof(ParticleVertex)),
+                     particles_.data(), GL_STREAM_DRAW);
+        glDrawArrays(GL_POINTS, 0, GLsizei(particles_.size()));
+        glBindVertexArray(0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+
+    void release() {
+        if (particleProg_) glDeleteProgram(particleProg_);
+        if (particleVbo_) glDeleteBuffers(1, &particleVbo_);
+        if (particleVao_) glDeleteVertexArrays(1, &particleVao_);
+        particleProg_ = particleVbo_ = particleVao_ = 0;
+        resetSimulation();
+    }
+
+private:
+    static void propagateSubtree(gltfruntime::SceneAnimation& timeline, int rootIdx, const glm::mat4& delta) {
+        std::vector<bool> affected(timeline.nodes.size(), false);
+        affected[size_t(rootIdx)] = true;
+        for (int idx : timeline.order) {
+            auto& n = timeline.nodes[size_t(idx)];
+            if (idx == rootIdx || (n.parent >= 0 && affected[size_t(n.parent)])) {
+                affected[size_t(idx)] = true;
+                n.world = delta * n.world;
+            }
+        }
+    }
+
+    float lastSimTime_ = -1.0f;
+    std::unordered_map<uint64_t, SpringState> springs_;
+    std::unordered_map<uint64_t, RigidState> rigids_;
+    GLuint particleProg_ = 0, particleVao_ = 0, particleVbo_ = 0;
+    std::vector<ParticleVertex> particles_;
+};
+
+} // namespace scenephysics

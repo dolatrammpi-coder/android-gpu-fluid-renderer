@@ -24,6 +24,8 @@ uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
 uniform mat4 uLightSpaceMatrix;
+uniform vec4 uWindParams; // xyz = wind dir, w = strength
+uniform float uWindTime;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -74,6 +76,12 @@ void main() {
         }
     }
     vec4 worldPosition = uModel * vec4(position, 1.0);
+    if (uWindParams.w > 0.0001) {
+        float heightMask = clamp(aPosition.y, 0.0, 2.5);
+        float phase = worldPosition.x * 1.4 + worldPosition.z * 1.1 + uWindTime;
+        float gust = sin(phase) + 0.45 * sin(phase * 2.3 + 1.1);
+        worldPosition.xyz += uWindParams.xyz * (gust * uWindParams.w * heightMask);
+    }
     vWorldPos = worldPosition.xyz;
     vNormal = safeNormalize(uNormalMatrix * normal, vec3(0.0, 1.0, 0.0));
     vTangent = vec4(safeNormalize(mat3(uModel) * tangent, vec3(1.0, 0.0, 0.0)), aTangent.w * uHandedness * skinHandedness);

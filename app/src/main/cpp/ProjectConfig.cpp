@@ -213,6 +213,105 @@ void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
         r.fail("Invalid cinema clay reveal settings");
 }
 
+void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
+    if (!r.object(ph, "physics")) return;
+    cfg.windStrength = r.number(ph, "wind_strength", cfg.windStrength);
+    cfg.windSpeed = r.number(ph, "wind_speed", cfg.windSpeed);
+    cfg.windDirection = r.direction(ph, "wind_direction", cfg.windDirection);
+    cfg.ambientPollenCount = r.integer(ph, "ambient_pollen", cfg.ambientPollenCount);
+    const auto wn = member(ph, "wind_nodes");
+    if (wn.is_array()) {
+        for (const auto& item : wn) {
+            if (item.is_string() && !item.get<std::string>().empty())
+                cfg.windNodeNames.push_back(item.get<std::string>());
+        }
+    }
+    const auto sb = member(ph, "spring_bones");
+    if (sb.is_array()) {
+        for (const auto& item : sb) {
+            if (!r.object(item, "spring_bone", true)) continue;
+            SpringBoneConfig c;
+            c.nodeName = r.text(item, "node");
+            c.stiffness = r.number(item, "stiffness", c.stiffness);
+            c.damping = r.number(item, "damping", c.damping);
+            c.gravity = r.number(item, "gravity", c.gravity);
+            c.maxOffset = r.number(item, "max_offset", c.maxOffset);
+            if (!c.nodeName.empty()) cfg.springBones.push_back(std::move(c));
+        }
+    }
+    const auto rb = member(ph, "rigid_bodies");
+    if (rb.is_array()) {
+        for (const auto& item : rb) {
+            if (!r.object(item, "rigid_body", true)) continue;
+            RigidBodyConfig c;
+            c.nodeName = r.text(item, "node");
+            c.detachAt = r.number(item, "detach_at", c.detachAt);
+            c.gravity = r.number(item, "gravity", c.gravity);
+            c.restitution = r.number(item, "restitution", c.restitution);
+            c.friction = r.number(item, "friction", c.friction);
+            c.floorY = r.number(item, "floor_y", c.floorY);
+            c.radius = r.number(item, "radius", c.radius);
+            c.initialVelocity = r.vec3(item, "initial_velocity", c.initialVelocity);
+            c.angularVelocity = r.vec3(item, "angular_velocity", c.angularVelocity);
+            const auto cmin = member(item, "container_min");
+            const auto cmax = member(item, "container_max");
+            if (cmin.is_array() && cmax.is_array()) {
+                c.hasContainer = true;
+                c.containerMin = r.vec3(item, "container_min", c.containerMin);
+                c.containerMax = r.vec3(item, "container_max", c.containerMax);
+            }
+            if (!c.nodeName.empty()) cfg.rigidBodies.push_back(std::move(c));
+        }
+    }
+    const auto em = member(ph, "emitters");
+    if (em.is_array()) {
+        for (const auto& item : em) {
+            if (!r.object(item, "emitter", true)) continue;
+            ParticleEmitterConfig c;
+            c.type = r.text(item, "type", c.type);
+            if (c.type == "smoke") {
+                c.velocity = glm::vec3(0.0f, 0.85f, 0.0f);
+                c.gravity = 0.25f;
+                c.color = glm::vec4(0.75f, 0.75f, 0.75f, 0.45f);
+                c.size = 0.28f;
+                c.lifetime = 2.2f;
+            } else if (c.type == "embers" || c.type == "sparks") {
+                c.velocity = glm::vec3(0.0f, 1.4f, 0.0f);
+                c.gravity = -0.6f;
+                c.color = glm::vec4(1.0f, 0.58f, 0.16f, 0.95f);
+                c.size = 0.045f;
+                c.lifetime = 1.1f;
+            } else if (c.type == "pollen") {
+                c.velocity = glm::vec3(0.2f, 0.1f, 0.15f);
+                c.gravity = 0.0f;
+                c.color = glm::vec4(1.0f, 0.92f, 0.65f, 0.50f);
+                c.size = 0.035f;
+                c.lifetime = 3.0f;
+            }
+            c.position = r.vec3(item, "position", c.position);
+            c.startTime = r.number(item, "start_time", c.startTime);
+            c.endTime = r.number(item, "end_time", c.endTime);
+            c.count = r.integer(item, "count", c.count);
+            c.velocity = r.vec3(item, "velocity", c.velocity);
+            c.spread = r.number(item, "spread", c.spread);
+            c.gravity = r.number(item, "gravity", c.gravity);
+            c.drag = r.number(item, "drag", c.drag);
+            c.floorY = r.number(item, "floor_y", c.floorY);
+            c.size = r.number(item, "size", c.size);
+            c.lifetime = r.number(item, "lifetime", c.lifetime);
+            const auto col = member(item, "color");
+            if (col.is_array() && col.size() == 4) {
+                float rgba[4];
+                if (r.values(col, "color", rgba, 4)) c.color = glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]);
+            } else if (col.is_array() && col.size() == 3) {
+                float rgb[3];
+                if (r.values(col, "color", rgb, 3)) c.color = glm::vec4(rgb[0], rgb[1], rgb[2], c.color.a);
+            }
+            cfg.particleEmitters.push_back(std::move(c));
+        }
+    }
+}
+
 void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
     if (models.is_null()) return;
     if (!models.is_array()) { r.fail("models must be an array"); return; }
@@ -355,6 +454,7 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
         readOutput(r, member(manifest, "output"), *this, true);
         readEnvironment(r, member(manifest, "environment"), *this);
         readCinema(r, member(manifest, "cinema"), *this);
+        readPhysics(r, member(manifest, "physics"), *this);
         ModelEntry model;
         model.id = "animated_scene";
         model.path = r.file(manifest, "renderAsset", "", true);
@@ -377,6 +477,7 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
         const auto explicitTimeline = r.text(manifest, "timeline");
         if (!explicitTimeline.empty() && r.load(explicitTimeline, timeline, true)) {
             readCinema(r, member(timeline, "cinema"), *this);
+            readPhysics(r, member(timeline, "physics"), *this);
             readKeys(r, timeline, *this, true);
         }
         readModels(r, member(manifest, "models"), *this);
@@ -389,18 +490,21 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
         loopAnimation = r.boolean(manifest, "loop_animation", false);
         readOutput(r, member(manifest, "output_defaults"), *this, false);
         readCinema(r, member(manifest, "cinema"), *this);
+        readPhysics(r, member(manifest, "physics"), *this);
         entries = member(manifest, "entry_files");
         validateFileMap(r, entries, "entry_files");
         validateFileMap(r, member(manifest, "shaders"), "shaders");
         if (r.load(entry(r, entries, "scene", "scene.json"), scene, true)) {
             readEnvironment(r, member(scene, "environment"), *this);
             readCinema(r, member(scene, "cinema"), *this);
+            readPhysics(r, member(scene, "physics"), *this);
             readModels(r, member(scene, "models"), *this);
             useEmbeddedCamera = r.boolean(scene, "use_embedded_camera", useEmbeddedCamera);
         }
         if (r.load(entry(r, entries, "timeline", "timeline.json"), timeline, false)) {
             readOutput(r, timeline, *this, false);
             readCinema(r, member(timeline, "cinema"), *this);
+            readPhysics(r, member(timeline, "physics"), *this);
             readKeys(r, timeline, *this, true);
         }
         water = member(manifest, "water");

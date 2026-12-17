@@ -10,6 +10,7 @@
 #include "GltfEnvironment.h"
 #include "ShaderUtils.h"
 #include <glm/gtc/type_ptr.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
 #include <array>
 #include <cstddef>
@@ -52,7 +53,7 @@ struct Primitive {
     int vertexCount = 0, targetCount = 0, influenceSets = 0;
     uint32_t maximumJoint = 0;
     bool hasNormals = false;
-    glm::vec3 center{0};
+    glm::vec3 center{0}, minBounds{0}, maxBounds{0};
     Material material;
 };
 struct Asset {
@@ -88,6 +89,102 @@ bool endsWith(const std::string& value, const char* suffix) {
     const size_t n = std::strlen(suffix);
     return value.size() >= n && value.compare(value.size() - n, n, suffix) == 0;
 }
+
+static constexpr const char* kShadowVertSrc = R"GLSL(#version 310 es
+precision highp float;
+precision highp int;
+
+layout(location = 0) in vec3 aPosition;
+
+struct MorphDelta { vec4 position; vec4 normal; vec4 tangent; };
+struct Influence { uvec4 joints; vec4 weights; };
+layout(std430, binding = 4) readonly buffer MorphTargets { MorphDelta morphTargets[]; };
+layout(std430, binding = 5) readonly buffer MorphWeights { float morphWeights[]; };
+layout(std430, binding = 6) readonly buffer JointMatrices { mat4 jointMatrices[]; };
+layout(std430, binding = 7) readonly buffer SkinInfluences { Influence influences[]; };
+
+uniform int uVertexCount;
+uniform int uMorphCount;
+uniform int uInfluenceSets;
+uniform mat4 uModel;
+uniform mat4 uLightSpaceMatrix;
+
+void main() {
+    vec3 position = aPosition;
+    for (int target = 0; target < uMorphCount; ++target) {
+        float weight = morphWeights[target];
+        if (abs(weight) < 1e-8) continue;
+        position += weight * morphTargets[target * uVertexCount + gl_VertexID].position.xyz;
+    }
+    if (uInfluenceSets > 0) {
+        mat4 skin = mat4(0.0);
+        float totalWeight = 0.0;
+        for (int set = 0; set < uInfluenceSets; ++set) {
+            Influence influence = influences[gl_VertexID * uInfluenceSets + set];
+            for (int joint = 0; joint < 4; ++joint) {
+                float weight = influence.weights[joint];
+                if (weight > 0.0) {
+                    skin += weight * jointMatrices[influence.joints[joint]];
+                    totalWeight += weight;
+                }
+            }
+        }
+        if (totalWeight > 1e-8) {
+            skin /= totalWeight;
+            position = (skin * vec4(position, 1.0)).xyz;
+        }
+    }
+    gl_Position = uLightSpaceMatrix * uModel * vec4(position, 1.0);
+}
+)GLSL";
+
+static constexpr const char* kShadowFragSrc = R"GLSL(#version 310 es
+precision highp float;
+void main() {}
+)GLSL";
+
+GLuint compileInlineShader(GLenum type, const char* source) {
+    GLuint shader = glCreateShader(type);
+    glShaderSource(shader, 1, &source, nullptr);
+    glCompileShader(shader);
+    GLint ok = 0;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024]{};
+        glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
+        LOGE("Shadow shader compile error: %s", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+GLuint linkShadowProgram() {
+    GLuint vs = compileInlineShader(GL_VERTEX_SHADER, kShadowVertSrc);
+    GLuint fs = compileInlineShader(GL_FRAGMENT_SHADER, kShadowFragSrc);
+    if (!vs || !fs) {
+        if (vs) glDeleteShader(vs);
+        if (fs) glDeleteShader(fs);
+        return 0;
+    }
+    GLuint prog = glCreateProgram();
+    glAttachShader(prog, vs);
+    glAttachShader(prog, fs);
+    glLinkProgram(prog);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    GLint ok = 0;
+    glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[1024]{};
+        glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
+        LOGE("Shadow program link error: %s", log);
+        glDeleteProgram(prog);
+        return 0;
+    }
+    return prog;
+}
+
 float number(const tinygltf::Value& value, const char* key, float fallback) {
     if (!value.IsObject()) return fallback;
     const auto& field = value.Get(key);
@@ -97,6 +194,11 @@ float number(const tinygltf::Value& value, const char* key, float fallback) {
 
 struct GltfSceneRenderer::Impl {
     GLuint program = 0, white = 0, flatNormal = 0, dry = 0, hdri = 0, ibl = 0;
+    GLuint shadowProgram = 0, shadowFbo = 0, shadowTex = 0;
+    static constexpr GLsizei kShadowSize = 2048;
+    glm::mat4 lightSpaceMatrix{1.0f};
+    bool shadowsReady = false;
+    GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLuint morphWeights = 0, jointMatrices = 0, dummyBuffer = 0;
     float iblMaxLod = 0;
     GLint maxTexture = 0;
@@ -268,6 +370,7 @@ struct GltfSceneRenderer::Impl {
             vertices[i].position = glm::make_vec3(positions.data() + i * 3);
             minimum = glm::min(minimum, vertices[i].position); maximum = glm::max(maximum, vertices[i].position);
         }
+        p.minBounds = minimum; p.maxBounds = maximum;
         p.center = (minimum + maximum) * 0.5f;
         std::vector<float> values;
         if (!attribute(model, source.attributes, "NORMAL", 3, count, values)) return false;
@@ -479,6 +582,165 @@ struct GltfSceneRenderer::Impl {
         glUniformMatrix3fv(uniform(transform), 1, GL_FALSE, glm::value_ptr(binding.uvTransform));
         glUniform1i(uniform(uvSet), binding.uvSet);
     }
+    bool initShadowMap() {
+        shadowProgram = linkShadowProgram();
+        if (!shadowProgram) return false;
+        shadowModelLoc = glGetUniformLocation(shadowProgram, "uModel");
+        shadowLightMatLoc = glGetUniformLocation(shadowProgram, "uLightSpaceMatrix");
+        shadowVertLoc = glGetUniformLocation(shadowProgram, "uVertexCount");
+        shadowMorphLoc = glGetUniformLocation(shadowProgram, "uMorphCount");
+        shadowInfLoc = glGetUniformLocation(shadowProgram, "uInfluenceSets");
+
+        glGenFramebuffers(1, &shadowFbo);
+        glGenTextures(1, &shadowTex);
+        glBindTexture(GL_TEXTURE_2D, shadowTex);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kShadowSize, kShadowSize, 0,
+                     GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        GLint prevFbo = 0;
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
+        const GLenum none = GL_NONE;
+        glDrawBuffers(1, &none);
+        glReadBuffer(GL_NONE);
+        GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        if (status != GL_FRAMEBUFFER_COMPLETE) {
+            LOGE("Shadow FBO incomplete with DEPTH24 (0x%x), retrying DEPTH16", status);
+            glBindTexture(GL_TEXTURE_2D, shadowTex);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT16, kShadowSize, kShadowSize, 0,
+                         GL_DEPTH_COMPONENT, GL_UNSIGNED_SHORT, nullptr);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, shadowTex, 0);
+            status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
+        shadowsReady = (status == GL_FRAMEBUFFER_COMPLETE);
+        if (shadowsReady) {
+            LOGI("Real-time soft shadow map initialized (%dx%d)", kShadowSize, kShadowSize);
+        } else {
+            LOGE("Shadow FBO failed (0x%x); continuing without shadows", status);
+        }
+        return shadowsReady;
+    }
+    void renderShadowPass(const ProjectConfig& cfg, const std::vector<Draw>& draws) {
+        if (!shadowsReady || draws.empty()) return;
+
+        glm::vec3 boxMin(std::numeric_limits<float>::max());
+        glm::vec3 boxMax(-std::numeric_limits<float>::max());
+        bool hasCasterBounds = false;
+        auto expandBox = [&](const Draw& d) {
+            const auto& node = d.asset->timeline.nodes[size_t(d.node)];
+            const auto& p = *d.primitive;
+            for (int c = 0; c < 8; ++c) {
+                glm::vec3 corner(
+                    (c & 1) ? p.maxBounds.x : p.minBounds.x,
+                    (c & 2) ? p.maxBounds.y : p.minBounds.y,
+                    (c & 4) ? p.maxBounds.z : p.minBounds.z);
+                glm::vec3 wp = glm::vec3(node.world * glm::vec4(corner, 1.0f));
+                if (std::isfinite(wp.x) && std::isfinite(wp.y) && std::isfinite(wp.z)) {
+                    boxMin = glm::min(boxMin, wp);
+                    boxMax = glm::max(boxMax, wp);
+                    hasCasterBounds = true;
+                }
+            }
+        };
+        for (const auto& d : draws) {
+            if (!d.asset->terrainNodes[size_t(d.node)]) expandBox(d);
+        }
+        if (!hasCasterBounds) {
+            for (const auto& d : draws) expandBox(d);
+        }
+        if (!hasCasterBounds) return;
+
+        glm::vec3 center = (boxMin + boxMax) * 0.5f;
+        glm::vec3 halfExt = glm::min((boxMax - boxMin) * 0.5f + glm::vec3(1.5f), glm::vec3(18.0f));
+        glm::vec3 sunDir = cfg.sunDir;
+        if (glm::dot(sunDir, sunDir) < 1e-6f) sunDir = glm::vec3(0.35f, 0.85f, 0.40f);
+        sunDir = glm::normalize(sunDir);
+        const glm::vec3 up = std::fabs(sunDir.y) > 0.98f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
+        const float dist = std::max(glm::length(halfExt) * 2.0f, 12.0f);
+        const glm::mat4 lightView = glm::lookAt(center + sunDir * dist, center, up);
+
+        glm::vec3 lsMin(std::numeric_limits<float>::max());
+        glm::vec3 lsMax(-std::numeric_limits<float>::max());
+        for (int c = 0; c < 8; ++c) {
+            glm::vec3 corner(
+                center.x + ((c & 1) ? halfExt.x : -halfExt.x),
+                center.y + ((c & 2) ? halfExt.y : -halfExt.y),
+                center.z + ((c & 4) ? halfExt.z : -halfExt.z));
+            glm::vec3 lp = glm::vec3(lightView * glm::vec4(corner, 1.0f));
+            lsMin = glm::min(lsMin, lp);
+            lsMax = glm::max(lsMax, lp);
+        }
+        const float padZ = 20.0f;
+        const glm::mat4 lightProj = glm::ortho(lsMin.x, lsMax.x, lsMin.y, lsMax.y,
+                                               std::max(0.1f, -lsMax.z - padZ),
+                                               std::max(1.0f, -lsMin.z + padZ));
+        lightSpaceMatrix = lightProj * lightView;
+
+        GLint prevFbo = 0;
+        GLint prevViewport[4] = {0, 0, 0, 0};
+        glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+        glGetIntegerv(GL_VIEWPORT, prevViewport);
+
+        glBindFramebuffer(GL_FRAMEBUFFER, shadowFbo);
+        glViewport(0, 0, kShadowSize, kShadowSize);
+        glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+        glDepthMask(GL_TRUE);
+        glClearDepthf(1.0f);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glDisable(GL_BLEND);
+        glEnable(GL_POLYGON_OFFSET_FILL);
+        glPolygonOffset(2.0f, 4.0f);
+
+        glUseProgram(shadowProgram);
+        glUniformMatrix4fv(shadowLightMatLoc, 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        for (const auto& draw : draws) {
+            auto& asset = *draw.asset;
+            const auto& p = *draw.primitive;
+            const auto& node = asset.timeline.nodes[size_t(draw.node)];
+            const auto& m = p.material;
+            const float det = glm::determinant(glm::mat3(node.world));
+            if (!std::isfinite(det) || std::fabs(det) < 1e-16f) continue;
+            if (m.unlit) continue;
+            glUniformMatrix4fv(shadowModelLoc, 1, GL_FALSE, glm::value_ptr(node.world));
+            glFrontFace(det < 0 ? GL_CW : GL_CCW);
+            if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+            glUniform1i(shadowVertLoc, p.vertexCount);
+            glUniform1i(shadowMorphLoc, p.targetCount);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, p.morphBuffer ? p.morphBuffer : dummyBuffer);
+            glBindBuffer(GL_SHADER_STORAGE_BUFFER, morphWeights);
+            if (p.targetCount) glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(node.pose.weights.size() * sizeof(float)), node.pose.weights.data(), GL_STREAM_DRAW);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, morphWeights);
+            const bool skinned = node.skin >= 0 && p.influenceSets > 0;
+            glUniform1i(shadowInfLoc, skinned ? p.influenceSets : 0);
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 7, p.influenceBuffer ? p.influenceBuffer : dummyBuffer);
+            if (skinned) {
+                const auto& skin = asset.timeline.skins[size_t(node.skin)];
+                const glm::mat4 inverseMesh = glm::inverse(node.world);
+                std::vector<glm::mat4> joints(skin.joints.size());
+                for (size_t i = 0; i < joints.size(); ++i) joints[i] = inverseMesh * asset.timeline.nodes[size_t(skin.joints[i])].world * skin.inverseBind[i];
+                glBindBuffer(GL_SHADER_STORAGE_BUFFER, jointMatrices);
+                glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(joints.size() * sizeof(glm::mat4)), joints.data(), GL_STREAM_DRAW);
+            }
+            glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 6, jointMatrices);
+            glBindVertexArray(p.vao);
+            glDrawElements(p.mode, p.count, GL_UNSIGNED_INT, nullptr);
+        }
+        glBindVertexArray(0);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_CULL_FACE);
+        glFrontFace(GL_CCW);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
+        glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+    }
     void render(bool transparent, const ProjectConfig& cfg, const glm::mat4& view,
                 const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
         if (!program) return;
@@ -494,6 +756,7 @@ struct GltfSceneRenderer::Impl {
             }
         }
         if (transparent) std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.distance > b.distance; });
+        else renderShadowPass(cfg, draws);
         glUseProgram(program);
         glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
         glDepthMask(transparent ? GL_FALSE : GL_TRUE);
@@ -510,6 +773,10 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uEnvironmentMaxLod"), iblMaxLod);
         glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, wetness ? wetness : dry); glUniform1i(uniform("uWetnessTex"), 6);
         glUniform1i(uniform("uWetMudAlbedoTex"), 7);
+        glUniformMatrix4fv(uniform("uLightSpaceMatrix"), 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
+        glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, shadowsReady ? shadowTex : white);
+        glUniform1i(uniform("uShadowMap"), 8);
+        glUniform1i(uniform("uShadowsEnabled"), shadowsReady ? 1 : 0);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
         glUniform1f(uniform("uClayProgress"), clayProgress);
         glUniform3fv(uniform("uClayColor"), 1, glm::value_ptr(cfg.clayColor));
@@ -606,6 +873,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
         !state.storage(state.jointMatrices, zeros.data(), sizeof(zeros), "Joint matrix buffer")) return false;
     state.assets.reserve(cfg.models.size());
     if(!state.syncAssets(cfg,0.0f))return false;
+    state.initShadowMap();
     return state.checkGl("glTF scene initialization");
 }
 
@@ -663,8 +931,13 @@ void GltfSceneRenderer::release() {
     if (!state.textures.empty()) glDeleteTextures(GLsizei(state.textures.size()), state.textures.data());
     state.textures.clear();
     if (state.program) glDeleteProgram(state.program);
+    if (state.shadowProgram) glDeleteProgram(state.shadowProgram);
+    if (state.shadowTex) glDeleteTextures(1, &state.shadowTex);
+    if (state.shadowFbo) glDeleteFramebuffers(1, &state.shadowFbo);
     const std::array<GLuint, 3> buffers = {state.morphWeights, state.jointMatrices, state.dummyBuffer};
     glDeleteBuffers(GLsizei(buffers.size()), buffers.data());
     state.program = state.white = state.flatNormal = state.dry = state.hdri = state.ibl = 0;
     state.morphWeights = state.jointMatrices = state.dummyBuffer = 0;
+    state.shadowProgram = state.shadowFbo = state.shadowTex = 0;
+    state.shadowsReady = false;
 }

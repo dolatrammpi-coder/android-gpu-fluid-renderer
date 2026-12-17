@@ -8,6 +8,7 @@ in vec2 vUV;
 in vec2 vUV1;
 in vec4 vTangent;
 in vec4 vColor;
+in vec4 vLightSpacePos;
 
 uniform sampler2D uAlbedoTex;
 uniform sampler2D uNormalTex;
@@ -17,6 +18,8 @@ uniform sampler2D uEmissiveTex;
 uniform sampler2D uHdriTex;
 uniform sampler2D uWetnessTex;
 uniform sampler2D uWetMudAlbedoTex;
+uniform sampler2D uShadowMap;
+uniform int uShadowsEnabled;
 uniform mat3 uBaseUvTransform;
 uniform mat3 uNormalUvTransform;
 uniform mat3 uMrUvTransform;
@@ -76,6 +79,26 @@ float G_SchlickGGX(float nv, float roughness) {
     return nv / max(nv * (1.0 - k) + k, 1e-6);
 }
 vec3 fresnel(float cosine, vec3 f0) { return f0 + (1.0 - f0) * pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0); }
+
+float computeShadow(vec4 lightSpacePos, float nl) {
+    vec3 projCoords = lightSpacePos.xyz / max(lightSpacePos.w, 1e-6);
+    projCoords = projCoords * 0.5 + 0.5;
+    if (projCoords.z > 1.0 || projCoords.z < 0.0 ||
+        projCoords.x < 0.0 || projCoords.x > 1.0 ||
+        projCoords.y < 0.0 || projCoords.y > 1.0) {
+        return 0.0;
+    }
+    float bias = max(0.0028 * (1.0 - nl), 0.0008);
+    vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
+    float shadow = 0.0;
+    for (int x = -1; x <= 1; ++x) {
+        for (int y = -1; y <= 1; ++y) {
+            float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(x, y) * texelSize).r;
+            shadow += (projCoords.z - bias > pcfDepth) ? 1.0 : 0.0;
+        }
+    }
+    return shadow / 9.0;
+}
 
 void main() {
     vec4 base = texture(uAlbedoTex, textureUV(uBaseUvTransform, uBaseUvSet));
@@ -170,11 +193,12 @@ void main() {
     float D = D_GGX(nh, roughness);
     float G = G_SchlickGGX(nv, roughness) * G_SchlickGGX(nl, roughness);
     vec3 specular = D * G * F / max(4.0 * nv * nl, 1e-4);
-    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI + specular) * uSunColor * nl;
+    float shadow = uShadowsEnabled != 0 ? computeShadow(vLightSpacePos, nl) : 0.0;
+    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI + specular) * uSunColor * nl * (1.0 - shadow * 0.78);
     vec3 envDiffuse = textureLod(uHdriTex, dirToEquirectUV(N), uEnvironmentMaxLod).rgb;
     vec3 envSpecular = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, N)), roughness * uEnvironmentMaxLod).rgb;
     vec3 envF = fresnel(nv, f0);
-    vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * envDiffuse * 0.65 +
+    vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * envDiffuse * 0.42 +
                     envF * envSpecular * mix(0.85, 0.2, roughness)) * ao;
     vec3 result = direct + ambient + emissive;
     if (waterFilm > 0.0) {

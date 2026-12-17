@@ -23,6 +23,7 @@ uniform mat4 uModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
+uniform mat4 uLightSpaceMatrix;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -30,6 +31,7 @@ out vec2 vUV;
 out vec2 vUV1;
 out vec4 vTangent;
 out vec4 vColor;
+out vec4 vLightSpacePos;
 
 vec3 safeNormalize(vec3 value, vec3 fallback) {
     float lengthSquared = dot(value, value);
@@ -78,5 +80,6 @@ void main() {
     vUV = aTexCoord;
     vUV1 = aTexCoord1;
     vColor = aColor;
+    vLightSpacePos = uLightSpaceMatrix * worldPosition;
     gl_Position = uProjection * uView * worldPosition;
 }

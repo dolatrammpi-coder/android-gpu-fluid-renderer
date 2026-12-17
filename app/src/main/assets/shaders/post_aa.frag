@@ -25,6 +25,10 @@ uniform float uBloomThreshold;
 uniform float uBloomIntensity;
 uniform float uBloomRadius;
 uniform float uVignetteStrength;
+uniform vec3 uSunScreenPos; // xy = sun UV, z = visibility weight
+uniform vec3 uSunTint;
+uniform float uGodRaysIntensity;
+uniform float uColorGradeWarmth;
 
 const float GOLDEN_ANGLE = 2.39996323;
 
@@ -152,6 +156,36 @@ void main() {
         vec3 nMax = max(rgbM, max(max(rgbNW, rgbNE), max(rgbSW, rgbSE)));
         prevCol = clamp(prevCol, nMin, nMax);
         aaCol = mix(aaCol, prevCol, uTemporalWeight);
+    }
+
+    // Screen-space volumetric sun shafts (god rays) streaming through canopy gaps
+    if (uGodRaysIntensity > 0.001 && uSunScreenPos.z > 0.01) {
+        vec2 sunUv = uSunScreenPos.xy;
+        vec2 deltaUv = (vUV - sunUv) * (0.68 / 12.0);
+        vec2 rayUv = vUV;
+        float illuminationDecay = 1.0;
+        float rayAccum = 0.0;
+        for (int i = 0; i < 12; ++i) {
+            rayUv -= deltaUv;
+            vec2 cUv = clamp(rayUv, vec2(0.001), vec2(0.999));
+            float z = texture(uSceneDepthTex, cUv).r;
+            float skyMask = smoothstep(0.992, 0.9995, z);
+            float skyLuma = clamp(luma(texture(uCurrentFrameTex, cUv).rgb), 0.0, 2.0);
+            rayAccum += skyMask * (0.45 + 0.55 * skyLuma) * illuminationDecay;
+            illuminationDecay *= 0.88;
+        }
+        float radialFade = exp(-length(vUV - sunUv) * 1.15);
+        vec3 rayCol = mix(vec3(1.0, 0.88, 0.68), uSunTint, 0.6);
+        aaCol += rayCol * (rayAccum / 12.0) * radialFade * uGodRaysIntensity * uSunScreenPos.z * 0.55;
+    }
+
+    // Subtle golden-hour filmic warmth and shadow/highlight separation
+    if (uColorGradeWarmth > 0.001) {
+        float w = clamp(uColorGradeWarmth, 0.0, 1.0);
+        vec3 warmLift = vec3(1.0 + 0.14 * w, 1.0 + 0.04 * w, 1.0 - 0.12 * w);
+        vec3 coolShadow = vec3(1.0 - 0.05 * w, 1.0 + 0.02 * w, 1.0 + 0.07 * w);
+        float lum = clamp(luma(aaCol), 0.0, 1.0);
+        aaCol *= mix(coolShadow, warmLift, smoothstep(0.08, 0.72, lum));
     }
 
     // Subtle cinematic vignette

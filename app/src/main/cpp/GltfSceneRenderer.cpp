@@ -198,6 +198,7 @@ struct GltfSceneRenderer::Impl {
     static constexpr GLsizei kShadowSize = 2048;
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
+    float lastTimeSec = 0.0f;
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLuint morphWeights = 0, jointMatrices = 0, dummyBuffer = 0;
     float iblMaxLod = 0;
@@ -777,6 +778,10 @@ struct GltfSceneRenderer::Impl {
         glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, shadowsReady ? shadowTex : white);
         glUniform1i(uniform("uShadowMap"), 8);
         glUniform1i(uniform("uShadowsEnabled"), shadowsReady ? 1 : 0);
+        glUniform4f(uniform("uFogParams"), cfg.fogColor.r, cfg.fogColor.g, cfg.fogColor.b, cfg.fogDensity);
+        glUniform1f(uniform("uFogHeightFalloff"), cfg.fogHeightFalloff);
+        glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
+        glUniform1f(uniform("uSceneTime"), lastTimeSec);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
         glUniform1f(uniform("uClayProgress"), clayProgress);
         glUniform3fv(uniform("uClayColor"), 1, glm::value_ptr(cfg.clayColor));
@@ -878,6 +883,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
 }
 
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
+    impl_->lastTimeSec = seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
     for(auto& asset:impl_->assets)asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
     return true;

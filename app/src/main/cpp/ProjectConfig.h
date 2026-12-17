@@ -81,6 +81,13 @@ struct ProjectConfig {
     glm::vec3 sunColor{1.0f, 0.96f, 0.89f};
     float sunIntensity = 3.4f;
     float exposure = 1.05f;
+    // Atmospheric forest/cinema lighting (v1.4.0)
+    float fogDensity = 0.018f;
+    glm::vec3 fogColor{0.62f, 0.72f, 0.58f};
+    float fogHeightFalloff = 0.22f;
+    float canopyDappleStrength = 0.22f;
+    float godRaysIntensity = 0.22f;
+    float colorGradeWarmth = 0.14f;
     std::vector<ModelEntry> models;
 
     // Cinema post-processing & Clay-to-Code reveal (v1.3.0)

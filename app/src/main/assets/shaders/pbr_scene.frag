@@ -20,6 +20,10 @@ uniform sampler2D uWetnessTex;
 uniform sampler2D uWetMudAlbedoTex;
 uniform sampler2D uShadowMap;
 uniform int uShadowsEnabled;
+uniform vec4 uFogParams; // rgb = fog color, a = density
+uniform float uFogHeightFalloff;
+uniform float uCanopyDapple;
+uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
 uniform mat3 uNormalUvTransform;
 uniform mat3 uMrUvTransform;
@@ -79,6 +83,20 @@ float G_SchlickGGX(float nv, float roughness) {
     return nv / max(nv * (1.0 - k) + k, 1e-6);
 }
 vec3 fresnel(float cosine, vec3 f0) { return f0 + (1.0 - f0) * pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0); }
+
+float computeCanopyDapple(vec3 worldPos, vec3 sunDir, float timeSec) {
+    // Project world position onto a plane perpendicular to sun rays for swaying leaf-dapple light
+    vec3 upVec = abs(sunDir.y) > 0.95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+    vec3 rightVec = normalize(cross(upVec, sunDir));
+    vec3 fwdVec = cross(sunDir, rightVec);
+    vec2 p = vec2(dot(worldPos, rightVec), dot(worldPos, fwdVec));
+    vec2 sway = vec2(sin(timeSec * 0.85 + p.y * 0.4), cos(timeSec * 0.70 + p.x * 0.4)) * 0.14;
+    vec2 q = p * 1.15 + sway;
+    float w1 = sin(q.x * 1.7 + sin(q.y * 1.3)) * cos(q.y * 1.5 - cos(q.x * 1.1));
+    float w2 = sin((q.x + q.y) * 2.9 + timeSec * 0.35) * 0.5;
+    float pattern = clamp(0.62 + 0.32 * w1 + 0.18 * w2, 0.25, 1.15);
+    return pattern;
+}
 
 float computeShadow(vec4 lightSpacePos, float nl) {
     vec3 projCoords = lightSpacePos.xyz / max(lightSpacePos.w, 1e-6);
@@ -194,7 +212,8 @@ void main() {
     float G = G_SchlickGGX(nv, roughness) * G_SchlickGGX(nl, roughness);
     vec3 specular = D * G * F / max(4.0 * nv * nl, 1e-4);
     float shadow = uShadowsEnabled != 0 ? computeShadow(vLightSpacePos, nl) : 0.0;
-    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI + specular) * uSunColor * nl * (1.0 - shadow * 0.78);
+    float dapple = uCanopyDapple > 0.001 ? mix(1.0, computeCanopyDapple(vWorldPos, L, uSceneTime), clamp(uCanopyDapple, 0.0, 1.0)) : 1.0;
+    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI + specular) * uSunColor * nl * (1.0 - shadow * 0.78) * dapple;
     vec3 envDiffuse = textureLod(uHdriTex, dirToEquirectUV(N), uEnvironmentMaxLod).rgb;
     vec3 envSpecular = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, N)), roughness * uEnvironmentMaxLod).rgb;
     vec3 envF = fresnel(nv, f0);
@@ -210,6 +229,17 @@ void main() {
         vec3 through = result * exp(-vec3(1.4, 2.1, 3.2) * filmDepth / max(filmNv, 0.38));
         vec3 film = mix(through, reflected, min(filmFresnel, 0.80)) + sun;
         result = mix(result, film, waterFilm * 0.94);
+    }
+    if (uFogParams.a > 0.0001) {
+        vec3 toFrag = vWorldPos - uCameraPos;
+        float dist = length(toFrag);
+        vec3 viewDir = toFrag / max(dist, 1e-4);
+        float heightAtten = exp(-max(vWorldPos.y, 0.0) * max(uFogHeightFalloff, 0.0));
+        float fogAmount = clamp((1.0 - exp(-dist * uFogParams.a)) * mix(0.45, 1.0, heightAtten), 0.0, 0.85);
+        float sunScatter = pow(max(dot(viewDir, L), 0.0), 6.0);
+        vec3 sunTint = clamp(uSunColor * 0.35, vec3(0.0), vec3(1.2));
+        vec3 fogCol = mix(srgbToLinear(uFogParams.rgb), sunTint, clamp(sunScatter * 0.55, 0.0, 0.65));
+        result = mix(result, fogCol, fogAmount);
     }
     outColor = vec4(result, alpha);
 }

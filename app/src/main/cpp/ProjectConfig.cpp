@@ -178,6 +178,12 @@ void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
     cfg.sunColor = r.vec3(e, "sun_color", cfg.sunColor);
     cfg.sunIntensity = r.number(e, "sun_intensity", cfg.sunIntensity);
     cfg.exposure = r.number(e, "exposure", cfg.exposure);
+    cfg.fogDensity = r.number(e, "fog_density", cfg.fogDensity);
+    cfg.fogColor = r.vec3(e, "fog_color", cfg.fogColor);
+    cfg.fogHeightFalloff = r.number(e, "fog_height_falloff", cfg.fogHeightFalloff);
+    cfg.canopyDappleStrength = r.number(e, "canopy_dapple", cfg.canopyDappleStrength);
+    cfg.godRaysIntensity = r.number(e, "god_rays", cfg.godRaysIntensity);
+    cfg.colorGradeWarmth = r.number(e, "warmth", cfg.colorGradeWarmth);
 }
 
 void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {

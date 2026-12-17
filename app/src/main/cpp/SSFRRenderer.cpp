@@ -324,6 +324,23 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glUniform1f(glGetUniformLocation(progPostAA_, "uBloomIntensity"), bloomIntensity);
     glUniform1f(glGetUniformLocation(progPostAA_, "uBloomRadius"), cfg.bloomRadius);
     glUniform1f(glGetUniformLocation(progPostAA_, "uVignetteStrength"), cfg.vignetteStrength);
+    {
+        glm::vec3 sunDirN = glm::dot(cfg.sunDir, cfg.sunDir) > 1e-6f
+            ? glm::normalize(cfg.sunDir) : glm::vec3(0.52f, 0.74f, 0.42f);
+        glm::vec4 sunClip = proj * view * glm::vec4(camPos + sunDirN * 100.0f, 1.0f);
+        glm::vec2 sunUv(0.22f, 0.88f);
+        float sunWeight = 0.55f;
+        if (sunClip.w > 0.001f) {
+            sunUv = (glm::vec2(sunClip.x, sunClip.y) / sunClip.w) * 0.5f + 0.5f;
+            float offscreen = glm::length(glm::clamp(sunUv, glm::vec2(0.0f), glm::vec2(1.0f)) - sunUv);
+            sunWeight = glm::clamp(1.0f - offscreen * 0.9f, 0.25f, 1.0f);
+            sunUv = glm::clamp(sunUv, glm::vec2(-0.35f), glm::vec2(1.35f));
+        }
+        glUniform3f(glGetUniformLocation(progPostAA_, "uSunScreenPos"), sunUv.x, sunUv.y, sunWeight);
+        glUniform3fv(glGetUniformLocation(progPostAA_, "uSunTint"), 1, glm::value_ptr(cfg.sunColor));
+        glUniform1f(glGetUniformLocation(progPostAA_, "uGodRaysIntensity"), cfg.godRaysIntensity);
+        glUniform1f(glGetUniformLocation(progPostAA_, "uColorGradeWarmth"), cfg.colorGradeWarmth);
+    }
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     glDepthMask(GL_TRUE);

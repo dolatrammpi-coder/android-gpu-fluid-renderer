@@ -291,6 +291,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
                 c.lifetime = 3.0f;
             }
             c.position = r.vec3(item, "position", c.position);
+            c.emitterVelocity = r.vec3(item, "emitter_velocity", c.emitterVelocity);
             c.startTime = r.number(item, "start_time", c.startTime);
             c.endTime = r.number(item, "end_time", c.endTime);
             c.count = r.integer(item, "count", c.count);

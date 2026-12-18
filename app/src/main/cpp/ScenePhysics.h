@@ -239,7 +239,7 @@ void main() {
     vec4 viewPos = uView * vec4(aPos, 1.0);
     gl_Position = uProjection * viewPos;
     float dist = max(-viewPos.z, 0.25);
-    gl_PointSize = clamp(aSize * uViewportHeight / dist, 1.5, 96.0);
+    gl_PointSize = clamp(aSize * uViewportHeight / dist, 1.5, 240.0);
     vColor = aColor;
 }
 )GLSL";
@@ -252,8 +252,15 @@ void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
     float r2 = dot(p, p);
     if (r2 > 1.0) discard;
-    float soft = exp(-r2 * 2.8) * (1.0 - r2);
-    outColor = vec4(vColor.rgb, vColor.a * soft);
+    // Soft volumetric puff shading: bright sunlit top-left, cool slate-blue underside
+    float r = sqrt(r2);
+    float billow = 0.85 + 0.15 * sin(p.x * 5.2 + p.y * 3.7) * cos(p.y * 4.8 - p.x * 3.1);
+    float soft = pow(max(1.0 - r, 0.0), 1.45) * exp(-r2 * 1.15) * billow;
+    float sunLit = clamp(0.55 - p.y * 0.45 - p.x * 0.20, 0.0, 1.0);
+    vec3 shadowCol = vColor.rgb * vec3(0.68, 0.76, 0.92);
+    vec3 litCol = vColor.rgb * vec3(1.12, 1.10, 1.06);
+    vec3 col = mix(shadowCol, litCol, sunLit);
+    outColor = vec4(col, clamp(vColor.a * soft * 1.35, 0.0, 1.0));
 }
 )GLSL";
 
@@ -341,11 +348,16 @@ void main() {
             const auto& em = cfg.particleEmitters[eIdx];
             const float life = std::max(em.lifetime, 0.1f);
             if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
-            const int count = std::clamp(em.count, 1, 256);
+            const int count = std::clamp(em.count, 1, 640);
             const float emitDur = std::max(em.endTime - em.startTime, 0.05f);
+            const bool isSmoke = (em.type == "smoke");
             for (int i = 0; i < count; ++i) {
                 const uint32_t seed = uint32_t(eIdx * 997u + size_t(i) * 131u + 17u);
-                const float spawnT = em.startTime + hash01(seed) * emitDur;
+                // Evenly stratified spawn times for smooth continuous smoke trails + subtle jitter
+                const float frac = isSmoke
+                    ? (float(i) + hash01(seed) * 0.85f) / float(count)
+                    : hash01(seed);
+                const float spawnT = em.startTime + frac * emitDur;
                 const float age = timeSec - spawnT;
                 if (age < 0.0f || age > life) continue;
                 const float normAge = age / life;
@@ -358,14 +370,23 @@ void main() {
                 const glm::vec3 v0 = em.velocity + randDir * em.spread;
                 const float drag = std::max(em.drag, 0.0f);
                 const float dragFactor = drag > 1e-3f ? (1.0f - std::exp(-drag * age)) / drag : age;
-                glm::vec3 pos = em.position + v0 * dragFactor;
+                const glm::vec3 origin = em.position + em.emitterVelocity * (spawnT - em.startTime);
+                glm::vec3 pos = origin + v0 * dragFactor;
+                if (isSmoke) {
+                    // Gentle organic billowing curl in world space
+                    const float phase = float(seed & 255u) * 0.13f + age * 1.4f;
+                    pos.x += std::sin(phase) * 0.35f * normAge;
+                    pos.z += std::cos(phase * 0.85f) * 0.55f * normAge;
+                }
                 pos.y += 0.5f * em.gravity * age * age;
                 if (pos.y < em.floorY) pos.y = em.floorY;
 
-                const float fadeIn = std::clamp(normAge * 5.0f, 0.0f, 1.0f);
+                const float fadeIn = std::clamp(normAge * (isSmoke ? 7.0f : 5.0f), 0.0f, 1.0f);
                 const float fadeOut = 1.0f - normAge;
-                const float alpha = em.color.a * fadeIn * fadeOut * fadeOut;
-                const float size = em.size * (0.7f + 0.9f * normAge);
+                const float alpha = em.color.a * fadeIn * (isSmoke ? std::pow(fadeOut, 1.25f) : (fadeOut * fadeOut));
+                const float size = isSmoke
+                    ? em.size * (0.55f + 1.95f * std::pow(normAge, 0.75f))
+                    : em.size * (0.7f + 0.9f * normAge);
                 particles_.push_back(ParticleVertex{
                     pos,
                     size,

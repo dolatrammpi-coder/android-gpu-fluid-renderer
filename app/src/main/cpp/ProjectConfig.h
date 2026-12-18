@@ -67,6 +67,7 @@ struct RigidBodyConfig {
 struct ParticleEmitterConfig {
     std::string type = "dust";
     glm::vec3 position{0.0f};
+    glm::vec3 emitterVelocity{0.0f};
     float startTime = 0.0f;
     float endTime = 1.0f;
     int count = 32;

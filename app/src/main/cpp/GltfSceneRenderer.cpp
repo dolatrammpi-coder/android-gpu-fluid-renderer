@@ -62,6 +62,7 @@ struct Asset {
     std::vector<std::vector<Primitive>> meshes;
     std::vector<bool> terrainNodes;
     std::vector<bool> windNodes;
+    std::vector<bool> waterNodes;
     GLuint wetMud = 0;
     size_t modelIndex = 0;
     std::vector<GLuint> ownedTextures;
@@ -496,10 +497,22 @@ struct GltfSceneRenderer::Impl {
         if (!asset.timeline.load(model, cfg.animationIndex, cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
         asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
         asset.windNodes.assign(asset.timeline.nodes.size(), false);
+        asset.waterNodes.assign(asset.timeline.nodes.size(), false);
+        auto isWaterName = [](const std::string& raw) -> bool {
+            std::string s = raw;
+            for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            return s.find("river") != std::string::npos || s.find("water") != std::string::npos || s.find("stream") != std::string::npos;
+        };
+        const bool entryIsWater = isWaterName(entry.id) || isWaterName(entry.path);
         for (int index : asset.timeline.order) {
             const auto& node = asset.timeline.nodes[size_t(index)];
-            if (scenephysics::isFoliageNodeName(node.name, cfg.windNodeNames) ||
-                (node.parent >= 0 && asset.windNodes[size_t(node.parent)])) {
+            if (entryIsWater || isWaterName(node.name) ||
+                (node.parent >= 0 && asset.waterNodes[size_t(node.parent)])) {
+                asset.waterNodes[size_t(index)] = true;
+            }
+            if (!asset.waterNodes[size_t(index)] &&
+                (scenephysics::isFoliageNodeName(node.name, cfg.windNodeNames) ||
+                (node.parent >= 0 && asset.windNodes[size_t(node.parent)]))) {
                 asset.windNodes[size_t(index)] = true;
             }
         }
@@ -830,10 +843,12 @@ struct GltfSceneRenderer::Impl {
             if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-16f) continue;
             const glm::mat3 normal = glm::transpose(glm::inverse(glm::mat3(node.world)));
             glUniformMatrix4fv(uniform("uModel"), 1, GL_FALSE, glm::value_ptr(node.world));
-            const bool isFoliage = !asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)];
+            const bool isWater = asset.waterNodes[size_t(draw.node)];
+            const bool isFoliage = !isWater && !asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)];
             const float nodeWind = isFoliage ? cfg.windStrength : 0.0f;
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
+            glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
             glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
             glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
             glFrontFace(determinant < 0 ? GL_CW : GL_CCW);

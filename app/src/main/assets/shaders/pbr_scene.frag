@@ -259,37 +259,51 @@ void main() {
         foliageSss = sssTint * uSunColor * (backLight * 0.60 + wrapLight * 0.24) * tipMask * uFoliageSss * (1.0 - shadow * 0.40);
     }
     vec3 result = direct + ambient + foliageSss + emissive;
-    // Animated stylized turquoise-cobalt river shader (no heavy fluid sim required)
+    // Animated stylized turquoise-cobalt river shader (organic non-grid ripples + crisp sun glints)
     if (uIsWater != 0) {
         float t = uSceneTime;
         vec2 wp = vWorldPos.xz;
-        // Dual scrolling procedural wave layers along the river flow
-        vec2 flow1 = wp * 0.55 + vec2(0.0, -t * 1.15);
-        vec2 flow2 = wp * 1.25 + vec2(t * 0.45, -t * 1.85);
-        float h1 = sin(flow1.x * 2.1 + sin(flow1.y * 1.7)) * cos(flow1.y * 2.4 + flow1.x * 0.9);
-        float h2 = sin(flow2.x * 3.1 - flow2.y * 2.2) * cos(flow2.y * 3.4 + sin(flow2.x * 2.5));
-        float h3 = sin((wp.x * 2.8 + wp.y * 1.9) - t * 2.6) * 0.5;
-        vec3 waterN = normalize(vec3((h1 * 0.075 + h2 * 0.055), 1.0, (h2 * 0.065 + h3 * 0.045)));
+        // Domain-warped non-orthogonal wave directions (eliminates any checkerboard/dot grid)
+        vec2 d1 = vec2( 0.96,  0.28);
+        vec2 d2 = vec2(-0.42,  0.91);
+        vec2 d3 = vec2( 0.74, -0.67);
+        vec2 d4 = vec2(-0.88, -0.47);
+        vec2 d5 = vec2( 0.21,  0.98);
+        float warp = sin(dot(wp, vec2(0.19, 0.13)) - t * 0.45) * 1.6
+                   + cos(dot(wp, vec2(-0.14, 0.23)) + t * 0.35) * 1.2;
+        float p1 = dot(wp, d1) * 0.85 + warp * 0.40 - t * 1.10;
+        float p2 = dot(wp, d2) * 1.43 - warp * 0.32 - t * 1.55;
+        float p3 = dot(wp, d3) * 2.37 + warp * 0.25 + t * 1.95;
+        float p4 = dot(wp, d4) * 3.81 - warp * 0.18 - t * 2.45;
+        float p5 = dot(wp, d5) * 5.65 + warp * 0.12 - t * 3.10;
+        // Analytical wave slope for crisp natural normals
+        vec2 slope = d1 * cos(p1) * 0.032
+                   + d2 * cos(p2) * 0.026
+                   + d3 * cos(p3) * 0.020
+                   + d4 * cos(p4) * 0.015
+                   + d5 * cos(p5) * 0.010;
+        vec3 waterN = normalize(vec3(-slope.x, 1.0, -slope.y));
         float wNv = max(dot(waterN, V), 0.02);
         float wNl = max(dot(waterN, L), 0.0);
         vec3 wH = safeNormalize(V + L, waterN);
         float wNh = max(dot(waterN, wH), 0.0);
-        // Shallow turquoise <-> deep cobalt color bands
-        float band = clamp(0.5 + 0.35 * sin(wp.x * 0.22 + h1 * 1.2) + 0.18 * h2, 0.0, 1.0);
-        vec3 shallowTurquoise = srgbToLinear(vec3(0.06, 0.72, 0.80));
-        vec3 deepCobalt       = srgbToLinear(vec3(0.03, 0.28, 0.58));
+        // Smooth organic turquoise-to-cobalt river depth gradient
+        float depthNoise = 0.5 + 0.30 * sin(wp.x * 0.14 + warp * 0.35) + 0.20 * cos(wp.y * 0.09 - wp.x * 0.11);
+        float band = clamp(depthNoise + (sin(p1) * 0.06 + sin(p2) * 0.04), 0.0, 1.0);
+        vec3 shallowTurquoise = srgbToLinear(vec3(0.05, 0.72, 0.78));
+        vec3 deepCobalt       = srgbToLinear(vec3(0.04, 0.30, 0.62));
         vec3 waterBase = mix(deepCobalt, shallowTurquoise, band);
-        // Vivid royal-blue bridge shadow instead of muddy dark grey
-        vec3 shadowTint = mix(vec3(0.24, 0.46, 0.84), vec3(1.0), 1.0 - shadow * 0.72);
-        vec3 skyRefl = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, waterN)), min(0.8, uEnvironmentMaxLod)).rgb;
-        float wFresnel = 0.04 + 0.62 * pow(1.0 - wNv, 4.0);
-        // Crisp sunlit water sparkles (shimmering dashes across wave crests)
-        float sparkleMask = smoothstep(0.35, 0.85, h2 * 0.5 + 0.5 + h3 * 0.35);
-        vec3 sunSparkle = uSunColor * (pow(wNh, 160.0) * 1.85 * sparkleMask + pow(wNh, 36.0) * 0.22) * (1.0 - shadow * 0.85);
-        // Subtle foam crests on fast ripples
-        float foam = smoothstep(0.62, 0.92, h1 * 0.5 + h2 * 0.5) * 0.18;
-        result = mix(waterBase * (0.48 + 0.75 * wNl) * shadowTint, skyRefl * 0.85, clamp(wFresnel, 0.0, 0.65))
-               + sunSparkle + vec3(0.72, 0.92, 0.96) * foam * (1.0 - shadow * 0.5);
+        // Vivid royal-blue bridge shadow (matches Segment Zero aerial river shadow)
+        vec3 shadowTint = mix(vec3(0.20, 0.44, 0.84), vec3(1.0), 1.0 - shadow * 0.74);
+        vec3 skyRefl = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, waterN)), min(1.0, uEnvironmentMaxLod)).rgb;
+        float wFresnel = 0.04 + 0.48 * pow(1.0 - wNv, 4.0);
+        // Crisp organic white shimmer dashes along wave ridges (zero polka-dots)
+        float glintWave = sin(p3 + sin(p4 * 0.7)) * 0.5 + 0.5;
+        float shimmer = smoothstep(0.76, 0.96, glintWave * (sin(p5) * 0.35 + 0.65));
+        vec3 sunSparkle = uSunColor * (pow(wNh, 190.0) * 2.2 + pow(wNh, 48.0) * 0.20) * (1.0 - shadow * 0.85)
+                        + vec3(0.88, 0.97, 1.0) * shimmer * 0.55 * (1.0 - shadow * 0.65);
+        result = mix(waterBase * (0.52 + 0.68 * wNl) * shadowTint, skyRefl * 0.75, clamp(wFresnel, 0.0, 0.48))
+               + sunSparkle;
     }
     if (waterFilm > 0.0) {
         float filmNv = max(dot(filmNormal, V), 0.0), filmNl = max(dot(filmNormal, L), 0.0);

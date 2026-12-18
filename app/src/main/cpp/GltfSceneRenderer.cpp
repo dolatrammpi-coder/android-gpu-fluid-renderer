@@ -501,7 +501,19 @@ struct GltfSceneRenderer::Impl {
         auto isWaterName = [](const std::string& raw) -> bool {
             std::string s = raw;
             for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-            return s.find("river") != std::string::npos || s.find("water") != std::string::npos || s.find("stream") != std::string::npos;
+            auto hasWord = [&](const char* token) -> bool {
+                size_t pos = s.find(token);
+                const size_t len = std::strlen(token);
+                while (pos != std::string::npos) {
+                    const bool leftOk = (pos == 0) || !std::isalpha(static_cast<unsigned char>(s[pos - 1]));
+                    const bool rightOk = (pos + len >= s.size()) || !std::isalpha(static_cast<unsigned char>(s[pos + len]));
+                    if (leftOk && rightOk) return true;
+                    pos = s.find(token, pos + 1);
+                }
+                return false;
+            };
+            return hasWord("river") || hasWord("water") || hasWord("stream") || hasWord("pond") || hasWord("lake") ||
+                   s.find("river_surface") != std::string::npos || s.find("water_surface") != std::string::npos;
         };
         const bool entryIsWater = isWaterName(entry.id) || isWaterName(entry.path);
         for (int index : asset.timeline.order) {

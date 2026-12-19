@@ -206,19 +206,23 @@ void main() {
             N = normalize(mix(N, filmNormal, waterFilm * 0.65));
         }
     }
-    // Stylized foliage shading: preserve vivid autumn/emerald hues, prevent muddy black AO
+    // Stylized diorama foliage shading: warm sunlit crown tops + rich cool-purple shadow undersides
+    float crownTopMask = 0.5;
     if (uIsFoliage != 0) {
-        float v1 = sin(vWorldPos.x * 1.6 + vWorldPos.z * 1.3) * cos(vWorldPos.z * 1.8 - vWorldPos.y * 1.1);
-        float v2 = sin((vWorldPos.x - vWorldPos.z) * 3.5 + vWorldPos.y * 2.4);
-        float patchVar = clamp(0.5 + 0.32 * v1 + 0.18 * v2, 0.0, 1.0);
-        // Hue-preserving sunlit warmth vs soft cool canopy variation
-        vec3 coolShade = vec3(0.90, 0.91, 0.96);
-        vec3 warmCrown = vec3(1.12, 1.06, 0.94);
-        albedo *= mix(coolShade, warmCrown, patchVar);
-        float heightAo = mix(0.68, 1.06, smoothstep(0.0, 1.1, max(vLocalY, 0.0)));
-        float crownAo = mix(0.78, 1.06, clamp(N.y * 0.5 + 0.5, 0.0, 1.0));
-        ao *= clamp(heightAo * crownAo, 0.58, 1.0);
-        roughness = clamp(max(roughness, 0.66), 0.045, 1.0);
+        float v1 = sin(vWorldPos.x * 0.45 + vWorldPos.z * 0.38) * cos(vWorldPos.z * 0.52 - vWorldPos.x * 0.31);
+        float v2 = sin((vWorldPos.x - vWorldPos.z) * 2.1 + vWorldPos.y * 1.8);
+        float patchVar = clamp(0.5 + 0.30 * v1 + 0.20 * v2, 0.0, 1.0);
+        // Crown height + upward normal mask creates sculpted 3D volume instead of flat leaf cards
+        float hGrad = smoothstep(0.15, 2.2, max(vLocalY, 0.0));
+        float nUp = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
+        crownTopMask = clamp(hGrad * 0.55 + nUp * 0.45, 0.0, 1.0);
+        vec3 coolShade = vec3(0.84, 0.85, 0.96);
+        vec3 warmCrown = vec3(1.22, 1.12, 0.92);
+        albedo *= mix(coolShade, warmCrown, clamp(crownTopMask * 0.72 + patchVar * 0.28, 0.0, 1.0));
+        float heightAo = mix(0.72, 1.08, hGrad);
+        float crownAo = mix(0.80, 1.08, nUp);
+        ao *= clamp(heightAo * crownAo, 0.64, 1.0);
+        roughness = clamp(max(roughness, 0.72), 0.045, 1.0);
     } else if (uMaterialFactors.w > 0.5) {
         // Subtle organic moss/soil micro-variation on terrain ground
         float g1 = sin(vWorldPos.x * 1.3 + cos(vWorldPos.z * 1.1)) * cos(vWorldPos.z * 1.5);
@@ -238,25 +242,29 @@ void main() {
     vec3 specular = D * G * F / max(4.0 * nv * nl, 1e-4);
     float shadow = uShadowsEnabled != 0 ? computeShadow(vLightSpacePos, nl) : 0.0;
     float dapple = uCanopyDapple > 0.001 ? mix(1.0, computeCanopyDapple(vWorldPos, L, uSceneTime), clamp(uCanopyDapple, 0.0, 1.0)) : 1.0;
-    float shadowStrength = (uIsFoliage != 0) ? 0.52 : 0.72;
-    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI + specular) * uSunColor * nl * (1.0 - shadow * shadowStrength) * dapple;
+    // Stylized wrap lighting for foliage so canopies read as soft 3D puffs instead of harsh flat planes
+    float foliageWrapNl = (uIsFoliage != 0) ? clamp((dot(N, L) + 0.42) / 1.42, 0.0, 1.0) : nl;
+    float shadowStrength = (uIsFoliage != 0) ? 0.46 : 0.70;
+    vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI * foliageWrapNl + specular * nl) * uSunColor * (1.0 - shadow * shadowStrength) * dapple;
     vec3 envDiffuse = textureLod(uHdriTex, dirToEquirectUV(N), uEnvironmentMaxLod).rgb;
     vec3 envSpecular = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, N)), roughness * uEnvironmentMaxLod).rgb;
     vec3 envF = fresnel(nv, f0);
-    // Stylized hemisphere sky-blue / warm-ground bounce so shadows stay rich instead of muddy black
+    // Stylized hemisphere bounce: cool violet-blue shadow underside + warm sunlit sky fill
     float hemi = clamp(N.y * 0.5 + 0.5, 0.0, 1.0);
-    vec3 hemiLight = mix(vec3(0.32, 0.28, 0.24), vec3(0.42, 0.56, 0.82), hemi);
-    float ambScale = (uIsFoliage != 0) ? 0.58 : 0.46;
-    vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * (envDiffuse * ambScale + hemiLight * ((uIsFoliage != 0) ? 0.42 : 0.20)) +
+    vec3 hemiLight = (uIsFoliage != 0)
+        ? mix(vec3(0.28, 0.30, 0.56), vec3(0.56, 0.62, 0.80), hemi)
+        : mix(vec3(0.30, 0.28, 0.32), vec3(0.42, 0.56, 0.82), hemi);
+    float ambScale = (uIsFoliage != 0) ? 0.56 : 0.46;
+    vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * (envDiffuse * ambScale + hemiLight * ((uIsFoliage != 0) ? 0.46 : 0.22)) +
                     envF * envSpecular * mix(0.85, 0.2, roughness)) * ao;
     vec3 foliageSss = vec3(0.0);
     if (uIsFoliage != 0 && uFoliageSss > 0.001) {
-        float backLight = pow(clamp(dot(V, -L), 0.0, 1.0), 2.5);
+        float backLight = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4);
         float wrapLight = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
-        float tipMask = smoothstep(0.02, 0.85, max(vLocalY, 0.22));
-        // Preserve vibrant autumn orange/gold/red hues while adding warm sunlit glow
-        vec3 sssTint = albedo * vec3(1.24, 1.08, 0.78);
-        foliageSss = sssTint * uSunColor * (backLight * 0.60 + wrapLight * 0.24) * tipMask * uFoliageSss * (1.0 - shadow * 0.40);
+        float rimGlow = pow(clamp(1.0 - nv, 0.0, 1.0), 2.6) * crownTopMask;
+        // Preserve vibrant autumn orange/gold/red hues while adding warm golden sunlit rim
+        vec3 sssTint = albedo * vec3(1.26, 1.10, 0.76);
+        foliageSss = sssTint * uSunColor * (backLight * 0.55 + wrapLight * 0.26 + rimGlow * 0.28) * (0.35 + 0.65 * crownTopMask) * uFoliageSss * (1.0 - shadow * 0.35);
     }
     vec3 result = direct + ambient + foliageSss + emissive;
     // Animated stylized turquoise-cobalt river shader (organic non-grid ripples + crisp sun glints)
@@ -297,11 +305,13 @@ void main() {
         vec3 shadowTint = mix(vec3(0.20, 0.44, 0.84), vec3(1.0), 1.0 - shadow * 0.74);
         vec3 skyRefl = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, waterN)), min(1.0, uEnvironmentMaxLod)).rgb;
         float wFresnel = 0.04 + 0.48 * pow(1.0 - wNv, 4.0);
-        // Crisp organic white shimmer dashes along wave ridges (zero polka-dots)
-        float glintWave = sin(p3 + sin(p4 * 0.7)) * 0.5 + 0.5;
-        float shimmer = smoothstep(0.76, 0.96, glintWave * (sin(p5) * 0.35 + 0.65));
-        vec3 sunSparkle = uSunColor * (pow(wNh, 190.0) * 2.2 + pow(wNh, 48.0) * 0.20) * (1.0 - shadow * 0.85)
-                        + vec3(0.88, 0.97, 1.0) * shimmer * 0.55 * (1.0 - shadow * 0.65);
+        // Delicate horizontal sunlit water streaks (fine anisotropic ripples, zero oval blobs)
+        float streak1 = sin(wp.x * 0.95 + sin(wp.y * 2.6 - t * 1.4) * 1.8 - t * 0.8);
+        float streak2 = sin(wp.y * 4.8 + wp.x * 0.55 - t * 2.3 + sin(wp.x * 1.7 + t * 0.7));
+        float streak3 = sin(wp.y * 8.4 - wp.x * 0.85 + t * 2.9);
+        float fineGlint = smoothstep(0.86, 0.99, (streak1 * 0.5 + 0.5) * (streak2 * 0.5 + 0.5) * (0.65 + 0.35 * streak3));
+        vec3 sunSparkle = uSunColor * (pow(wNh, 220.0) * 2.1 + pow(wNh, 56.0) * 0.16) * (1.0 - shadow * 0.88)
+                        + vec3(0.92, 0.98, 1.0) * fineGlint * 0.65 * (1.0 - shadow * 0.72);
         result = mix(waterBase * (0.52 + 0.68 * wNl) * shadowTint, skyRefl * 0.75, clamp(wFresnel, 0.0, 0.48))
                + sunSparkle;
     }

@@ -36,6 +36,8 @@ uniform float uFogHeightFalloff;
 uniform float uFoliageSss;
 uniform int uIsFoliage;
 uniform int uIsWater;
+uniform int uFitShoreline;
+uniform vec4 uShorelineBounds; // world min x,z and size x,z
 uniform vec4 uWaterContacts[4]; // xz center, collision radius, immersion
 uniform float uWaterContactAges[4];
 uniform float uCanopyDapple;
@@ -221,7 +223,7 @@ void main() {
     vec2 coatUV=layerUV(4);
     vec2 cx=dFdx(coatUV), cy=dFdy(coatUV);
     float det=cx.x*cy.y-cx.y*cy.x;
-    if(uLayer.x>0.0 && (uDecoded & 8)!=0 && uMaterialFactors.w<0.5) {
+    if(uIsWater==0 && uLayer.x>0.0 && (uDecoded & 8)!=0 && uMaterialFactors.w<0.5) {
         vec3 tangent=T, bitangent=B;
         if(abs(det)>1e-9) {
             tangent=(dFdx(vWorldPos)*cy.y-dFdy(vWorldPos)*cx.y)/det;
@@ -419,6 +421,13 @@ void main() {
     if (uIsWater != 0) {
         float t = uSceneTime;
         vec2 wp = vWorldPos.xz;
+        float shoreDepth = 24.0;
+        vec2 shoreUV = vec2(0.0);
+        if (uFitShoreline != 0) {
+            shoreUV = (wp - uShorelineBounds.xy) / uShorelineBounds.zw;
+            shoreDepth = texture(uWetnessTex, shoreUV).r;
+            if (shoreDepth <= 0.0) discard;
+        }
         // Downstream flow along +Z with organic turbulent domain warp
         vec2 flowUV = vec2(wp.x, wp.y - t * 2.15);
         float warp1 = sin(flowUV.x * 0.28 + flowUV.y * 0.14) * 1.45 + cos(flowUV.x * 0.19 - flowUV.y * 0.22 + t * 0.35) * 1.15;
@@ -447,6 +456,21 @@ void main() {
                    + d4 * cos(w4) * 0.032
                    + d5 * cos(w5) * 0.024
                    + d6 * cos(w6) * 0.016;
+        if (uFitShoreline != 0 && shoreDepth < 0.9) {
+            vec2 texel = 1.0 / vec2(textureSize(uWetnessTex, 0));
+            vec2 gradient = vec2(
+                texture(uWetnessTex, shoreUV + vec2(texel.x, 0.0)).r
+                    - texture(uWetnessTex, shoreUV - vec2(texel.x, 0.0)).r,
+                texture(uWetnessTex, shoreUV + vec2(0.0, texel.y)).r
+                    - texture(uWetnessTex, shoreUV - vec2(0.0, texel.y)).r
+            ) / (texel * uShorelineBounds.zw);
+            vec2 acrossBank = gradient / max(length(gradient), 0.01);
+            vec2 alongBank = vec2(-acrossBank.y, acrossBank.x);
+            alongBank *= alongBank.y < 0.0 ? -1.0 : 1.0;
+            float band = smoothstep(0.015, 0.12, shoreDepth) * (1.0 - smoothstep(0.28, 0.9, shoreDepth));
+            float drift = sin(dot(wp, alongBank) * 2.7 - t * 2.1);
+            slope = mix(slope, slope * 0.42 + acrossBank * (0.026 * drift), band);
+        }
         vec3 waterN = normalize(vec3(-slope.x, 1.0, -slope.y));
         float wNv = max(dot(waterN, V), 0.02);
         float wNl = max(dot(waterN, L), 0.0);
@@ -488,6 +512,7 @@ void main() {
             vec2 uv=gl_FragCoord.xy/vec2(textureSize(uBankDepth,0));
             vec3 eye=(uView*vec4(vWorldPos,1)).xyz;
             float thickness=clamp(bankDepth(uv)+eye.z,0.0,12.0);
+            if (uFitShoreline != 0) thickness = min(thickness, shoreDepth / max(V.y, 0.25));
             vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
             if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);
             vec3 transmitted=textureLod(uBankColor,uv+offset,0.0).rgb;
@@ -497,6 +522,10 @@ void main() {
             float fres=0.0204+0.9796*pow(clamp(1.0-wNv,0.0,1.0),5.0);
             result=mix(mix(scatter,transmitted,attenuation),reflected,fres)
                   +uSunColor*pow(clamp(wNh,0.0,1.0),320.0)*(1.0-shadow)*0.48;
+            if (uFitShoreline != 0) {
+                float edge = smoothstep(0.0, 0.075, shoreDepth);
+                result = mix(textureLod(uBankColor, uv, 0.0).rgb, result, edge);
+            }
             alpha=1.0;
         }
         // One decaying outward pulse per contact, with gently irregular edges.

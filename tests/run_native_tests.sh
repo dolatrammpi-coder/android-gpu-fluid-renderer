@@ -36,4 +36,13 @@ for style in 0 1; do
     exit 1
   fi
 done
+python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/shoreline" --shoreline
+for variant in original fitted; do
+  PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/shoreline/shoreline_$variant" "$RENDERER_TEST_BUILD/shoreline_$variant" 0.5
+done
+if cmp -s "$RENDERER_TEST_BUILD/shoreline_original_0.ppm" "$RENDERER_TEST_BUILD/shoreline_fitted_0.ppm"; then
+  echo 'Terrain shoreline fitting did not change the image'
+  exit 1
+fi
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

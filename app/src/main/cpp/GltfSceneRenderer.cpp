@@ -11,6 +11,7 @@
 #include "PrismLighting.h"
 #include "ScenePhysics.h"
 #include "ShaderUtils.h"
+#include "ShorelineGrid.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
@@ -61,9 +62,13 @@ struct Primitive {
     bool hasNormals = false;
     glm::vec3 center{0}, minBounds{0}, maxBounds{0};
     Material material;
+    std::vector<float> shorelinePositions;
+    std::vector<uint32_t> shorelineIndices;
 };
 struct Asset {
     bool glass = false;
+    bool shorelineTerrain = false;
+    bool fitShoreline = false;
     gltfruntime::SceneAnimation timeline;
     std::vector<std::vector<Primitive>> meshes;
     std::vector<bool> terrainNodes;
@@ -231,6 +236,10 @@ struct GltfSceneRenderer::Impl {
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
+    bool shorelineDirty = true;
+    GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
+    size_t shorelineModel = 0, shorelineNode = 0;
+    glm::vec4 shorelineBounds{0.0f};
     std::array<glm::vec4, 4> waterContacts{};
     std::array<float, 4> waterContactAges{};
     std::unordered_map<std::string, float> contactStarts;
@@ -457,7 +466,7 @@ struct GltfSceneRenderer::Impl {
         return checkGl(label);
     }
     bool primitive(const tinygltf::Model& model, const tinygltf::Primitive& source,
-                   const std::vector<GLuint>& images, Primitive& p) {
+                   const std::vector<GLuint>& images, Primitive& p, bool retainShorelineMesh) {
         const auto position = source.attributes.find("POSITION");
         if (position == source.attributes.end()) return fail("glTF primitive has no POSITION attribute");
         std::vector<float> positions;
@@ -569,6 +578,10 @@ struct GltfSceneRenderer::Impl {
             glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsets[i]));
         }
         glBindVertexArray(0);
+        if (retainShorelineMesh && p.mode == GL_TRIANGLES && !p.targetCount && !p.influenceSets) {
+            p.shorelinePositions = std::move(positions);
+            p.shorelineIndices = std::move(indices);
+        }
         return checkGl("glTF geometry upload");
     }
     bool load(const ModelEntry& entry, const ProjectConfig& cfg) {
@@ -582,6 +595,8 @@ struct GltfSceneRenderer::Impl {
         assets.emplace_back();
         Asset& asset = assets.back();
         if (!asset.timeline.load(model, cfg.animationIndex, cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
+        asset.shorelineTerrain = natural && entry.shorelineTerrain;
+        asset.fitShoreline = natural && entry.fitShoreline;
         asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
         asset.windNodes.assign(asset.timeline.nodes.size(), false);
         asset.waterNodes.assign(asset.timeline.nodes.size(), false);
@@ -608,7 +623,7 @@ struct GltfSceneRenderer::Impl {
             return hasWord("river") || hasWord("water") || hasWord("stream") || hasWord("pond") || hasWord("lake") ||
                    s.find("river_surface") != std::string::npos || s.find("water_surface") != std::string::npos;
         };
-        const bool entryIsWater = !natural && (isWaterName(entry.id) || isWaterName(entry.path));
+        const bool entryIsWater = asset.fitShoreline || (!natural && (isWaterName(entry.id) || isWaterName(entry.path)));
         for (int index : asset.timeline.order) {
             const auto& node = asset.timeline.nodes[size_t(index)];
             if (entryIsWater || isWaterName(node.name) ||
@@ -685,7 +700,8 @@ struct GltfSceneRenderer::Impl {
             auto& primitives = asset.meshes[i];
             primitives.resize(model.meshes[i].primitives.size());
             for (size_t j = 0; j < primitives.size(); ++j)
-                if (!primitive(model, model.meshes[i].primitives[j], modelTextures, primitives[j])) return false;
+                if (!primitive(model, model.meshes[i].primitives[j], modelTextures, primitives[j],
+                               asset.shorelineTerrain || asset.fitShoreline)) return false;
         }
         for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0 && node.skin >= 0) {
             const auto& skin = asset.timeline.skins[size_t(node.skin)];
@@ -711,11 +727,12 @@ struct GltfSceneRenderer::Impl {
             glFinish();
         }
         for(auto i=assets.begin();i!=assets.end();) {
-            if(!at(i->modelIndex)) {i->release();i=assets.erase(i);}
+            if(!at(i->modelIndex)) {shorelineDirty = true; i->release();i=assets.erase(i);}
             else ++i;
         }
         for(size_t i=0;i<cfg.models.size();++i) {
             if(!at(i)||std::any_of(assets.begin(),assets.end(),[&](const Asset& a){return a.modelIndex==i;}))continue;
+            shorelineDirty = true;
             size_t first=textures.size(), count=assets.size();
             bool ok=load(cfg.models[i],cfg);
             if(assets.size()==count) return false;
@@ -727,6 +744,135 @@ struct GltfSceneRenderer::Impl {
         }
         return true;
     }
+    void releaseShoreline() {
+        if (shorelineTexture) glDeleteTextures(1, &shorelineTexture);
+        if (shorelineVao) glDeleteVertexArrays(1, &shorelineVao);
+        if (shorelineVbo) glDeleteBuffers(1, &shorelineVbo);
+        shorelineTexture = shorelineVao = shorelineVbo = 0;
+    }
+
+    bool updateShoreline() {
+        if (!shorelineDirty) return true;
+        shorelineDirty = false;
+        releaseShoreline();
+        const Asset* river = nullptr;
+        size_t riverNode = 0;
+        for (const auto& asset : assets) {
+            if (!asset.fitShoreline) continue;
+            for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
+                const auto& node = asset.timeline.nodes[i];
+                if (!node.active || node.mesh < 0) continue;
+                if (river || node.skin >= 0 || asset.meshes[size_t(node.mesh)].size() != 1) {
+                    LOGI("Shoreline fitting requires one static, horizontal water primitive");
+                    return true;
+                }
+                river = &asset;
+                riverNode = i;
+            }
+        }
+        if (!river) return true;
+        const auto& node = river->timeline.nodes[riverNode];
+        if (!river->timeline.channels.empty()) {
+            LOGI("Shoreline fitting requires a static water model");
+            return true;
+        }
+        const auto& water = river->meshes[size_t(node.mesh)][0];
+        if (water.shorelineIndices.empty()) return true;
+        const float determinant = glm::determinant(glm::mat3(node.world));
+        if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-12f) return true;
+
+        auto worldPositions = [](const Primitive& primitive, const glm::mat4& world) {
+            std::vector<glm::vec3> result;
+            result.reserve(primitive.shorelinePositions.size() / 3);
+            for (size_t i = 0; i < primitive.shorelinePositions.size(); i += 3) {
+                const glm::vec3 local = glm::make_vec3(primitive.shorelinePositions.data() + i);
+                result.push_back(glm::vec3(world * glm::vec4(local, 1.0f)));
+            }
+            return result;
+        };
+        const auto waterVertices = worldPositions(water, node.world);
+        glm::vec3 lower = waterVertices.front(), upper = lower;
+        for (const auto& point : waterVertices) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) return true;
+            lower = glm::min(lower, point);
+            upper = glm::max(upper, point);
+        }
+        if (upper.y - lower.y > 0.025f || upper.x <= lower.x || upper.z <= lower.z) {
+            LOGI("Shoreline fitting skipped for non-horizontal or empty water");
+            return true;
+        }
+        constexpr float expansion = 3.0f;
+        const float waterY = (lower.y + upper.y) * 0.5f;
+        const glm::vec2 first = glm::vec2(lower.x, lower.z) - expansion;
+        const glm::vec2 last = glm::vec2(upper.x, upper.z) + expansion;
+        const glm::vec2 extent = last - first;
+        if (!std::isfinite(extent.x) || !std::isfinite(extent.y) || extent.x <= 0 || extent.y <= 0) return true;
+        prism::ShorelineGrid grid(first, extent);
+        auto rasterize = [&](const Primitive& source, const std::vector<glm::vec3>& vertices, bool terrain) {
+            const auto& indices = source.shorelineIndices;
+            for (size_t i = 0; i + 2 < indices.size(); i += 3)
+                grid.rasterize(vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]], terrain);
+        };
+        rasterize(water, waterVertices, false);
+        for (const auto& asset : assets) {
+            if (!asset.shorelineTerrain || !asset.timeline.channels.empty()) continue;
+            for (const auto& groundNode : asset.timeline.nodes) {
+                if (!groundNode.active || groundNode.mesh < 0 || groundNode.skin >= 0) continue;
+                for (const auto& primitive : asset.meshes[size_t(groundNode.mesh)]) {
+                    if (primitive.shorelineIndices.empty()) continue;
+                    rasterize(primitive, worldPositions(primitive, groundNode.world), true);
+                }
+            }
+        }
+        auto depth = grid.depth(waterY, expansion);
+        if (depth.empty()) {
+            LOGI("Shoreline fitting skipped: no overlapping, submerged terrain");
+            return true;
+        }
+
+        // ES 3 supports linear filtering for half-float textures. Reuse the
+        // wetness sampler on the water draw to stay within 16 texture units.
+        glGenTextures(1, &shorelineTexture);
+        glBindTexture(GL_TEXTURE_2D, shorelineTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, grid.size.x, grid.size.y, 0, GL_RED, GL_FLOAT, depth.data());
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+        const glm::mat4 inverse = glm::inverse(node.world);
+        const glm::vec3 normal = glm::normalize(glm::transpose(glm::mat3(node.world)) * glm::vec3(0, 1, 0));
+        const std::array<glm::vec2, 6> corners = {
+            glm::vec2(0, 0), glm::vec2(0, 1), glm::vec2(1, 0),
+            glm::vec2(1, 0), glm::vec2(0, 1), glm::vec2(1, 1)
+        };
+        std::array<Vertex, 6> vertices{};
+        for (size_t i = 0; i < corners.size(); ++i) {
+            const auto point = first + extent * corners[i];
+            vertices[i].position = glm::vec3(inverse * glm::vec4(point.x, waterY, point.y, 1));
+            vertices[i].normal = normal;
+            vertices[i].uv0 = vertices[i].uv1 = corners[i];
+        }
+        glGenVertexArrays(1, &shorelineVao);
+        glBindVertexArray(shorelineVao);
+        glGenBuffers(1, &shorelineVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, shorelineVbo);
+        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices.data(), GL_STATIC_DRAW);
+        const std::array<int, 6> sizes = {3, 3, 2, 4, 4, 2};
+        const std::array<size_t, 6> offsets = {offsetof(Vertex, position), offsetof(Vertex, normal),
+            offsetof(Vertex, uv0), offsetof(Vertex, tangent), offsetof(Vertex, color), offsetof(Vertex, uv1)};
+        for (GLuint i = 0; i < sizes.size(); ++i) {
+            glEnableVertexAttribArray(i);
+            glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsets[i]));
+        }
+        glBindVertexArray(0);
+        shorelineModel = river->modelIndex;
+        shorelineNode = riverNode;
+        shorelineBounds = glm::vec4(first, extent);
+        LOGI("Terrain shoreline: %d x %d, water height %.3f", grid.size.x, grid.size.y, waterY);
+        return checkGl("Terrain shoreline upload");
+    }
+
     GLint uniform(const char* name) {
         const auto found = uniformLocations.find(name);
         if (found != uniformLocations.end()) return found->second;
@@ -1010,10 +1156,14 @@ struct GltfSceneRenderer::Impl {
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
+            const bool fitted = isWater && shorelineTexture && asset.modelIndex == shorelineModel
+                                && size_t(draw.node) == shorelineNode;
+            glUniform1i(uniform("uFitShoreline"), fitted);
+            if (fitted) glUniform4fv(uniform("uShorelineBounds"), 1, glm::value_ptr(shorelineBounds));
             glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
             glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
             glFrontFace(determinant < 0 ? GL_CW : GL_CCW);
-            if (m.doubleSided) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
+            if (m.doubleSided || fitted) glDisable(GL_CULL_FACE); else { glEnable(GL_CULL_FACE); glCullFace(GL_BACK); }
             glUniform1i(uniform("uVertexCount"), p.vertexCount);
             glUniform1i(uniform("uMorphCount"), p.targetCount);
             glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, p.morphBuffer ? p.morphBuffer : dummyBuffer);
@@ -1040,7 +1190,9 @@ struct GltfSceneRenderer::Impl {
             // Keep the shader within the 16 fragment units guaranteed by GLES.
             // Terrain uses units 6 and 7 for wetness instead of the two detail maps.
             const bool terrain=asset.terrainNodes[size_t(draw.node)];
-            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, terrain ? (wetness ? wetness : dry) : m.maps[4].texture);
+            glActiveTexture(GL_TEXTURE6);
+            glBindTexture(GL_TEXTURE_2D, fitted ? shorelineTexture :
+                          terrain ? (wetness ? wetness : dry) : m.maps[4].texture);
             glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, terrain ? asset.wetMud : m.maps[5].texture);
             if(natural) {
                 glUniform4fv(uniform("uLayer"),1,glm::value_ptr(m.layer));
@@ -1069,8 +1221,9 @@ struct GltfSceneRenderer::Impl {
             glUniform1i(uniform("uAlphaMode"), m.alphaMode);
             glUniform1i(uniform("uUnlit"), m.unlit);
             glUniform1i(uniform("uHasNormals"), p.hasNormals);
-            glBindVertexArray(p.vao);
-            glDrawElements(p.mode, p.count, GL_UNSIGNED_INT, nullptr);
+            glBindVertexArray(fitted ? shorelineVao : p.vao);
+            if (fitted) glDrawArrays(GL_TRIANGLES, 0, 6);
+            else glDrawElements(p.mode, p.count, GL_UNSIGNED_INT, nullptr);
         }
         glBindVertexArray(0);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
@@ -1147,6 +1300,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
         asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
         impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds);
     }
+    if (!impl_->updateShoreline()) return false;
     // Water contact markers are named [water_interactor] in the animated GLB.
     // Compute the water height from the transformed river mesh, so offscreen
     // objects and a train passing over a bridge cannot trigger ripples.
@@ -1242,6 +1396,8 @@ void GltfSceneRenderer::release() {
     auto& state = *impl_;
     for(auto& asset:state.assets)asset.release();
     state.assets.clear();
+    state.releaseShoreline();
+    state.shorelineDirty = true;
     state.uniformLocations.clear();
     if (!state.textures.empty()) glDeleteTextures(GLsizei(state.textures.size()), state.textures.data());
     state.textures.clear();

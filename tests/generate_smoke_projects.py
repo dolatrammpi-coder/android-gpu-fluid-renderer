@@ -111,4 +111,39 @@ for variant in ("scene_only", "with_water"):
         write(folder, "fluid/water_material.json", {})
         write(folder, "fluid/wetness.json", {"resolution": [16, 16]})
     write(folder, "project.json", project)
+
+if "--shoreline" in sys.argv:
+    def surface(folder, name, vertices, color):
+        mesh_data = struct.pack("<12f6H", *vertices, 0, 1, 2, 2, 1, 3)
+        model = {
+            "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": name, "mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+            "materials": [{"doubleSided": True, "pbrMetallicRoughness": {
+                "baseColorFactor": color, "metallicFactor": 0, "roughnessFactor": 0.8}}],
+            "buffers": [{"byteLength": len(mesh_data)}],
+            "bufferViews": [{"buffer": 0, "byteLength": 48},
+                            {"buffer": 0, "byteOffset": 48, "byteLength": 12}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3",
+                           "min": [min(vertices[i::3]) for i in range(3)],
+                           "max": [max(vertices[i::3]) for i in range(3)]},
+                          {"bufferView": 1, "componentType": 5123, "count": 6, "type": "SCALAR"}]}
+        body = json.dumps(model).encode()
+        body += b" " * (-len(body) % 4)
+        (folder / (name + ".glb")).write_bytes(
+            struct.pack("<5I", 0x46546C67, 2, 28 + len(body) + len(mesh_data), len(body), 0x4E4F534A)
+            + body + struct.pack("<2I", len(mesh_data), 0x004E4942) + mesh_data)
+
+    for fitted in (False, True):
+        folder = destination / ("shoreline_fitted" if fitted else "shoreline_original")
+        folder.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(repo / "app/src/main/assets/shaders", folder / "shaders", dirs_exist_ok=True)
+        surface(folder, "bank", [-2, -.6, -2, -2, -.6, 2, 2, .6, -2, 2, .6, 2], [.3, .15, .08, 1])
+        surface(folder, "river_surface", [-.9, 0, -.9, -.9, 0, .9, .9, 0, -.9, .9, 0, .9], [.08, .3, .7, 1])
+        write(folder, "project.json", {
+            "version": 1, "renderAsset": "bank.glb", "disabled_node_names": ["bank"], "use_embedded_camera": False,
+            "models": [{"id": "bank", "path": "bank.glb", "shoreline_terrain": fitted},
+                       {"id": "river", "path": "river_surface.glb", "fit_shoreline": fitted}],
+            "output": {"width": 180, "height": 320, "fps": 30, "seconds": 2},
+            "camera_keyframes": [{"time": 0, "position": [1, 3, 3], "target": [0, 0, 0], "fov_deg": 44}]})
 print(destination)

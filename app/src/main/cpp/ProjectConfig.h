@@ -34,6 +34,8 @@ struct ModelEntry {
     std::string id;
     std::string path;
     bool isTerrain = false;
+    bool shorelineTerrain = false;
+    bool fitShoreline = false;
     std::string wetMudAlbedo;
     glm::mat4 modelTransform{1.0f};
     float visibleFrom = 0.0f, visibleUntil = 1e9f, animationStart = 0.0f;

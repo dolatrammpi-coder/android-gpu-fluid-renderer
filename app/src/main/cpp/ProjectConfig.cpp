@@ -347,6 +347,8 @@ void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
         model.id = r.text(m, "id");
         model.path = r.file(m, "path", "", true);
         model.isTerrain = r.boolean(m, "is_terrain", false);
+        model.shorelineTerrain = r.boolean(m, "shoreline_terrain", false);
+        model.fitShoreline = r.boolean(m, "fit_shoreline", false);
         model.wetMudAlbedo = r.file(m, "wet_mud_albedo");
         model.modelTransform = r.transform(m);
         model.visibleFrom = r.number(m, "visible_from", 0);

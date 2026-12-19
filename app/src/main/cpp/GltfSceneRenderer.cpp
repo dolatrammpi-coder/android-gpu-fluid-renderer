@@ -85,6 +85,8 @@ struct Draw {
 
 bool fileExists(const std::string& path) { return std::ifstream(path).good(); }
 std::string bundledPbrPath(const ProjectConfig& cfg, const std::string& extension) {
+    const std::string custom = cfg.rootDir + "/shaders/custom_pbr_scene." + extension;
+    if (fileExists(custom)) return custom;
     const std::string bundled = cfg.rootDir + "/shaders/_engine_pbr_scene." + extension;
     return fileExists(bundled) ? bundled : cfg.shaderPath("pbr_scene." + extension);
 }

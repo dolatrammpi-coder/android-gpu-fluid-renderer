@@ -267,63 +267,75 @@ void main() {
         foliageSss = sssTint * uSunColor * (backLight * 0.55 + wrapLight * 0.26 + rimGlow * 0.28) * (0.35 + 0.65 * crownTopMask) * uFoliageSss * (1.0 - shadow * 0.35);
     }
     vec3 result = direct + ambient + foliageSss + emissive;
-    // Animated stylized turquoise-cobalt river shader (organic non-grid ripples + crisp sun glints)
+    // Realistic flowing turquoise-cobalt river shader (downstream current streaks, fine ripples, glittering sun facets, wake foam)
     if (uIsWater != 0) {
         float t = uSceneTime;
         vec2 wp = vWorldPos.xz;
-        // Domain-warped non-orthogonal wave directions (eliminates any checkerboard/dot grid)
-        vec2 d1 = vec2( 0.96,  0.28);
-        vec2 d2 = vec2(-0.42,  0.91);
-        vec2 d3 = vec2( 0.74, -0.67);
-        vec2 d4 = vec2(-0.88, -0.47);
-        vec2 d5 = vec2( 0.21,  0.98);
-        float warp = sin(dot(wp, vec2(0.19, 0.13)) - t * 0.45) * 1.6
-                   + cos(dot(wp, vec2(-0.14, 0.23)) + t * 0.35) * 1.2;
-        float p1 = dot(wp, d1) * 0.85 + warp * 0.40 - t * 1.10;
-        float p2 = dot(wp, d2) * 1.43 - warp * 0.32 - t * 1.55;
-        float p3 = dot(wp, d3) * 2.37 + warp * 0.25 + t * 1.95;
-        float p4 = dot(wp, d4) * 3.81 - warp * 0.18 - t * 2.45;
-        float p5 = dot(wp, d5) * 5.65 + warp * 0.12 - t * 3.10;
-        // Analytical wave slope for crisp natural normals
-        vec2 slope = d1 * cos(p1) * 0.032
-                   + d2 * cos(p2) * 0.026
-                   + d3 * cos(p3) * 0.020
-                   + d4 * cos(p4) * 0.015
-                   + d5 * cos(p5) * 0.010;
+        // Downstream flow along +Z with organic turbulent domain warp
+        vec2 flowUV = vec2(wp.x, wp.y - t * 2.15);
+        float warp1 = sin(flowUV.x * 0.28 + flowUV.y * 0.14) * 1.45 + cos(flowUV.x * 0.19 - flowUV.y * 0.22 + t * 0.35) * 1.15;
+        float warp2 = sin(flowUV.x * 0.62 - flowUV.y * 0.34 + warp1 * 0.5) * 0.65;
+        vec2 p = flowUV + vec2(warp1 * 0.55, warp2 * 0.45);
+
+        // 6 non-orthogonal multi-scale moving water wave octaves (stronger downstream ripple detail)
+        vec2 d1 = vec2( 0.94,  0.34);
+        vec2 d2 = vec2(-0.35,  0.94);
+        vec2 d3 = vec2( 0.80, -0.60);
+        vec2 d4 = vec2(-0.85, -0.52);
+        vec2 d5 = vec2( 0.22,  0.97);
+        vec2 d6 = vec2(-0.58,  0.81);
+
+        float w1 = dot(p, d1) * 0.82 - t * 1.15;
+        float w2 = dot(p, d2) * 1.55 - t * 1.75;
+        float w3 = dot(p, d3) * 2.85 + t * 2.25;
+        float w4 = dot(p, d4) * 4.90 - t * 2.95;
+        float w5 = dot(p, d5) * 8.40 - t * 3.85;
+        float w6 = dot(p, d6) * 13.5 + t * 4.60;
+
+        // Crisp multi-frequency analytical ripple normal
+        vec2 slope = d1 * cos(w1) * 0.055
+                   + d2 * cos(w2) * 0.048
+                   + d3 * cos(w3) * 0.040
+                   + d4 * cos(w4) * 0.032
+                   + d5 * cos(w5) * 0.024
+                   + d6 * cos(w6) * 0.016;
         vec3 waterN = normalize(vec3(-slope.x, 1.0, -slope.y));
         float wNv = max(dot(waterN, V), 0.02);
         float wNl = max(dot(waterN, L), 0.0);
         vec3 wH = safeNormalize(V + L, waterN);
         float wNh = max(dot(waterN, wH), 0.0);
-        // Smooth organic turquoise-to-cobalt river depth gradient
-        float depthNoise = 0.5 + 0.30 * sin(wp.x * 0.14 + warp * 0.35) + 0.20 * cos(wp.y * 0.09 - wp.x * 0.11);
-        float band = clamp(depthNoise + (sin(p1) * 0.06 + sin(p2) * 0.04), 0.0, 1.0);
-        vec3 shallowTurquoise = srgbToLinear(vec3(0.05, 0.72, 0.78));
-        vec3 deepCobalt       = srgbToLinear(vec3(0.04, 0.30, 0.62));
-        vec3 waterBase = mix(deepCobalt, shallowTurquoise, band);
-        // Vivid royal-blue bridge shadow (matches Segment Zero aerial river shadow)
-        vec3 shadowTint = mix(vec3(0.20, 0.44, 0.84), vec3(1.0), 1.0 - shadow * 0.74);
+
+        // Downstream current ribbons + natural shallow turquoise / deep cobalt depth variation
+        float currentStreak = 0.5 + 0.30 * sin(p.x * 0.55 + sin(p.y * 0.22) * 1.4) + 0.20 * cos(p.x * 1.15 - p.y * 0.18);
+        float waveHeight = clamp(0.5 + 0.24 * sin(w1) + 0.20 * sin(w2) + 0.16 * sin(w3) + 0.10 * sin(w4), 0.0, 1.0);
+        vec3 deepCobalt  = srgbToLinear(vec3(0.02, 0.20, 0.48));
+        vec3 midTeal     = srgbToLinear(vec3(0.04, 0.46, 0.64));
+        vec3 shallowAqua = srgbToLinear(vec3(0.10, 0.66, 0.72));
+        vec3 waterBase   = mix(deepCobalt, midTeal, smoothstep(0.12, 0.82, currentStreak));
+        waterBase        = mix(waterBase, shallowAqua, waveHeight * 0.48);
+
+        // Realistic Fresnel reflection of sky/valley HDRI
         vec3 skyRefl = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, waterN)), min(1.0, uEnvironmentMaxLod)).rgb;
-        float wFresnel = 0.04 + 0.48 * pow(1.0 - wNv, 4.0);
-        // Delicate horizontal sunlit water streaks (fine anisotropic ripples, zero oval blobs)
-        float streak1 = sin(wp.x * 0.95 + sin(wp.y * 2.6 - t * 1.4) * 1.8 - t * 0.8);
-        float streak2 = sin(wp.y * 4.8 + wp.x * 0.55 - t * 2.3 + sin(wp.x * 1.7 + t * 0.7));
-        float streak3 = sin(wp.y * 8.4 - wp.x * 0.85 + t * 2.9);
-        float fineGlint = smoothstep(0.86, 0.99, (streak1 * 0.5 + 0.5) * (streak2 * 0.5 + 0.5) * (0.65 + 0.35 * streak3));
-        vec3 sunSparkle = uSunColor * (pow(wNh, 220.0) * 2.1 + pow(wNh, 56.0) * 0.16) * (1.0 - shadow * 0.88)
-                        + vec3(0.92, 0.98, 1.0) * fineGlint * 0.65 * (1.0 - shadow * 0.72);
-        result = mix(waterBase * (0.52 + 0.68 * wNl) * shadowTint, skyRefl * 0.75, clamp(wFresnel, 0.0, 0.48))
-               + sunSparkle;
-    }
-    if (waterFilm > 0.0) {
-        float filmNv = max(dot(filmNormal, V), 0.0), filmNl = max(dot(filmNormal, L), 0.0);
-        float filmFresnel = 0.02037 + 0.97963 * pow(1.0 - filmNv, 5.0);
-        vec3 reflected = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, filmNormal)), min(0.6, uEnvironmentMaxLod)).rgb;
-        float filmNh = max(dot(filmNormal, H), 0.0);
-        vec3 sun = min(uSunColor, vec3(3.0)) * filmNl * 0.42 * pow(filmNh, 92.0);
-        vec3 through = result * exp(-vec3(1.4, 2.1, 3.2) * filmDepth / max(filmNv, 0.38));
-        vec3 film = mix(through, reflected, min(filmFresnel, 0.80)) + sun;
-        result = mix(result, film, waterFilm * 0.94);
+        float wFresnel = 0.04 + 0.62 * pow(1.0 - wNv, 4.0);
+
+        // Deep royal-blue cast shadows from viaduct arches (never flat grey)
+        vec3 shadowTint = mix(vec3(0.14, 0.34, 0.72), vec3(1.0), 1.0 - shadow * 0.78);
+
+        // Fine sparkling water glints across wave facets (hundreds of tiny crisp highlights, no big blobs)
+        float fA = sin(wp.x * 5.2 + (wp.y - t * 2.4) * 3.8 + sin(wp.y * 2.3 + wp.x * 1.7));
+        float fB = sin(wp.x * 8.7 - (wp.y - t * 3.1) * 6.4 + cos(wp.x * 3.1 - wp.y * 2.9));
+        float fC = sin(wp.x * 13.4 + (wp.y - t * 1.8) * 11.2);
+        float microGlint = smoothstep(0.74, 0.96, (fA * 0.5 + 0.5) * (fB * 0.5 + 0.5) * (0.55 + 0.45 * fC));
+        vec3 sunSpec = uSunColor * (pow(wNh, 260.0) * 2.8 + pow(wNh, 64.0) * 0.28) * (1.0 - shadow * 0.85)
+                     + vec3(0.92, 0.98, 1.0) * microGlint * 0.78 * smoothstep(0.42, 0.88, waveHeight) * (1.0 - shadow * 0.72);
+
+        // Subtle flowing white current foam streaks & ripple lace downstream
+        float foamStreak = smoothstep(0.76, 0.95, sin(p.x * 1.4 + sin(p.y * 0.45) * 1.2) * 0.5 + 0.5)
+                         * smoothstep(0.58, 0.92, sin(w3) * 0.5 + sin(w5) * 0.5);
+        vec3 foamCol = vec3(0.84, 0.95, 0.99) * foamStreak * 0.36 * (1.0 - shadow * 0.55);
+
+        result = mix(waterBase * (0.42 + 0.82 * wNl) * shadowTint, skyRefl * 0.82, clamp(wFresnel, 0.0, 0.52))
+               + sunSpec + foamCol;
     }
     if (uFogParams.a > 0.0001) {
         vec3 toFrag = vWorldPos - uCameraPos;

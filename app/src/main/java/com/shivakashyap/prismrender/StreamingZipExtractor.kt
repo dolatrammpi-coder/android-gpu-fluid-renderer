@@ -275,6 +275,17 @@ object StreamingZipExtractor {
         val images=doc.optJSONArray("images") ?: JSONArray()
         val textures=doc.optJSONArray("textures") ?: JSONArray()
         val features=linkedSetOf<String>()
+        val details=StringBuilder()
+        fun number(value: Double) = value.toString().removeSuffix(".0")
+        fun vector(obj: JSONObject?, key: String, size: Int, fallback: Double): String {
+            val values = obj?.optJSONArray(key)
+            return (0 until size).joinToString(", ") { number(values?.optDouble(it, fallback) ?: fallback) }
+        }
+        fun layer(obj: JSONObject?, key: String): String {
+            if (obj == null) return "absent"
+            val value = obj.optDouble(key, 0.0)
+            return if (value == 0.0) "0 (off)" else number(value)
+        }
         val issues=linkedSetOf<String>()
         val supported=setOf("KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission",
             "KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform","KHR_mesh_quantization")
@@ -288,7 +299,8 @@ object StreamingZipExtractor {
         for (i in 0 until materials.length()) {
             val mat=materials.getJSONObject(i)
             val ext=mat.optJSONObject("extensions")
-            val label=mat.optString("name","Material ${i+1}")
+            val label = mat.optString("name", "").trim().ifBlank { "Material ${i+1}" }.take(96)
+            val maps = mutableListOf<String>()
             val groups=mutableListOf(mat)
             mat.optJSONObject("pbrMetallicRoughness")?.let { groups.add(it) }
             for (key in supported) ext?.optJSONObject(key)?.let {
@@ -299,7 +311,32 @@ object StreamingZipExtractor {
                 if(!key.endsWith("Texture")) continue
                 val index=group.optJSONObject(key)?.optInt("index",-1) ?: -1
                 val source=textures.optJSONObject(index)?.optInt("source",-1) ?: -1
+                maps.add(key.removeSuffix("Texture") + if (source in 0 until images.length()) " → image ${source+1}" else " (missing)")
                 if(source !in 0 until images.length()) issues.add("$label • missing $key")
+            }
+            if (i >= 200) continue
+            val pbr = mat.optJSONObject("pbrMetallicRoughness")
+            val coat = ext?.optJSONObject("KHR_materials_clearcoat")
+            val sheen = ext?.optJSONObject("KHR_materials_sheen")
+            val glass = ext?.optJSONObject("KHR_materials_transmission")
+            details.apply {
+                append("\n\n#${i+1}  $label")
+                if (ext?.has("KHR_materials_unlit") == true) append(" • unlit")
+                append("\nBase RGBA ${vector(pbr, "baseColorFactor", 4, 1.0)}")
+                append("\nMetallic ${number(pbr?.optDouble("metallicFactor", 1.0) ?: 1.0)}")
+                append(" • Roughness ${number(pbr?.optDouble("roughnessFactor", 1.0) ?: 1.0)}")
+                append("\nAlpha ${mat.optString("alphaMode", "OPAQUE")}")
+                append(" • Emission RGB ${vector(mat, "emissiveFactor", 3, 0.0)}")
+                append("\nClearcoat ${layer(coat, "clearcoatFactor")}")
+                if (coat != null) append(" • Roughness ${number(coat.optDouble("clearcoatRoughnessFactor", 0.0))}")
+                append("\nSheen ")
+                if (sheen == null) append("absent") else {
+                    val color = vector(sheen, "sheenColorFactor", 3, 0.0)
+                    append(if (color == "0, 0, 0") "0 (off)" else "RGB $color")
+                    append(" • Roughness ${number(sheen.optDouble("sheenRoughnessFactor", 0.0))}")
+                }
+                append("\nThin glass (transmission) ${layer(glass, "transmissionFactor")}")
+                append("\nMaps: ${maps.joinToString().ifEmpty { "none" }}")
             }
         }
         for(i in 0 until images.length()) {
@@ -309,8 +346,12 @@ object StreamingZipExtractor {
         }
         buildString {
             append("${file.name} • ${materials.length()} materials • ${images.length()} images")
+            append("\nGLB settings (includes defaults, before shader overrides)")
             if(features.isNotEmpty()) append("\n"+features.joinToString())
+            else append("\nNo clearcoat, sheen or transmission declared.")
             if(issues.isNotEmpty()) append("\n"+issues.take(8).joinToString("\n"))
+            append(details)
+            if (materials.length() > 200) append("\nShowing first 200 materials.")
         }
     }.getOrElse { "${file.name} • metadata unavailable" }
 

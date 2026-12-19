@@ -231,6 +231,7 @@ struct GltfSceneRenderer::Impl {
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
+    std::array<glm::vec4, 4> waterContacts{};
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLint shadowWindParamsLoc = -1, shadowWindTimeLoc = -1;
     scenephysics::ScenePhysicsSystem physics;
@@ -980,6 +981,7 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uFoliageSss"), cfg.foliageSssStrength);
         glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
         glUniform1f(uniform("uSceneTime"), lastTimeSec);
+        glUniform4fv(uniform("uWaterContacts[0]"), 4, glm::value_ptr(waterContacts[0]));
         glUniform1f(uniform("uWindTime"), lastTimeSec * cfg.windSpeed);
         const glm::vec3 mainWindDir = glm::dot(cfg.windDirection, cfg.windDirection) > 1e-6f ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
@@ -1140,6 +1142,36 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     for(auto& asset:impl_->assets) {
         asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
         impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds);
+    }
+    // Water contact markers are named [water_interactor] in the animated GLB.
+    // Compute the water height from the transformed river mesh, so offscreen
+    // objects and a train passing over a bridge cannot trigger ripples.
+    impl_->waterContacts.fill(glm::vec4(0.0f));
+    float waterY = 0.0f;
+    bool hasWater = false;
+    for (const auto& asset : impl_->assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
+        const auto& node = asset.timeline.nodes[i];
+        if (!node.active || node.mesh < 0 || !asset.waterNodes[i]) continue;
+        const auto& primitives = asset.meshes[size_t(node.mesh)];
+        if (primitives.empty()) continue;
+        waterY = (node.world * glm::vec4(primitives[0].center, 1.0f)).y;
+        hasWater = true;
+        break;
+    }
+    if (hasWater) {
+        size_t count = 0;
+        for (const auto& asset : impl_->assets) for (const auto& node : asset.timeline.nodes) {
+            if (!node.active || node.name.find("[water_interactor]") == std::string::npos || count >= impl_->waterContacts.size()) continue;
+            const glm::vec3 center(node.world[3]);
+            float radius = 0.35f;
+            if (node.mesh >= 0 && !asset.meshes[size_t(node.mesh)].empty()) {
+                const auto& primitive = asset.meshes[size_t(node.mesh)][0];
+                radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * 0.25f);
+            }
+            const float penetration = radius - std::fabs(center.y - waterY);
+            if (penetration > 0.0f) impl_->waterContacts[count++] =
+                glm::vec4(center.x, center.z, radius, glm::clamp(penetration / radius, 0.0f, 1.0f));
+        }
     }
     return true;
 }

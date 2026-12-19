@@ -232,6 +232,8 @@ struct GltfSceneRenderer::Impl {
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
     std::array<glm::vec4, 4> waterContacts{};
+    std::array<float, 4> waterContactAges{};
+    std::unordered_map<std::string, float> contactStarts;
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLint shadowWindParamsLoc = -1, shadowWindTimeLoc = -1;
     scenephysics::ScenePhysicsSystem physics;
@@ -982,6 +984,7 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
         glUniform1f(uniform("uSceneTime"), lastTimeSec);
         glUniform4fv(uniform("uWaterContacts[0]"), 4, glm::value_ptr(waterContacts[0]));
+        glUniform1fv(uniform("uWaterContactAges[0]"), 4, waterContactAges.data());
         glUniform1f(uniform("uWindTime"), lastTimeSec * cfg.windSpeed);
         const glm::vec3 mainWindDir = glm::dot(cfg.windDirection, cfg.windDirection) > 1e-6f ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
@@ -1137,6 +1140,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
 }
 
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
+    if (seconds < impl_->lastTimeSec - 0.0001f) impl_->contactStarts.clear();
     impl_->lastTimeSec = seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
     for(auto& asset:impl_->assets) {
@@ -1147,6 +1151,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     // Compute the water height from the transformed river mesh, so offscreen
     // objects and a train passing over a bridge cannot trigger ripples.
     impl_->waterContacts.fill(glm::vec4(0.0f));
+    impl_->waterContactAges.fill(0.0f);
     float waterY = 0.0f;
     bool hasWater = false;
     for (const auto& asset : impl_->assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
@@ -1161,7 +1166,8 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     if (hasWater) {
         size_t count = 0;
         for (const auto& asset : impl_->assets) for (const auto& node : asset.timeline.nodes) {
-            if (!node.active || node.name.find("[water_interactor]") == std::string::npos || count >= impl_->waterContacts.size()) continue;
+            if (!node.active || node.name.find("[water_interactor]") == std::string::npos) continue;
+            const std::string key = std::to_string(asset.modelIndex) + "/" + node.name;
             const glm::vec3 center(node.world[3]);
             float radius = 0.35f;
             if (node.mesh >= 0 && !asset.meshes[size_t(node.mesh)].empty()) {
@@ -1169,8 +1175,14 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
                 radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * 0.25f);
             }
             const float penetration = radius - std::fabs(center.y - waterY);
-            if (penetration > 0.0f) impl_->waterContacts[count++] =
-                glm::vec4(center.x, center.z, radius, glm::clamp(penetration / radius, 0.0f, 1.0f));
+            if (penetration <= 0.0f) { impl_->contactStarts.erase(key); continue; }
+            auto [it, inserted] = impl_->contactStarts.emplace(key, seconds);
+            const float age = std::max(0.0f, seconds - it->second);
+            if (age < 2.8f && count < impl_->waterContacts.size()) {
+                impl_->waterContacts[count] = glm::vec4(center.x, center.z, radius,
+                    glm::clamp(penetration / radius, 0.0f, 1.0f));
+                impl_->waterContactAges[count++] = age;
+            }
         }
     }
     return true;

@@ -153,8 +153,33 @@ void main() {
             pos = sc + n * sr;
             float vn = dot(vel, n);
             if (vn < 0.0) {
-                vel -= 1.25 * vn * n;
-                p.velocitySpeed.w = clamp(p.velocitySpeed.w + 0.35, 0.0, 1.0);
+                float impactSpeed = -vn;
+                // Restitution of 0.25 with tangential damping at a solid surface.
+                vec3 normalVelocity = vn * n;
+                vec3 tangentVelocity = vel - normalVelocity;
+                vel = tangentVelocity * 0.88 - normalVelocity * 0.25;
+                float foamBoost = clamp((impactSpeed - terrainHeightScale.w * 0.35) * 0.28, 0.0, 0.85);
+                p.velocitySpeed.w = max(p.velocitySpeed.w, foamBoost);
+                // Only energetic impacts create droplets. Keep the same GPU splash pool
+                // and threshold as terrain impacts to bound cost on the phone.
+                if (impactSpeed > terrainHeightScale.w && maxSplashParticles > 0u && n.y > -0.4) {
+                    uint seed = pcgHash(id ^ uint(colliderCounts.z) * 73856093u ^ uint(s) * 19349663u);
+                    if (rand01(seed) < 0.24) {
+                        vec3 tangent = normalize(cross(n, abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+                        vec3 bitangent = cross(n, tangent);
+                        float azimuth = rand01(seed) * 6.2831853;
+                        vec3 spread = tangent * cos(azimuth) + bitangent * sin(azimuth);
+                        vec3 direction = normalize(n * (0.65 + rand01(seed) * 0.35)
+                                                + spread * (0.25 + rand01(seed) * 0.55)
+                                                + vec3(0.0, 0.35, 0.0));
+                        SplashParticle sp;
+                        sp.positionLife = vec4(pos + n * (pRad * 0.5), 0.30 + rand01(seed) * 0.50);
+                        sp.velocitySize = vec4(direction * impactSpeed * (0.30 + rand01(seed) * 0.45)
+                                               + tangentVelocity * 0.2, pRad * (0.28 + rand01(seed) * 0.42));
+                        uint splashIndex = atomicAdd(splashWriteCursor, 1u) % maxSplashParticles;
+                        splashes[splashIndex] = sp;
+                    }
+                }
             }
         }
     }

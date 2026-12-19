@@ -36,6 +36,7 @@ uniform float uFogHeightFalloff;
 uniform float uFoliageSss;
 uniform int uIsFoliage;
 uniform int uIsWater;
+uniform vec4 uWaterContacts[4]; // xz center, collision radius, immersion
 uniform float uCanopyDapple;
 uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
@@ -496,6 +497,18 @@ void main() {
             result=mix(mix(scatter,transmitted,attenuation),reflected,fres)
                   +uSunColor*pow(clamp(wNh,0.0,1.0),320.0)*(1.0-shadow)*0.48;
             alpha=1.0;
+        }
+        // Contact rings and foam are confined to actual water/object overlap.
+        for (int contact = 0; contact < 4; ++contact) {
+            vec4 hit = uWaterContacts[contact];
+            if (hit.w <= 0.0) continue;
+            float distanceToHit = length(wp - hit.xy);
+            float envelope = exp(-distanceToHit / max(hit.z * 4.0, 0.1));
+            float phase = distanceToHit * 10.0 - t * 5.0;
+            float rings = sin(phase) * envelope * hit.w;
+            result += vec3(0.10, 0.22, 0.25) * max(rings, 0.0);
+            float foam = smoothstep(0.13, 0.0, abs(distanceToHit - hit.z)) * hit.w;
+            result = mix(result, vec3(0.78, 0.90, 0.93), foam * 0.48);
         }
     }
     if (uFogParams.a > 0.0001) {

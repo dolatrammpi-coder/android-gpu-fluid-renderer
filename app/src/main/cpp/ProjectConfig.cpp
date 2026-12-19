@@ -174,6 +174,29 @@ void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
     cfg.hdriPath = r.file(e, "hdri", "", false);
     cfg.iblPath = r.file(e, "ibl", "", false);
     cfg.skyPath = r.file(e, "sky", "", false);
+    const auto& lights = member(e, "local_lights");
+    if (!lights.is_null()) {
+        if (!lights.is_array() || lights.size() > 4) { r.fail("local_lights needs an array of up to four lights"); return; }
+        for (const auto& item : lights) {
+            if (!r.object(item, "local light")) return;
+            PrismLight light;
+            light.position = r.vec3(item, "position", light.position);
+            light.color = r.vec3(item, "color", light.color);
+            light.intensity = r.number(item, "intensity", light.intensity);
+            light.range = r.number(item, "range", light.range);
+            if (light.range <= 0 || light.intensity < 0 || glm::any(glm::lessThan(light.color, glm::vec3(0))))
+                r.fail("Invalid local light intensity, range or color");
+            const auto type = r.text(item, "type", "point");
+            if (type == "spot") {
+                light.direction = r.direction(item, "direction", light.direction);
+                const float angle = r.number(item, "cone_degrees", 35);
+                if (angle < 1 || angle > 89) r.fail("Spot half angle must be 1 to 89 degrees");
+                light.outerCos = std::cos(glm::radians(angle));
+                light.innerCos = std::cos(glm::radians(angle * 0.8f));
+            } else if (type != "point") r.fail("Use point or spot for local light type");
+            cfg.lights.push_back(light);
+        }
+    }
     cfg.sunDir = r.direction(e, "sun_direction", cfg.sunDir);
     cfg.sunColor = r.vec3(e, "sun_color", cfg.sunColor);
     cfg.sunIntensity = r.number(e, "sun_intensity", cfg.sunIntensity);
@@ -440,8 +463,18 @@ std::string ProjectConfig::shaderPath(const std::string& filename) const {
     return rootDir + "/shaders/" + filename;
 }
 
-bool ProjectConfig::loadFromDirectory(const std::string& projectDir) {
+bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style) {
     *this = ProjectConfig{};
+    look = style;
+    // Apply profile defaults before parsing so a project's explicit choices still win.
+    if (look != 2) {
+        sunColor = glm::vec3(1);
+        exposure = 1;
+        fogColor = glm::vec3(0.78f, 0.82f, 0.88f);
+        fogDensity = canopyDappleStrength = godRaysIntensity = colorGradeWarmth = 0;
+        foliageSssStrength = 0.15f;
+        ambientPollenCount = 0;
+    }
     rootDir = projectDir;
     Reader r{rootDir, ""};
     const bool legacy = exists(rootDir + "/project.json");

@@ -25,6 +25,9 @@ public:
     void renderTransparent(const ProjectConfig&, const glm::mat4& view,
                            const glm::mat4& projection, const glm::vec3& cameraPosition,
                            GLuint wetnessTexture, float clayProgress = 1.0f);
+    bool hasRiver() const;
+    void renderRiver(const ProjectConfig&, const glm::mat4&, const glm::mat4&, const glm::vec3&,
+                     GLuint wetness, float clayProgress, GLuint color, GLuint depth);
     GLuint getHdriTexture() const;
     const std::string& getLastError() const;
     void release();

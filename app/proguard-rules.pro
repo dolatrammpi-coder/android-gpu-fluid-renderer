@@ -1,1 +1,1 @@
--keep class com.fluidrenderer.app.NativeFluidRenderer { *; }
+-keep class com.shivakashyap.prismrender.NativeFluidRenderer { *; }

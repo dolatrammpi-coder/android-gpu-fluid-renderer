@@ -11,15 +11,20 @@ in vec4 vColor;
 in vec4 vLightSpacePos;
 in float vLocalY;
 
+uniform int uNatural, uPro, uFiltered, uDecoded, uSurface, uLightCount;
+uniform vec4 uLamp[4], uPower[4], uCone[4];
+uniform vec3 uSH[9];
+uniform highp sampler2D uBrdf, uBankColor, uBankDepth;
+uniform mat4 uProjection, uView, uInvProj;
 uniform sampler2D uAlbedoTex;
 uniform sampler2D uNormalTex;
 uniform sampler2D uMetallicRoughnessTex;
 uniform sampler2D uAoTex;
 uniform sampler2D uEmissiveTex;
-uniform sampler2D uHdriTex;
+uniform highp sampler2D uHdriTex;
 uniform sampler2D uWetnessTex;
 uniform sampler2D uWetMudAlbedoTex;
-uniform sampler2D uShadowMap;
+uniform highp sampler2D uShadowMap;
 uniform int uShadowsEnabled;
 uniform vec4 uFogParams; // rgb = fog color, a = density
 uniform float uFogStart;
@@ -123,19 +128,67 @@ float computeShadow(vec4 lightSpacePos, float nl) {
     return shadow / 9.0;
 }
 
+vec3 diffuseLight(vec3 n) {
+    vec3 c = 0.282095*uSH[0]+0.488603*(n.x*uSH[1]+n.y*uSH[2]+n.z*uSH[3])
+           + 1.092548*(n.x*n.y*uSH[4]+n.y*n.z*uSH[5]+n.z*n.x*uSH[6])
+           + 0.315392*(3.0*n.y*n.y-1.0)*uSH[7]+0.546274*(n.x*n.x-n.z*n.z)*uSH[8];
+    return max(c,vec3(0));
+}
+vec3 specLight(vec3 r, float rough) {
+    if (uFiltered!=0 || uPro==0 || uEnvironmentMaxLod<2.0 || rough<0.1)
+        return textureLod(uHdriTex,dirToEquirectUV(r),rough*uEnvironmentMaxLod).rgb;
+    // Approximate GGX convolution for HDR files without a prefiltered mip chain.
+    vec3 t = normalize(cross(abs(r.y)<0.95 ? vec3(0,1,0) : vec3(1,0,0),r)), b = cross(r,t);
+    vec3 sum = vec3(0);
+    float weight=0.0, a=rough*rough;
+    float lod = max(0.0,uEnvironmentMaxLod+log2(a)-3.5);
+    for(int i=0;i<12;++i) {
+        float u=(float(i)+0.5)/12.0, phi=float(i)*2.39996323;
+        float z=sqrt((1.0-u)/(1.0+(a*a-1.0)*u));
+        vec3 h=r*z + (t*cos(phi)+b*sin(phi))*sqrt(max(0.0,1.0-z*z));
+        vec3 l=reflect(-r,h);
+        float w=max(dot(r,l),0.0);
+        sum+=textureLod(uHdriTex,dirToEquirectUV(l),lod).rgb*w;
+        weight+=w;
+    }
+    return sum/max(weight,1e-4);
+}
+float bankDepth(vec2 uv) {
+    float z=textureLod(uBankDepth,uv,0.0).r;
+    vec4 p=uInvProj*vec4(uv*2.0-1.0,z*2.0-1.0,1);
+    return -p.z/max(p.w,1e-6);
+}
+vec3 riverReflection(vec3 origin, vec3 ray, vec3 sky) {
+    if(uPro==0) return sky;
+    float stride=0.04;
+    for(int i=0;i<24;++i) {
+        origin+=ray*stride;
+        vec4 clip=uProjection*vec4(origin,1);
+        if(clip.w<=0.0 || abs(clip.z)>clip.w) break;
+        vec2 uv=clip.xy/clip.w*0.5+0.5;
+        float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+        if(edge<=0.0) break;
+        float hit=-origin.z-bankDepth(uv);
+        if(hit>0.0 && hit<stride+0.04)
+            return mix(sky,textureLod(uBankColor,uv,0.0).rgb,smoothstep(0.0,0.08,edge));
+        stride*=1.22;
+    }
+    return sky;
+}
 void main() {
     vec4 base = texture(uAlbedoTex, textureUV(uBaseUvTransform, uBaseUvSet));
     float alpha = base.a * uBaseColorFactor.a * vColor.a;
     if (uAlphaMode == 1 && alpha < uAlphaCutoff) discard;
     if (uAlphaMode == 2 && alpha <= 0.001) discard;
     if (uAlphaMode != 2) alpha = 1.0;
-    vec3 albedo = srgbToLinear(base.rgb) * uBaseColorFactor.rgb * vColor.rgb;
+    vec3 albedo = ((uDecoded & 1)!=0 ? base.rgb : srgbToLinear(base.rgb)) * uBaseColorFactor.rgb * vColor.rgb;
     if (uUnlit != 0) { outColor = vec4(albedo, alpha); return; }
     vec4 mr = texture(uMetallicRoughnessTex, textureUV(uMrUvTransform, uMrUvSet));
     float roughness = clamp(mr.g * uMaterialFactors.y, 0.045, 1.0);
     float metallic = clamp(mr.b * uMaterialFactors.x, 0.0, 1.0);
     float ao = mix(1.0, texture(uAoTex, textureUV(uAoUvTransform, uAoUvSet)).r, uOcclusionStrength);
-    vec3 emissive = srgbToLinear(texture(uEmissiveTex, textureUV(uEmissiveUvTransform, uEmissiveUvSet)).rgb) * uEmissiveFactor;
+    vec3 em = texture(uEmissiveTex, textureUV(uEmissiveUvTransform, uEmissiveUvSet)).rgb;
+    vec3 emissive = ((uDecoded & 2)!=0 ? em : srgbToLinear(em)) * uEmissiveFactor;
 
     vec3 geometric = safeNormalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)), vec3(0.0, 1.0, 0.0));
     vec3 N = uHasNormals != 0 ? safeNormalize(vNormal, geometric) : (gl_FrontFacing ? geometric : -geometric);
@@ -208,7 +261,7 @@ void main() {
     }
     // Stylized diorama foliage shading: warm sunlit crown tops + rich cool-purple shadow undersides
     float crownTopMask = 0.5;
-    if (uIsFoliage != 0) {
+    if (uNatural == 0 && uIsFoliage != 0) {
         float v1 = sin(vWorldPos.x * 0.45 + vWorldPos.z * 0.38) * cos(vWorldPos.z * 0.52 - vWorldPos.x * 0.31);
         float v2 = sin((vWorldPos.x - vWorldPos.z) * 2.1 + vWorldPos.y * 1.8);
         float patchVar = clamp(0.5 + 0.30 * v1 + 0.20 * v2, 0.0, 1.0);
@@ -223,7 +276,7 @@ void main() {
         float crownAo = mix(0.80, 1.08, nUp);
         ao *= clamp(heightAo * crownAo, 0.64, 1.0);
         roughness = clamp(max(roughness, 0.72), 0.045, 1.0);
-    } else if (uMaterialFactors.w > 0.5) {
+    } else if (uNatural == 0 && uMaterialFactors.w > 0.5) {
         // Subtle organic moss/soil micro-variation on terrain ground
         float g1 = sin(vWorldPos.x * 1.3 + cos(vWorldPos.z * 1.1)) * cos(vWorldPos.z * 1.5);
         float g2 = sin((vWorldPos.x + vWorldPos.z) * 3.7);
@@ -238,6 +291,13 @@ void main() {
     vec3 f0 = mix(vec3(0.04), albedo, metallic);
     vec3 F = fresnel(hv, f0);
     float D = D_GGX(nh, roughness);
+    if (uSurface==4) {
+        float ax=max(0.025,roughness*roughness*1.65), ay=max(0.025,roughness*roughness*0.61);
+        vec3 axis=safeNormalize(T-N*dot(T,N),T);
+        vec3 q=vec3(dot(H,axis)/ax,dot(H,cross(N,axis))/ay,nh);
+        float d=dot(q,q);
+        D=1.0/max(PI*ax*ay*d*d,1e-6);
+    }
     float G = G_SchlickGGX(nv, roughness) * G_SchlickGGX(nl, roughness);
     vec3 specular = D * G * F / max(4.0 * nv * nl, 1e-4);
     float shadow = uShadowsEnabled != 0 ? computeShadow(vLightSpacePos, nl) : 0.0;
@@ -246,6 +306,30 @@ void main() {
     float foliageWrapNl = (uIsFoliage != 0) ? clamp((dot(N, L) + 0.42) / 1.42, 0.0, 1.0) : nl;
     float shadowStrength = (uIsFoliage != 0) ? 0.46 : 0.70;
     vec3 direct = ((1.0 - F) * (1.0 - metallic) * albedo / PI * foliageWrapNl + specular * nl) * uSunColor * (1.0 - shadow * shadowStrength) * dapple;
+    if (uNatural!=0) {
+        float wrap = uSurface==1 ? 0.22 : 0.0;
+        vec3 diffuse = (1.0-F)*(1.0-metallic)*albedo/PI*max(0.0,(dot(N,L)+wrap)/(1.0+wrap));
+        if (uSurface==2) diffuse+=albedo*pow(1.0-clamp(hv,0.0,1.0),5.0)*nl*0.55;
+        if (uSurface==3) {
+            vec3 coatF=fresnel(hv,vec3(0.04));
+            specular=specular*(1.0-coatF)+coatF*D_GGX(nh,0.22)*G/max(4.0*nv*nl,1e-4);
+            diffuse*=1.0-coatF;
+        }
+        direct=(diffuse+specular*nl)*uSunColor*(1.0-shadow)*dapple;
+    }
+    for(int i=0;i<uLightCount;++i) {
+        vec3 delta=uLamp[i].xyz-vWorldPos;
+        float dist=length(delta);
+        if(dist>=uLamp[i].w) continue;
+        vec3 l=delta/max(dist,1e-5), h=safeNormalize(l+V,N);
+        float falloff=1.0-pow(dist/uLamp[i].w,4.0);
+        falloff=falloff*falloff/max(0.01,dist*dist);
+        if(uPower[i].w>=0.0) falloff*=smoothstep(uPower[i].w,uCone[i].w,dot(-l,uCone[i].xyz));
+        float ndl=max(0.0,dot(N,l));
+        vec3 f=fresnel(max(dot(h,V),0.0),f0);
+        vec3 spec=f*D_GGX(max(dot(h,N),0.0),roughness)*G_SchlickGGX(nv,roughness)*G_SchlickGGX(ndl,roughness)/max(4.0*nv*ndl,1e-4);
+        direct+=((1.0-f)*(1.0-metallic)*albedo/PI+spec)*uPower[i].rgb*ndl*falloff;
+    }
     vec3 envDiffuse = textureLod(uHdriTex, dirToEquirectUV(N), uEnvironmentMaxLod).rgb;
     vec3 envSpecular = textureLod(uHdriTex, dirToEquirectUV(reflect(-V, N)), roughness * uEnvironmentMaxLod).rgb;
     vec3 envF = fresnel(nv, f0);
@@ -257,13 +341,18 @@ void main() {
     float ambScale = (uIsFoliage != 0) ? 0.56 : 0.46;
     vec3 ambient = ((1.0 - envF) * (1.0 - metallic) * albedo * (envDiffuse * ambScale + hemiLight * ((uIsFoliage != 0) ? 0.46 : 0.22)) +
                     envF * envSpecular * mix(0.85, 0.2, roughness)) * ao;
+    if(uNatural!=0) {
+        vec2 brdf=texture(uBrdf,vec2(nv,roughness)).rg;
+        ambient=((1.0-envF)*(1.0-metallic)*albedo*diffuseLight(N)
+                 +specLight(reflect(-V,N),roughness)*(f0*brdf.x+brdf.y))*ao;
+    }
     vec3 foliageSss = vec3(0.0);
     if (uIsFoliage != 0 && uFoliageSss > 0.001) {
         float backLight = pow(clamp(dot(V, -L), 0.0, 1.0), 2.4);
         float wrapLight = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
         float rimGlow = pow(clamp(1.0 - nv, 0.0, 1.0), 2.6) * crownTopMask;
         // Preserve vibrant autumn orange/gold/red hues while adding warm golden sunlit rim
-        vec3 sssTint = albedo * vec3(1.26, 1.10, 0.76);
+        vec3 sssTint = uNatural!=0 ? albedo : albedo * vec3(1.26, 1.10, 0.76);
         foliageSss = sssTint * uSunColor * (backLight * 0.55 + wrapLight * 0.26 + rimGlow * 0.28) * (0.35 + 0.65 * crownTopMask) * uFoliageSss * (1.0 - shadow * 0.35);
     }
     vec3 result = direct + ambient + foliageSss + emissive;
@@ -336,6 +425,21 @@ void main() {
 
         result = mix(waterBase * (0.42 + 0.82 * wNl) * shadowTint, skyRefl * 0.82, clamp(wFresnel, 0.0, 0.52))
                + sunSpec + foamCol;
+        if (uNatural!=0) {
+            vec2 uv=gl_FragCoord.xy/vec2(textureSize(uBankDepth,0));
+            vec3 eye=(uView*vec4(vWorldPos,1)).xyz;
+            float thickness=clamp(bankDepth(uv)+eye.z,0.0,12.0);
+            vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
+            if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);
+            vec3 transmitted=textureLod(uBankColor,uv+offset,0.0).rgb;
+            vec3 attenuation=exp(-vec3(0.82,0.32,0.23)*thickness);
+            vec3 scatter=vec3(0.012,0.12,0.14)*(0.4+0.6*wNl)*(1.0-0.65*shadow);
+            vec3 reflected=riverReflection(eye,mat3(uView)*reflect(-V,waterN),skyRefl);
+            float fres=0.0204+0.9796*pow(clamp(1.0-wNv,0.0,1.0),5.0);
+            result=mix(mix(scatter,transmitted,attenuation),reflected,fres)
+                  +uSunColor*pow(clamp(wNh,0.0,1.0),320.0)*(1.0-shadow)*0.48;
+            alpha=1.0;
+        }
     }
     if (uFogParams.a > 0.0001) {
         vec3 toFrag = vWorldPos - uCameraPos;

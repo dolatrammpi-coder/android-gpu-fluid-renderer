@@ -50,12 +50,12 @@ gltf = {
     "scene": 0, "scenes": [{"nodes": [0, 3, 4, 5]}],
     "nodes": [{"name": "parent", "translation": [-.45, 0, 0], "children": [1, 2]},
               {"name": "morph", "mesh": 0},
-              {"name": "instance", "mesh": 0, "translation": [.9, .55, -.3], "scale": [.7, .7, .7]},
+              {"name": "river_surface", "mesh": 0, "translation": [.9, .55, -.3], "scale": [.7, .7, .7]},
               {"name": "camera", "camera": 0, "translation": [0, 0, 2.8]},
               {"name": "joint"}, {"name": "skinned", "mesh": 1, "skin": 0}],
     "meshes": [{"primitives": [primitive], "weights": [0]}, {"primitives": [skin_primitive]}],
     "skins": [{"joints": [4], "inverseBindMatrices": inverse_bind}],
-    "materials": [{"pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": .6}, "doubleSided": True},
+    "materials": [{"name":"Leaves [cloth]", "alphaMode":"MASK", "pbrMetallicRoughness": {"metallicFactor": 0, "roughnessFactor": .6}, "doubleSided": True},
                   {"pbrMetallicRoughness": {"baseColorFactor": [.05, .2, .9, .45], "metallicFactor": 0,
                                             "roughnessFactor": .3}, "alphaMode": "BLEND", "doubleSided": True}],
     "cameras": [{"type": "perspective", "perspective": {"yfov": .85, "znear": .05, "zfar": 20}}],
@@ -88,6 +88,9 @@ for variant in ("scene_only", "with_water"):
     for stage in ("vert", "frag"):
         shutil.copy2(folder / "shaders" / ("pbr_scene." + stage), folder / "shaders" / ("_engine_pbr_scene." + stage))
     project = {"version": 1, "renderAsset": "fixture.glb", "output": {"width": 180, "height": 320, "fps": 30, "seconds": 2}}
+    project["environment"] = {"local_lights": [
+        {"type":"point","position":[0,2,1],"intensity":1.2,"range":4},
+        {"type":"spot","position":[1,3,1],"direction":[0,-1,0],"cone_degrees":30}]}
     if variant == "with_water":
         project["water"] = {"enabled": True, "start_seconds": 0, "end_seconds": 2}
         write(folder, "timeline.json", {"emitter_keyframes": [{"time": 0, "active": True, "flow_scale": 1}]})

@@ -33,6 +33,9 @@ private:
     GLuint emptyVao_ = 0;
 
     // Pass 1: Opaque scene FBO
+    GLuint fboBank_ = 0, texBank_ = 0, texBankDepth_ = 0, fboSample_ = 0;
+    GLenum sceneFormat_ = GL_RGBA8;
+    bool twoSamples_ = false;
     GLuint fboScene_ = 0, texSceneColor_ = 0, texSceneDepth_ = 0;
     // Pass 2 & 4: Fluid depth ping-pong FBOs
     GLuint fboFluidDepth_[2] = {0, 0}, texFluidDepth_[2] = {0, 0}, rboFluidDepth_ = 0;

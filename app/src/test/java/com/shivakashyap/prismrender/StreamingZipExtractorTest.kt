@@ -1,4 +1,4 @@
-package com.fluidrenderer.app
+package com.shivakashyap.prismrender
 
 import org.junit.Assert.*
 import org.junit.Rule

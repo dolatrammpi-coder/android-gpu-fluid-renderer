@@ -36,6 +36,8 @@ bool SSFRRenderer::init(const ProjectConfig& cfg, const GpuCapabilities& caps, i
         return false;
     }
     fluidEnabled_ = cfg.fluidEnabled;
+    sceneFormat_ = caps.sceneColorInternalFormat;
+    twoSamples_ = cfg.look == 1 && cfg.offline;
     width_ = width;
     height_ = height;
     fluidW_ = std::max(64, int(width * fluidScale));
@@ -81,6 +83,13 @@ bool SSFRRenderer::createTargets(const GpuCapabilities& caps) {
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texSceneDepth_, 0);
 
     if (!complete("Scene")) return false;
+    if (twoSamples_) {
+        glGenFramebuffers(1, &fboSample_);
+        glBindFramebuffer(GL_FRAMEBUFFER, fboSample_);
+        texPrevFrame_ = makeTex2D(width_, height_, sceneFormat_, GL_RGBA, sceneType);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texPrevFrame_, 0);
+        if (!complete("Subpixel sample")) return false;
+    }
     if (!fluidEnabled_) { glBindFramebuffer(GL_FRAMEBUFFER, 0); return true; }
 
     // Pass 2 & 4: Fluid linear depth ping-pong FBOs
@@ -133,6 +142,30 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         ?glm::ortho(-ortho*aspect*.5f,ortho*aspect*.5f,-ortho*.5f,ortho*.5f,.0005f,200.f)
         :glm::perspective(glm::radians(fovDeg),aspect,.05f,200.f);
     if (cfg.useEmbeddedCamera) scene.getCamera(float(width_) / float(height_), view, proj, camPos);
+    const glm::mat4 originalProj = proj;
+    // Allocate refraction targets only for loaded river meshes.
+    const bool river = scene.hasRiver();
+    if (river && !fboBank_) {
+        glGenFramebuffers(1, &fboBank_);
+        glBindFramebuffer(GL_FRAMEBUFFER, fboBank_);
+        texBank_ = makeTex2D(width_,height_,sceneFormat_,GL_RGBA,sceneFormat_ == GL_RGBA8 ? GL_UNSIGNED_BYTE : GL_HALF_FLOAT);
+        texBankDepth_ = makeTex2D(width_,height_,GL_DEPTH_COMPONENT24,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texBank_,0);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_TEXTURE_2D,texBankDepth_,0);
+        if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            lastError_ = "River color/depth framebuffer unavailable";
+            return false;
+        }
+    }
+    // Sample the same simulation time twice. Never reuse a previous video frame.
+    for (int pass=0; pass<(twoSamples_ ? 2 : 1); ++pass) {
+    if (twoSamples_) {
+        const float offset = pass == 0 ? -0.5f : 0.5f;
+        glm::mat4 shift(1.f);
+        shift[3][0]=offset/width_;
+        shift[3][1]=offset/height_;
+        proj=shift*originalProj;
+    }
     glm::mat4 invProj = glm::inverse(proj);
     glm::mat4 invView = glm::inverse(view);
 
@@ -166,6 +199,13 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glDepthMask(GL_TRUE);
     const GLuint wetness = fluidEnabled_ ? fluid.getWetnessTexture() : 0;
     scene.renderOpaque(cfg, view, proj, camPos, wetness, clayProgress);
+    if (river) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,fboScene_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fboBank_);
+        glBlitFramebuffer(0,0,width_,height_,0,0,width_,height_,GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT,GL_NEAREST);
+        glBindFramebuffer(GL_FRAMEBUFFER,fboScene_);
+        scene.renderRiver(cfg,view,proj,camPos,wetness,clayProgress,texBank_,texBankDepth_);
+    }
     // Sorted glTF alpha materials are retained in the background image used for refraction.
     // Intersecting transparent meshes still require authoring their draw order or avoiding overlap.
     scene.renderTransparent(cfg, view, proj, camPos, wetness, clayProgress);
@@ -297,6 +337,12 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     outputColor = texComposite_;
     }
 
+    if (twoSamples_ && pass == 0) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,outputColor==texSceneColor_ ? fboScene_ : fboComposite_);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,fboSample_);
+        glBlitFramebuffer(0,0,width_,height_,0,0,width_,height_,GL_COLOR_BUFFER_BIT,GL_NEAREST);
+        continue;
+    }
     // PASS 9: FXAA + Bokeh DoF + Selective Bloom + Vignette + ACES Filmic Tone Mapping
     glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
     glViewport(0, 0, width_, height_);
@@ -307,14 +353,14 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     glBindVertexArray(emptyVao_);
     glUseProgram(progPostAA_);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, outputColor);
-    // No motion vectors exist yet: keep temporal blending disabled to avoid camera ghosts.
-    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, outputColor);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, twoSamples_ ? texPrevFrame_ : outputColor);
     glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, texSceneDepth_);
     glUniform1i(glGetUniformLocation(progPostAA_, "uCurrentFrameTex"), 0);
     glUniform1i(glGetUniformLocation(progPostAA_, "uPrevFrameTex"), 1);
     glUniform1i(glGetUniformLocation(progPostAA_, "uSceneDepthTex"), 2);
     glUniform2f(glGetUniformLocation(progPostAA_, "uInvScreenSize"), 1.0f / float(width_), 1.0f / float(height_));
-    glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), 0.0f);
+    glUniform1f(glGetUniformLocation(progPostAA_, "uTemporalWeight"), twoSamples_ ? 0.5f : 0.f);
+    glUniform1i(glGetUniformLocation(progPostAA_, "uLook"), cfg.look);
     glUniform1f(glGetUniformLocation(progPostAA_, "uExposure"), cfg.exposure);
     glUniformMatrix4fv(glGetUniformLocation(progPostAA_, "uInvProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
     glUniform1f(glGetUniformLocation(progPostAA_, "uDofFocusDistance"), focusDist);
@@ -329,11 +375,11 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
             ? glm::normalize(cfg.sunDir) : glm::vec3(0.52f, 0.74f, 0.42f);
         glm::vec4 sunClip = proj * view * glm::vec4(camPos + sunDirN * 100.0f, 1.0f);
         glm::vec2 sunUv(0.22f, 0.88f);
-        float sunWeight = 0.55f;
+        float sunWeight = 0.0f;
         if (sunClip.w > 0.001f) {
             sunUv = (glm::vec2(sunClip.x, sunClip.y) / sunClip.w) * 0.5f + 0.5f;
             float offscreen = glm::length(glm::clamp(sunUv, glm::vec2(0.0f), glm::vec2(1.0f)) - sunUv);
-            sunWeight = glm::clamp(1.0f - offscreen * 0.9f, 0.25f, 1.0f);
+            sunWeight = glm::clamp(1.0f - offscreen * 0.9f, 0.0f, 1.0f);
             sunUv = glm::clamp(sunUv, glm::vec2(-0.35f), glm::vec2(1.35f));
         }
         glUniform3f(glGetUniformLocation(progPostAA_, "uSunScreenPos"), sunUv.x, sunUv.y, sunWeight);
@@ -345,6 +391,7 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
 
     glDepthMask(GL_TRUE);
     glBindFramebuffer(GL_FRAMEBUFFER, targetFbo);
+    } // subpixel samples
     glFlush();
 
     auto t1 = std::chrono::steady_clock::now();
@@ -360,6 +407,7 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
 void SSFRRenderer::destroyTargets() {
     auto delFbo = [](GLuint& f) { if (f) { glDeleteFramebuffers(1, &f); f = 0; } };
     auto delTex = [](GLuint& t) { if (t) { glDeleteTextures(1, &t); t = 0; } };
+    delFbo(fboBank_); delFbo(fboSample_); delTex(texBank_); delTex(texBankDepth_);
     delFbo(fboScene_); delFbo(fboFluidDepth_[0]); delFbo(fboFluidDepth_[1]); delFbo(fboThickness_); delFbo(fboComposite_);
     delTex(texSceneColor_); delTex(texSceneDepth_); delTex(texFluidDepth_[0]); delTex(texFluidDepth_[1]);
     delTex(texThickness_); delTex(texComposite_); delTex(texPrevFrame_);

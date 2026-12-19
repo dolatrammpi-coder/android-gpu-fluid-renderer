@@ -8,6 +8,7 @@
 #include "GltfSceneRenderer.h"
 #include "GltfRuntime.h"
 #include "GltfEnvironment.h"
+#include "PrismLighting.h"
 #include "ScenePhysics.h"
 #include "ShaderUtils.h"
 #include <glm/gtc/type_ptr.hpp>
@@ -44,6 +45,7 @@ struct Material {
     glm::vec4 baseColor{1};
     glm::vec3 emissiveFactor{0};
     float metallic = 1, roughness = 1, normalScale = 1, occlusionStrength = 1, alphaCutoff = 0.5f;
+    int decoded = 0, surface = 0;
     int alphaMode = 0; // 0 OPAQUE, 1 MASK, 2 BLEND
     bool doubleSided = false, unlit = false;
 };
@@ -100,6 +102,12 @@ precision highp float;
 precision highp int;
 
 layout(location = 0) in vec3 aPosition;
+layout(location = 2) in vec2 aUv;
+layout(location = 5) in vec2 aUv1;
+layout(location = 4) in vec4 aColor;
+uniform mat3 maskTransform;
+uniform int maskSet;
+out vec3 maskUVAlpha;
 
 struct MorphDelta { vec4 position; vec4 normal; vec4 tangent; };
 struct Influence { uvec4 joints; vec4 weights; };
@@ -117,6 +125,7 @@ uniform vec4 uWindParams;
 uniform float uWindTime;
 
 void main() {
+    maskUVAlpha = vec3((maskTransform * vec3(maskSet == 1 ? aUv1 : aUv, 1.0)).xy, aColor.a);
     vec3 position = aPosition;
     for (int target = 0; target < uMorphCount; ++target) {
         float weight = morphWeights[target];
@@ -154,7 +163,12 @@ void main() {
 
 static constexpr const char* kShadowFragSrc = R"GLSL(#version 310 es
 precision highp float;
-void main() {}
+in vec3 maskUVAlpha;
+uniform sampler2D maskBase;
+uniform vec2 maskFactors;
+void main() {
+    if (maskFactors.y > 0.0 && texture(maskBase, maskUVAlpha.xy).a * maskUVAlpha.z * maskFactors.x < maskFactors.y) discard;
+}
 )GLSL";
 
 GLuint compileInlineShader(GLenum type, const char* source) {
@@ -220,7 +234,12 @@ struct GltfSceneRenderer::Impl {
     float iblMaxLod = 0;
     GLint maxTexture = 0;
     GLint64 maxSsbo = 0;
-    bool embeddedCamera = true;
+    bool embeddedCamera = true, natural = false;
+    float anisotropy = 1;
+    std::vector<unsigned> roles;
+    GLuint brdf = 0;
+    std::array<glm::vec3,9> irradiance{};
+    bool prefiltered = false;
     std::string error;
     std::vector<GLuint> textures;
     std::vector<Asset> assets;
@@ -233,7 +252,7 @@ struct GltfSceneRenderer::Impl {
         return fail(std::string(operation) + " failed (GL error " + std::to_string(status) + ")");
     }
     GLuint texture8(const unsigned char* bytes, int width, int height, int components,
-                    const tinygltf::Sampler* sampler = nullptr) {
+                    const tinygltf::Sampler* sampler = nullptr, bool srgb = false) {
         if (!bytes || width <= 0 || height <= 0 || width > maxTexture || height > maxTexture || components < 1 || components > 4) {
             fail("Invalid texture dimensions or unsupported device texture size"); return 0;
         }
@@ -252,12 +271,14 @@ struct GltfSceneRenderer::Impl {
         GLuint texture = 0;
         glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+        glTexImage2D(GL_TEXTURE_2D, 0, srgb ? GL_SRGB8_ALPHA8 : GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         glGenerateMipmap(GL_TEXTURE_2D);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampler && sampler->minFilter >= 0 ? sampler->minFilter : GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler && sampler->magFilter >= 0 ? sampler->magFilter : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler ? sampler->wrapS : GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler ? sampler->wrapT : GL_REPEAT);
+        if (anisotropy > 1 && (!sampler || (sampler->magFilter != GL_NEAREST && sampler->minFilter != GL_NEAREST)))
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, anisotropy);
         textures.push_back(texture);
         return checkGl("Texture upload") ? texture : 0;
     }
@@ -283,6 +304,7 @@ struct GltfSceneRenderer::Impl {
             levels.push_back(std::move(level));
         } else {
             gltfenvironment::Level level; level.width = level.height = 1; level.rgb = {0.55f, 0.72f, 0.92f};
+            if (natural) level.rgb = {0.36f,0.36f,0.36f};
             levels.push_back(std::move(level));
         }
         GLuint texture = 0;
@@ -293,6 +315,10 @@ struct GltfSceneRenderer::Impl {
             const auto& level = levels[i];
             if (level.width > maxTexture || level.height > maxTexture) { fail("Environment exceeds GPU texture limit"); return 0; }
             glTexImage2D(GL_TEXTURE_2D, GLint(i), GL_RGB16F, level.width, level.height, 0, GL_RGB, GL_FLOAT, level.rgb.data());
+        }
+        if (natural) {
+            irradiance = prism::diffuse(levels.front());
+            prefiltered = levels.size() > 1;
         }
         if (levels.size() == 1) {
             glGenerateMipmap(GL_TEXTURE_2D);
@@ -339,6 +365,14 @@ struct GltfSceneRenderer::Impl {
         if (index < 0) return true;
         if (size_t(index) >= model.materials.size()) return fail("Invalid glTF material index");
         const auto& m = model.materials[size_t(index)]; const auto& p = m.pbrMetallicRoughness;
+        auto decoded = [&](int i) { return i >= 0 && size_t(i) < roles.size() && roles[size_t(i)] == 1; };
+        out.decoded = (decoded(p.baseColorTexture.index) ? 1 : 0) | (decoded(m.emissiveTexture.index) ? 2 : 0);
+        if (natural) {
+            if (m.name.find("[skin]") != std::string::npos) out.surface = 1;
+            else if (m.name.find("[cloth]") != std::string::npos) out.surface = 2;
+            else if (m.name.find("[coat]") != std::string::npos) out.surface = 3;
+            else if (m.name.find("[brushed]") != std::string::npos) out.surface = 4;
+        }
         if (p.baseColorFactor.size() == 4) out.baseColor = glm::vec4(p.baseColorFactor[0], p.baseColorFactor[1], p.baseColorFactor[2], p.baseColorFactor[3]);
         if (m.emissiveFactor.size() == 3) out.emissiveFactor = glm::vec3(m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2]);
         out.metallic = float(p.metallicFactor); out.roughness = float(p.roughnessFactor);
@@ -500,9 +534,15 @@ struct GltfSceneRenderer::Impl {
         asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
         asset.windNodes.assign(asset.timeline.nodes.size(), false);
         asset.waterNodes.assign(asset.timeline.nodes.size(), false);
-        auto isWaterName = [](const std::string& raw) -> bool {
+        auto isWaterName = [this](const std::string& raw) -> bool {
             std::string s = raw;
             for (char& ch : s) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+            if (natural) {
+                const auto dot = s.find_last_of('.');
+                if (dot != std::string::npos && s.find_first_not_of("0123456789",dot+1) == std::string::npos) s.resize(dot);
+                return s == "water" || s == "river" || s == "pond" || s == "lake" || s == "stream" ||
+                       s.find("river_surface") != std::string::npos || s.find("water_surface") != std::string::npos;
+            }
             auto hasWord = [&](const char* token) -> bool {
                 size_t pos = s.find(token);
                 const size_t len = std::strlen(token);
@@ -517,11 +557,11 @@ struct GltfSceneRenderer::Impl {
             return hasWord("river") || hasWord("water") || hasWord("stream") || hasWord("pond") || hasWord("lake") ||
                    s.find("river_surface") != std::string::npos || s.find("water_surface") != std::string::npos;
         };
-        const bool entryIsWater = isWaterName(entry.id) || isWaterName(entry.path);
+        const bool entryIsWater = !natural && (isWaterName(entry.id) || isWaterName(entry.path));
         for (int index : asset.timeline.order) {
             const auto& node = asset.timeline.nodes[size_t(index)];
             if (entryIsWater || isWaterName(node.name) ||
-                (node.parent >= 0 && asset.waterNodes[size_t(node.parent)])) {
+                (!natural && node.parent >= 0 && asset.waterNodes[size_t(node.parent)])) {
                 asset.waterNodes[size_t(index)] = true;
             }
             if (!asset.waterNodes[size_t(index)] &&
@@ -538,6 +578,18 @@ struct GltfSceneRenderer::Impl {
         }
         asset.wetMud = entry.wetMudAlbedo.empty() ? white : textureFile(entry.wetMudAlbedo);
         if (!asset.wetMud) return false;
+        // Shared color/data textures stay linear and decode only on color reads.
+        roles.assign(model.textures.size(), 0);
+        auto tag = [&](int index, unsigned bit) {
+            if (index >= 0 && size_t(index) < roles.size()) roles[size_t(index)] |= bit;
+        };
+        if (natural) for (const auto& mat : model.materials) {
+            tag(mat.pbrMetallicRoughness.baseColorTexture.index, 1);
+            tag(mat.emissiveTexture.index, 1);
+            tag(mat.pbrMetallicRoughness.metallicRoughnessTexture.index, 2);
+            tag(mat.normalTexture.index, 2);
+            tag(mat.occlusionTexture.index, 2);
+        }
         std::vector<GLuint> modelTextures(model.textures.size(), white);
         std::vector<size_t> remainingImageUses(model.images.size(), 0);
         for (const auto& texture : model.textures)
@@ -557,10 +609,10 @@ struct GltfSceneRenderer::Impl {
                 if (pixels > image.image.size() / 2) return fail("Truncated 16-bit glTF image");
                 std::vector<unsigned char> converted(pixels);
                 for (size_t k = 0; k < pixels; ++k) converted[k] = uint8_t(gltfruntime::loadNumber<uint16_t>(image.image.data() + k * 2) >> 8u);
-                modelTextures[i] = texture8(converted.data(), image.width, image.height, image.component, sampler);
+                modelTextures[i] = texture8(converted.data(), image.width, image.height, image.component, sampler, roles[i] == 1);
             } else {
                 if (image.bits != 8 || size_t(image.width) * size_t(image.height) * size_t(image.component) > image.image.size()) return fail("Unsupported/truncated glTF image pixels");
-                modelTextures[i] = texture8(image.image.data(), image.width, image.height, image.component, sampler);
+                modelTextures[i] = texture8(image.image.data(), image.width, image.height, image.component, sampler, roles[i] == 1);
             }
             if (!modelTextures[i]) return false;
             // The full borewell package has 336 MiB of decoded source images.
@@ -761,7 +813,15 @@ struct GltfSceneRenderer::Impl {
             const auto& m = p.material;
             const float det = glm::determinant(glm::mat3(node.world));
             if (!std::isfinite(det) || std::fabs(det) < 1e-16f) continue;
-            if (m.unlit) continue;
+            if (m.unlit || (natural && asset.waterNodes[size_t(draw.node)])) continue;
+            glUniform2f(glGetUniformLocation(shadowProgram, "maskFactors"), m.baseColor.a, m.alphaMode == 1 ? m.alphaCutoff : 0.0f);
+            if (m.alphaMode == 1) {
+                glActiveTexture(GL_TEXTURE0);
+                glBindTexture(GL_TEXTURE_2D, m.base.texture);
+                glUniform1i(glGetUniformLocation(shadowProgram, "maskBase"), 0);
+                glUniform1i(glGetUniformLocation(shadowProgram, "maskSet"), m.base.uvSet);
+                glUniformMatrix3fv(glGetUniformLocation(shadowProgram, "maskTransform"), 1, GL_FALSE, glm::value_ptr(m.base.uvTransform));
+            }
             glUniformMatrix4fv(shadowModelLoc, 1, GL_FALSE, glm::value_ptr(node.world));
             const float nodeWind = (!asset.terrainNodes[size_t(draw.node)] && asset.windNodes[size_t(draw.node)]) ? cfg.windStrength : 0.0f;
             glUniform4f(shadowWindParamsLoc, shadowWindDir.x, shadowWindDir.y, shadowWindDir.z, nodeWind);
@@ -797,21 +857,24 @@ struct GltfSceneRenderer::Impl {
         glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
     }
     void render(bool transparent, const ProjectConfig& cfg, const glm::mat4& view,
-                const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
+                const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress,
+                GLuint riverColor = 0, GLuint riverDepth = 0) {
         if (!program) return;
         std::vector<Draw> draws;
         for (auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
             const auto& node = asset.timeline.nodes[i];
             if (!node.active || node.mesh < 0) continue;
             for (auto& primitive : asset.meshes[size_t(node.mesh)]) {
-                if ((primitive.material.alphaMode == 2) != transparent) continue;
+                const bool river = natural && asset.waterNodes[i];
+                if (river != (riverColor != 0)) continue;
+                if (!river && (primitive.material.alphaMode == 2) != transparent) continue;
                 const glm::vec3 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
                 const glm::vec3 delta = center - camera;
                 draws.push_back(Draw{&asset, &primitive, int(i), glm::dot(delta, delta)});
             }
         }
         if (transparent) std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.distance > b.distance; });
-        else renderShadowPass(cfg, draws);
+        else if (!riverColor) renderShadowPass(cfg, draws);
         glUseProgram(program);
         glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
         glDepthMask(transparent ? GL_FALSE : GL_TRUE);
@@ -819,12 +882,36 @@ struct GltfSceneRenderer::Impl {
         else glDisable(GL_BLEND);
         glUniformMatrix4fv(uniform("uView"), 1, GL_FALSE, glm::value_ptr(view));
         glUniformMatrix4fv(uniform("uProjection"), 1, GL_FALSE, glm::value_ptr(projection));
+        if (riverColor) {
+            glActiveTexture(GL_TEXTURE10); glBindTexture(GL_TEXTURE_2D,riverColor);
+            glActiveTexture(GL_TEXTURE11); glBindTexture(GL_TEXTURE_2D,riverDepth);
+            glUniform1i(uniform("uBankColor"),10);
+            glUniform1i(uniform("uBankDepth"),11);
+            glUniformMatrix4fv(uniform("uInvProj"),1,GL_FALSE,glm::value_ptr(glm::inverse(projection)));
+        }
         glUniform3fv(uniform("uCameraPos"), 1, glm::value_ptr(camera));
         glUniform3fv(uniform("uSunDir"), 1, glm::value_ptr(cfg.sunDir));
         const glm::vec3 sun = cfg.sunColor * cfg.sunIntensity;
         glUniform3fv(uniform("uSunColor"), 1, glm::value_ptr(sun));
         glUniform4fv(uniform("uTerrainBounds"), 1, glm::value_ptr(cfg.terrainBounds));
         glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, ibl); glUniform1i(uniform("uHdriTex"), 5);
+        glUniform1i(uniform("uNatural"), natural ? 1 : 0);
+        glUniform1i(uniform("uPro"), cfg.look == 1 ? 1 : 0);
+        if (natural) {
+            glActiveTexture(GL_TEXTURE9);
+            glBindTexture(GL_TEXTURE_2D, brdf);
+            glUniform1i(uniform("uBrdf"),9);
+            glUniform3fv(uniform("uSH[0]"),9,glm::value_ptr(irradiance[0]));
+            glUniform1i(uniform("uFiltered"),prefiltered ? 1 : 0);
+        }
+        glUniform1i(uniform("uLightCount"),int(cfg.lights.size()));
+        for (size_t i=0;i<cfg.lights.size();++i) {
+            const auto& l=cfg.lights[i];
+            const auto index="["+std::to_string(i)+"]";
+            glUniform4f(uniform(("uLamp"+index).c_str()),l.position.x,l.position.y,l.position.z,l.range);
+            glUniform4f(uniform(("uPower"+index).c_str()),l.color.x*l.intensity,l.color.y*l.intensity,l.color.z*l.intensity,l.outerCos);
+            glUniform4f(uniform(("uCone"+index).c_str()),l.direction.x,l.direction.y,l.direction.z,l.innerCos);
+        }
         glUniform1f(uniform("uEnvironmentMaxLod"), iblMaxLod);
         glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, wetness ? wetness : dry); glUniform1i(uniform("uWetnessTex"), 6);
         glUniform1i(uniform("uWetMudAlbedoTex"), 7);
@@ -892,6 +979,8 @@ struct GltfSceneRenderer::Impl {
             bindTexture("uEmissiveTex", "uEmissiveUvTransform", "uEmissiveUvSet", 4, m.emissive);
             glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, asset.wetMud);
             glUniform1i(uniform("uHasWetMudTexture"), asset.wetMud != white);
+            glUniform1i(uniform("uDecoded"), m.decoded);
+            glUniform1i(uniform("uSurface"), m.surface);
             glUniform4fv(uniform("uBaseColorFactor"), 1, glm::value_ptr(m.baseColor));
             glUniform3fv(uniform("uEmissiveFactor"), 1, glm::value_ptr(m.emissiveFactor));
             const glm::vec4 factors(m.metallic, m.roughness, m.normalScale, asset.terrainNodes[size_t(draw.node)] ? 1.0f : 0.0f);
@@ -923,6 +1012,19 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     if (vertexBlocks < 4) return state.fail("GPU requires four vertex storage buffers for animated GLB morphs and skinning");
     GLint storageBindings = 0; glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &storageBindings);
     if (storageBindings < 8) return state.fail("GPU requires eight shader storage buffer binding points for the combined scene and water pipeline");
+    state.natural = cfg.look != 2 && !fileExists(cfg.rootDir + "/shaders/custom_pbr_scene.frag");
+    state.anisotropy = 1;
+    GLint count = 0;
+    glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (GLint i = 0; state.natural && i < count; ++i) {
+        const auto* ext = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, GLuint(i)));
+        if (ext && !std::strcmp(ext, "GL_EXT_texture_filter_anisotropic")) {
+            GLfloat limit = 1;
+            glGetFloatv(0x84FF, &limit);
+            state.anisotropy = std::min(limit, cfg.look == 1 ? 8.f : 4.f);
+            break;
+        }
+    }
     state.program = ShaderUtils::linkGraphicsProgram(bundledPbrPath(cfg, "vert"), bundledPbrPath(cfg, "frag"));
     if (!state.program) return state.fail("Animated glTF shader compilation failed");
     const unsigned char white[4] = {255, 255, 255, 255}, normal[4] = {128, 128, 255, 255}, dry[4] = {0, 0, 0, 0};
@@ -936,6 +1038,16 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     if (!cfg.iblPath.empty() && cfg.iblPath != sky) {
         state.ibl = state.environment(cfg.iblPath, state.iblMaxLod);
         if (!state.ibl) return false;
+    }
+    if (state.natural) {
+        glGenTextures(1,&state.brdf);
+        state.textures.push_back(state.brdf);
+        glBindTexture(GL_TEXTURE_2D,state.brdf);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RG16F,64,64,0,GL_RG,GL_FLOAT,prism::brdfLut().data());
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
     }
     const std::array<float, 16> zeros{};
     if (!state.storage(state.dummyBuffer, zeros.data(), sizeof(zeros), "Empty deformation buffer") ||
@@ -995,6 +1107,16 @@ void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& 
 }
 void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
     impl_->render(true, cfg, view, projection, camera, wetness, clayProgress);
+}
+bool GltfSceneRenderer::hasRiver() const {
+    if (!impl_->natural) return false;
+    for (const auto& asset : impl_->assets)
+        if (std::find(asset.waterNodes.begin(),asset.waterNodes.end(),true) != asset.waterNodes.end()) return true;
+    return false;
+}
+void GltfSceneRenderer::renderRiver(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& proj,
+                                    const glm::vec3& camera, GLuint wet, float clay, GLuint color, GLuint depth) {
+    impl_->render(false,cfg,view,proj,camera,wet,clay,color,depth);
 }
 GLuint GltfSceneRenderer::getHdriTexture() const { return impl_->hdri; }
 const std::string& GltfSceneRenderer::getLastError() const { return impl_->error; }

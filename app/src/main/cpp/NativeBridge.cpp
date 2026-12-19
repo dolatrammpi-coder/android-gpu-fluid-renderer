@@ -43,7 +43,7 @@ static void releaseObjects(RenderSession& session) {
 }
 
 static bool initializeSession(RenderSession& session, const char* directory, int width, int height,
-                              int quality, std::string& error) {
+                              int quality, int look, bool exporting, std::string& error) {
     error.clear();
     session.ownerContext = eglGetCurrentContext();
     if (session.ownerContext == EGL_NO_CONTEXT) {
@@ -55,7 +55,7 @@ static bool initializeSession(RenderSession& session, const char* directory, int
         error = "This renderer requires OpenGL ES 3.1 or newer";
         return false;
     }
-    if (!session.cfg.loadFromDirectory(directory)) {
+    if (!session.cfg.loadFromDirectory(directory, look)) {
         error = session.cfg.getLastError();
         if (error.empty()) error = "Could not read the project configuration";
         return false;
@@ -65,6 +65,7 @@ static bool initializeSession(RenderSession& session, const char* directory, int
         if (error.empty()) error = "Could not load the GLB scene";
         return false;
     }
+    session.cfg.offline = exporting;
     if (session.cfg.fluidEnabled && !session.fluid.init(session.cfg, session.caps, quality)) {
         error = session.fluid.getLastError();
         return false;
@@ -115,22 +116,22 @@ static bool drawFrame(RenderSession& session, int frameIndex, float fps, std::st
 extern "C" {
 
 JNIEXPORT jboolean JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeLoadPreview(
-        JNIEnv* env, jobject, jstring jDir, jint width, jint height, jint qualityIdx) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeLoadPreview(
+        JNIEnv* env, jobject, jstring jDir, jint width, jint height, jint qualityIdx, jint look) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
     if (gPreview) { releaseObjects(*gPreview); gPreview.reset(); }
     if (!jDir) { gPreviewError = "No project directory"; return JNI_FALSE; }
     const char* dir = env->GetStringUTFChars(jDir, nullptr);
     if (!dir) return JNI_FALSE;
     gPreview = std::make_unique<RenderSession>();
-    const bool ok = initializeSession(*gPreview, dir, width, height, qualityIdx, gPreviewError);
+    const bool ok = initializeSession(*gPreview, dir, width, height, qualityIdx, look, false, gPreviewError);
     env->ReleaseStringUTFChars(jDir, dir);
     if (!ok) { releaseObjects(*gPreview); gPreview.reset(); }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStepPreviewFrame(
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStepPreviewFrame(
         JNIEnv*, jobject, jint frameIdx, jfloat fps) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
     if (!gPreview) return JNI_FALSE;
@@ -138,13 +139,13 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStepPreviewFrame(
 }
 
 JNIEXPORT jstring JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeLastError(JNIEnv* env, jobject, jboolean isExport) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeLastError(JNIEnv* env, jobject, jboolean isExport) {
     std::lock_guard<std::mutex> lock(isExport ? gExportMutex : gPreviewMutex);
     return env->NewStringUTF((isExport ? gExportError : gPreviewError).c_str());
 }
 
 JNIEXPORT jfloatArray JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeGetTimings(JNIEnv* env, jobject, jboolean isExport) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeGetTimings(JNIEnv* env, jobject, jboolean isExport) {
     std::lock_guard<std::mutex> lock(isExport ? gExportMutex : gPreviewMutex);
     auto* s = isExport ? gExport.get() : gPreview.get();
     const jfloat values[2] = {s ? s->fluid.getLastSimMs() : 0.0f, s ? s->ssfr.getLastGpuMs() : 0.0f};
@@ -154,8 +155,8 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeGetTimings(JNIEnv* env, job
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStartExport(
-        JNIEnv* env, jobject, jobject surface, jstring jDir, jint width, jint height, jint qualityIdx) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStartExport(
+        JNIEnv* env, jobject, jobject surface, jstring jDir, jint width, jint height, jint qualityIdx, jint look) {
     std::lock_guard<std::mutex> lock(gExportMutex);
     // Native sessions outlive an Activity while its export worker finishes cancelling.
     // A replacement Activity must not release a context still current on that worker.
@@ -185,7 +186,7 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStartExport(
     const char* dir = env->GetStringUTFChars(jDir, nullptr);
     bool ok = false;
     if (dir) {
-        ok = initializeSession(*gExport, dir, width, height, qualityIdx, gExportError);
+        ok = initializeSession(*gExport, dir, width, height, qualityIdx, look, true, gExportError);
         env->ReleaseStringUTFChars(jDir, dir);
     }
     if (!ok) {
@@ -197,7 +198,7 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStartExport(
 }
 
 JNIEXPORT jboolean JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeRenderExportFrame(
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeRenderExportFrame(
         JNIEnv*, jobject, jint frameIdx, jfloat fps, jlong ptsNs) {
     std::lock_guard<std::mutex> lock(gExportMutex);
     if (!gExport || !gExport->loaded) return JNI_FALSE;
@@ -218,7 +219,7 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeRenderExportFrame(
 }
 
 JNIEXPORT void JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStopExport(JNIEnv*, jobject) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStopExport(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gExportMutex);
     // A rejected start also reaches Kotlin's finally block. It may close only its own
     // encoder resources, never another Activity's still-running native export session.
@@ -232,7 +233,7 @@ Java_com_fluidrenderer_app_NativeFluidRenderer_nativeStopExport(JNIEnv*, jobject
 }
 
 JNIEXPORT void JNICALL
-Java_com_fluidrenderer_app_NativeFluidRenderer_nativeReleasePreview(JNIEnv*, jobject) {
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeReleasePreview(JNIEnv*, jobject) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
     if (gPreview) {
         releaseObjects(*gPreview);

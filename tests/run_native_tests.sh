@@ -24,4 +24,6 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/smoke_gles.cpp \
 python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/projects"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
+PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only"
+PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

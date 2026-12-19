@@ -36,7 +36,9 @@ int main(int argc, char** argv) {
     if (!eglMakeCurrent(display, surface, surface, context)) { std::cerr << "GLES 3.2 unavailable\n"; return 5; }
     std::cout << "GLES: " << glGetString(GL_VERSION) << " | " << glGetString(GL_RENDERER) << '\n';
     ProjectConfig cfg;
-    if (!cfg.loadFromDirectory(argv[1])) { std::cerr << cfg.getLastError() << '\n'; return 6; }
+    const char* style = std::getenv("PRISM_STYLE");
+    if (!cfg.loadFromDirectory(argv[1], style ? std::atoi(style) : 2)) { std::cerr << cfg.getLastError() << '\n'; return 6; }
+    cfg.offline = cfg.look == 1;
     GpuCapabilities caps;
     caps.probe();
     FluidEngine fluid;

@@ -94,7 +94,16 @@ struct QualityPreset {
     int substepsPerFrame = 4;
 };
 
+struct PrismLight {
+    glm::vec3 position{0}, color{1}, direction{0,-1,0};
+    float intensity = 1, range = 10, outerCos = -2, innerCos = -2;
+};
+
 struct ProjectConfig {
+    // 0 Natural, 1 Natural Pro, 2 Stylized
+    int look = 2;
+    bool offline = false;
+    std::vector<PrismLight> lights;
     std::string rootDir;
     std::string projectName;
     int defaultWidth = 720;
@@ -221,7 +230,7 @@ struct ProjectConfig {
     std::vector<EmitterKeyframe> emitterKeys;
     std::vector<CinemaKeyframe> cinemaKeys;
 
-    bool loadFromDirectory(const std::string& projectDir);
+    bool loadFromDirectory(const std::string& projectDir, int style = 2);
     void evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight = nullptr) const;
     void evaluateCinema(float timeSec, float autoFocusDistance, float& outFocusDistance, float& outAperture, float& outBloomIntensity, float& outClayProgress) const;
     void evaluateEmitter(float timeSec, bool& outActive, float& outFlowScale) const;

@@ -1,4 +1,4 @@
-package com.fluidrenderer.app
+package com.shivakashyap.prismrender
 
 import android.media.MediaCodec
 import android.media.MediaCodecInfo

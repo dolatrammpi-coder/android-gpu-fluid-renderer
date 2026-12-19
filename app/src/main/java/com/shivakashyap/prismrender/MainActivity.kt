@@ -1,4 +1,4 @@
-package com.fluidrenderer.app
+package com.shivakashyap.prismrender
 
 import android.content.Context
 import android.content.Intent
@@ -33,6 +33,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var resSpinner: Spinner
     private lateinit var fpsSpinner: Spinner
+    private lateinit var lookSpinner: Spinner
     private lateinit var presetSpinner: Spinner
     private lateinit var importButton: Button
     private lateinit var folderButton: Button
@@ -45,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var previewWidth = 360
     @Volatile private var previewHeight = 640
     @Volatile private var previewFps = 30
+    @Volatile private var previewLook = 0
     @Volatile private var previewQuality = 1
     @Volatile private var previewReady = false
     @Volatile private var previewReloadRequested = true
@@ -103,10 +105,14 @@ class MainActivity : AppCompatActivity() {
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
         }
-        telemetryText = TextView(this).apply { text = "Adreno GPU Cinema Renderer v1.3 • Bokeh DoF • Bloom • Clay Reveal"; textSize = 12f }
+        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  1.0  •  GPU preview"; textSize = 12f }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
         resSpinner = Spinner(this)
         fpsSpinner = Spinner(this)
+        lookSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("Natural", "Natural Pro", "Stylized"))
+            contentDescription = "Render style"
+        }
         presetSpinner = Spinner(this).apply {
             adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("LOW water", "MEDIUM water", "HIGH water"))
             setSelection(1)
@@ -134,7 +140,7 @@ class MainActivity : AppCompatActivity() {
                         return
                     }
                     if (previewReloadRequested) {
-                        previewReady = NativeFluidRenderer.nativeLoadPreview(project.rootDir.absolutePath, previewWidth, previewHeight, previewQuality)
+                        previewReady = NativeFluidRenderer.nativeLoadPreview(project.rootDir.absolutePath, previewWidth, previewHeight, previewQuality, previewLook)
                         previewReloadRequested = false
                         previewFrame = 0
                         if (!previewReady) {
@@ -195,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                 if (project == null) Toast.makeText(context, "Open a folder or import a ZIP first", Toast.LENGTH_SHORT).show()
                 else if (!isExporting.get() && !isImporting.get()) {
                     val name = project.name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(70)
-                    pickOutputMp4.launch("${name}_Render.mp4")
+                    pickOutputMp4.launch("${name}_Prism.mp4")
                 }
             }
         }
@@ -218,7 +224,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(previewArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(resSpinner)
         root.addView(fpsSpinner)
-        root.addView(presetSpinner)
+        root.addView(LinearLayout(this).apply {
+            addView(lookSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(presetSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        })
         root.addView(progressBar)
         val sourceControls = LinearLayout(this)
         sourceControls.addView(folderButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -236,6 +245,7 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 previewFps = selectedFps()
+                previewLook = lookSpinner.selectedItemPosition.coerceIn(0, 2)
                 previewQuality = presetSpinner.selectedItemPosition.coerceIn(0, 2)
                 val (width, height) = selectedResolution()
                 glView.setAspect(width, height)
@@ -247,6 +257,7 @@ class MainActivity : AppCompatActivity() {
         }
         resSpinner.onItemSelectedListener = listener
         fpsSpinner.onItemSelectedListener = listener
+        lookSpinner.onItemSelectedListener = listener
         presetSpinner.onItemSelectedListener = listener
     }
 
@@ -282,6 +293,7 @@ class MainActivity : AppCompatActivity() {
         previewButton.isEnabled = !busy
         resSpinner.isEnabled = !busy
         fpsSpinner.isEnabled = !busy
+        lookSpinner.isEnabled = !busy
         presetSpinner.isEnabled = !busy
     }
     private fun showPreviewError(message: String) {
@@ -367,6 +379,7 @@ class MainActivity : AppCompatActivity() {
         if (!isExporting.compareAndSet(false, true)) return
         val (width, height) = selectedResolution()
         val fps = selectedFps()
+        val look = lookSpinner.selectedItemPosition.coerceIn(0, 2)
         val quality = presetSpinner.selectedItemPosition.coerceIn(0, 2)
         val frames = project.frameCount(fps) // preserve duration when switching 30 ↔ 24 fps
         stopPreview()
@@ -389,7 +402,7 @@ class MainActivity : AppCompatActivity() {
                 val descriptor = contentResolver.openFileDescriptor(outputUri, "rw") ?: error("Cannot open MP4 destination")
                 val activeEncoder = VideoEncoder(width, height, fps, if (width >= 1080) 14_000_000 else 8_000_000, descriptor)
                 encoder = activeEncoder
-                check(NativeFluidRenderer.nativeStartExport(activeEncoder.inputSurface, project.rootDir.absolutePath, width, height, quality)) {
+                check(NativeFluidRenderer.nativeStartExport(activeEncoder.inputSurface, project.rootDir.absolutePath, width, height, quality, look)) {
                     NativeFluidRenderer.nativeLastError(true).ifBlank { "Cannot initialize GPU export" }
                 }
                 nativeStarted = true

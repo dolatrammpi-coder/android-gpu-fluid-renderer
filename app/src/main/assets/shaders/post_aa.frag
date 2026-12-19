@@ -9,9 +9,10 @@ precision highp float;
 in vec2 vUV;
 layout(location = 0) out vec4 outColor;
 
-uniform sampler2D uCurrentFrameTex;
-uniform sampler2D uPrevFrameTex;
-uniform sampler2D uSceneDepthTex;
+uniform highp sampler2D uCurrentFrameTex;
+uniform highp sampler2D uPrevFrameTex;
+uniform highp sampler2D uSceneDepthTex;
+uniform int uLook;
 uniform vec2 uInvScreenSize;
 uniform float uTemporalWeight;
 uniform float uExposure;
@@ -32,6 +33,20 @@ uniform float uColorGradeWarmth;
 
 const float GOLDEN_ANGLE = 2.39996323;
 
+vec3 frameColor(vec2 uv) {
+    vec3 c=texture(uCurrentFrameTex,uv).rgb;
+    if(uTemporalWeight>0.0) c=mix(c,texture(uPrevFrameTex,uv).rgb,uTemporalWeight);
+    return c;
+}
+// A single shoulder scale for all three channels retains the hue of bright materials.
+vec3 neutralTone(vec3 c) {
+    c=max(c,vec3(0));
+    float peak=max(c.r,max(c.g,c.b));
+    if(peak<=0.76) return c;
+    float shoulder=1.0-0.0576/(peak-0.52);
+    c*=shoulder/peak;
+    return mix(c,vec3(shoulder),1.0-1.0/(1.0+0.12*(peak-shoulder)));
+}
 float luma(vec3 c) {
     return dot(c, vec3(0.299, 0.587, 0.114));
 }
@@ -60,7 +75,7 @@ float computeCoC(float depth) {
 }
 
 vec3 sampleBloomPrefilter(vec2 uv) {
-    vec3 c = texture(uCurrentFrameTex, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+    vec3 c = frameColor(clamp(uv, vec2(0.001), vec2(0.999)));
     float br = max(c.r, max(c.g, c.b));
     float knee = uBloomThreshold * 0.35 + 1e-4;
     float soft = clamp(br - uBloomThreshold + knee, 0.0, 2.0 * knee);
@@ -70,11 +85,11 @@ vec3 sampleBloomPrefilter(vec2 uv) {
 }
 
 void main() {
-    vec3 rgbM  = texture(uCurrentFrameTex, vUV).rgb;
-    vec3 rgbNW = texture(uCurrentFrameTex, vUV + vec2(-1.0, -1.0) * uInvScreenSize).rgb;
-    vec3 rgbNE = texture(uCurrentFrameTex, vUV + vec2( 1.0, -1.0) * uInvScreenSize).rgb;
-    vec3 rgbSW = texture(uCurrentFrameTex, vUV + vec2(-1.0,  1.0) * uInvScreenSize).rgb;
-    vec3 rgbSE = texture(uCurrentFrameTex, vUV + vec2( 1.0,  1.0) * uInvScreenSize).rgb;
+    vec3 rgbM  = frameColor(vUV);
+    vec3 rgbNW = frameColor(vUV + vec2(-1.0, -1.0) * uInvScreenSize);
+    vec3 rgbNE = frameColor(vUV + vec2( 1.0, -1.0) * uInvScreenSize);
+    vec3 rgbSW = frameColor(vUV + vec2(-1.0,  1.0) * uInvScreenSize);
+    vec3 rgbSE = frameColor(vUV + vec2( 1.0,  1.0) * uInvScreenSize);
 
     float lM  = luma(rgbM);
     float lNW = luma(rgbNW);
@@ -94,15 +109,33 @@ void main() {
     dir = clamp(dir * rcpDirMin, vec2(-8.0), vec2(8.0)) * uInvScreenSize;
 
     vec3 rgbA = 0.5 * (
-        texture(uCurrentFrameTex, vUV + dir * (1.0 / 3.0 - 0.5)).rgb +
-        texture(uCurrentFrameTex, vUV + dir * (2.0 / 3.0 - 0.5)).rgb);
+        frameColor(vUV + dir * (1.0 / 3.0 - 0.5)) +
+        frameColor(vUV + dir * (2.0 / 3.0 - 0.5)));
     vec3 rgbB = rgbA * 0.5 + 0.25 * (
-        texture(uCurrentFrameTex, vUV + dir * -0.5).rgb +
-        texture(uCurrentFrameTex, vUV + dir *  0.5).rgb);
+        frameColor(vUV + dir * -0.5) +
+        frameColor(vUV + dir *  0.5));
 
     float lB = luma(rgbB);
     vec3 aaCol = ((lB < lMin) || (lB > lMax)) ? rgbA : rgbB;
 
+    if(uLook!=2) {
+        float contrast=smoothstep(0.04,0.2,(lMax-lMin)/max(lMax,0.05));
+        aaCol=mix(rgbM,aaCol,contrast*(uTemporalWeight>0.0 ? 0.25 : 0.65));
+    }
+    if(uLook==1) {
+        float center=linearDepthAt(vUV);
+        if(center<199.9) {
+            float radius=clamp(center*0.06,0.025,0.65);
+            float occ=0.0;
+            for(int i=0;i<8;++i) {
+                float angle=GOLDEN_ANGLE*float(i);
+                vec2 tap=vUV+vec2(cos(angle),sin(angle))*uInvScreenSize*(2.0+float(i)*1.25);
+                float diff=center-linearDepthAt(tap);
+                occ+=smoothstep(radius*0.04,radius*0.3,diff)*(1.0-smoothstep(radius*0.5,radius,diff));
+            }
+            aaCol*=1.0-0.32*occ/8.0;
+        }
+    }
     // 16-tap Vogel-disk Bokeh Depth of Field (focus pulls with foreground bleed guard)
     if (uDofAperture > 0.0001 && uDofMaxBlurPx > 0.25) {
         float centerDepth = linearDepthAt(vUV);
@@ -121,7 +154,7 @@ void main() {
                 float sCoC = computeCoC(sDepth);
                 // Prevent sharp foreground from bleeding onto blurred background
                 float w = (sDepth < centerDepth - 0.05) ? clamp(sCoC / max(centerCoC, 0.001), 0.0, 1.0) : 1.0;
-                vec3 sCol = texture(uCurrentFrameTex, sampleUV).rgb;
+                vec3 sCol = frameColor(sampleUV);
                 // Slight bokeh highlight boost for specular circles
                 float highlightW = 1.0 + 0.25 * clamp(luma(sCol) - 1.0, 0.0, 2.0);
                 w *= highlightW;
@@ -149,15 +182,6 @@ void main() {
         aaCol += (bloomAcc / max(bloomW, 1e-4)) * uBloomIntensity;
     }
 
-    // Neighborhood-clamped subtle temporal stabilization to eliminate specular shimmer
-    if (uTemporalWeight > 0.001) {
-        vec3 prevCol = texture(uPrevFrameTex, vUV).rgb;
-        vec3 nMin = min(rgbM, min(min(rgbNW, rgbNE), min(rgbSW, rgbSE)));
-        vec3 nMax = max(rgbM, max(max(rgbNW, rgbNE), max(rgbSW, rgbSE)));
-        prevCol = clamp(prevCol, nMin, nMax);
-        aaCol = mix(aaCol, prevCol, uTemporalWeight);
-    }
-
     // Screen-space volumetric sun shafts (god rays) streaming through canopy gaps
     if (uGodRaysIntensity > 0.001 && uSunScreenPos.z > 0.01) {
         vec2 sunUv = uSunScreenPos.xy;
@@ -170,7 +194,7 @@ void main() {
             vec2 cUv = clamp(rayUv, vec2(0.001), vec2(0.999));
             float z = texture(uSceneDepthTex, cUv).r;
             float skyMask = smoothstep(0.992, 0.9995, z);
-            float skyLuma = clamp(luma(texture(uCurrentFrameTex, cUv).rgb), 0.0, 2.0);
+            float skyLuma = clamp(luma(frameColor(cUv)), 0.0, 2.0);
             rayAccum += skyMask * (0.45 + 0.55 * skyLuma) * illuminationDecay;
             illuminationDecay *= 0.88;
         }
@@ -198,5 +222,9 @@ void main() {
 
     vec3 mapped = acesFilm(aaCol * uExposure);
     vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+    if(uLook!=2) {
+        mapped=neutralTone(aaCol*uExposure);
+        srgb=mix(12.92*mapped,1.055*pow(mapped,vec3(1.0/2.4))-0.055,step(vec3(0.0031308),mapped));
+    }
     outColor = vec4(srgb, 1.0);
 }

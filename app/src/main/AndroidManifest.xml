@@ -5,7 +5,8 @@
 
     <application
         android:allowBackup="true"
-        android:label="GPU Scene &amp; Water Renderer"
+        android:label="Prism Render Studio"
+        android:icon="@drawable/ic_prism"
         android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">

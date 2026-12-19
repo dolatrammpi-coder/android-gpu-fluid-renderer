@@ -4,16 +4,16 @@ plugins {
 }
 
 android {
-    namespace = "com.fluidrenderer.app"
+    namespace = "com.shivakashyap.prismrender"
     compileSdk = 35
     ndkVersion = "26.3.11579264"
 
     defaultConfig {
-        applicationId = "com.fluidrenderer.app"
+        applicationId = "com.shivakashyap.prismrender"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "1.3.0"
+        versionCode = 1
+        versionName = "1.0.0"
 
         externalNativeBuild {
             cmake {
@@ -33,9 +33,6 @@ android {
         }
         debug {
             isDebuggable = true
-            // CI's temporary debug signing key can differ from older APKs.
-            // Install the review build alongside the existing app without deleting projects.
-            applicationIdSuffix = ".unified"
         }
     }
 

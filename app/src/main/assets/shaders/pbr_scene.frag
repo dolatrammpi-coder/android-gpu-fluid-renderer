@@ -37,6 +37,7 @@ uniform float uFoliageSss;
 uniform int uIsFoliage;
 uniform int uIsWater;
 uniform vec4 uWaterContacts[4]; // xz center, collision radius, immersion
+uniform float uWaterContactAges[4];
 uniform float uCanopyDapple;
 uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
@@ -498,17 +499,24 @@ void main() {
                   +uSunColor*pow(clamp(wNh,0.0,1.0),320.0)*(1.0-shadow)*0.48;
             alpha=1.0;
         }
-        // Contact rings and foam are confined to actual water/object overlap.
+        // One decaying outward pulse per contact, with gently irregular edges.
         for (int contact = 0; contact < 4; ++contact) {
             vec4 hit = uWaterContacts[contact];
             if (hit.w <= 0.0) continue;
-            float distanceToHit = length(wp - hit.xy);
-            float envelope = exp(-distanceToHit / max(hit.z * 4.0, 0.1));
-            float phase = distanceToHit * 10.0 - t * 5.0;
-            float rings = sin(phase) * envelope * hit.w;
-            result += vec3(0.10, 0.22, 0.25) * max(rings, 0.0);
-            float foam = smoothstep(0.13, 0.0, abs(distanceToHit - hit.z)) * hit.w;
-            result = mix(result, vec3(0.78, 0.90, 0.93), foam * 0.48);
+            float age = uWaterContactAges[contact];
+            vec2 delta = wp - hit.xy;
+            float distanceToHit = length(delta);
+            float irregularity = 0.09 * sin(atan(delta.y, delta.x) * 7.0 + age * 1.8)
+                               + 0.05 * sin(atan(delta.y, delta.x) * 11.0 - age);
+            float front = max(hit.z * 0.65, 0.1) + age * 1.55;
+            float band = distanceToHit - front + irregularity;
+            float fade = exp(-age * 1.25) * hit.w;
+            float pulse = exp(-band * band / 0.10) * fade;
+            result += vec3(0.08, 0.17, 0.20) * pulse;
+            float impactFoam = exp(-distanceToHit * distanceToHit /
+                                   max(hit.z * hit.z * 0.6, 0.04))
+                             * exp(-age * 3.0) * hit.w;
+            result = mix(result, vec3(0.78, 0.90, 0.93), impactFoam * 0.28);
         }
     }
     if (uFogParams.a > 0.0001) {

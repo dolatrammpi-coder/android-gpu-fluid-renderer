@@ -45,6 +45,9 @@ struct Material {
     glm::vec4 baseColor{1};
     glm::vec3 emissiveFactor{0};
     float metallic = 1, roughness = 1, normalScale = 1, occlusionStrength = 1, alphaCutoff = 0.5f;
+    glm::vec4 layer{0,0,0,1}; // coat, roughness, transmission, coat normal scale
+    glm::vec4 sheen{0};
+    std::array<TextureBinding,6> maps{};
     int decoded = 0, surface = 0;
     int alphaMode = 0; // 0 OPAQUE, 1 MASK, 2 BLEND
     bool doubleSided = false, unlit = false;
@@ -60,6 +63,7 @@ struct Primitive {
     Material material;
 };
 struct Asset {
+    bool glass = false;
     gltfruntime::SceneAnimation timeline;
     std::vector<std::vector<Primitive>> meshes;
     std::vector<bool> terrainNodes;
@@ -359,9 +363,23 @@ struct GltfSceneRenderer::Impl {
         if (out.uvSet < 0 || out.uvSet > 1) return fail("This renderer supports material TEXCOORD_0 and TEXCOORD_1");
         return true;
     }
+    // Standard glTF material layers. Share the normal texture binding logic
+    // so transforms and TEXCOORD_1 also work for extension maps.
+    static constexpr const char* layerNames[6] = {"clearcoat","clearcoat","sheen","transmission","clearcoat","sheen"};
+    static constexpr const char* mapNames[6] = {"clearcoatTexture","clearcoatRoughnessTexture","sheenColorTexture","transmissionTexture","clearcoatNormalTexture","sheenRoughnessTexture"};
+    static const tinygltf::Value& layerOf(const tinygltf::Material& mat,int i) {
+        static const tinygltf::Value empty;
+        auto it=mat.extensions.find(std::string("KHR_materials_")+layerNames[i]);
+        return it==mat.extensions.end()?empty:it->second;
+    }
+    static const tinygltf::Value& mapOf(const tinygltf::Material& mat,int i) {
+        const auto& ext=layerOf(mat,i);
+        return ext.IsObject()?ext.Get(mapNames[i]):ext;
+    }
     bool material(const tinygltf::Model& model, int index, const std::vector<GLuint>& images, Material& out) {
         out.base.texture = out.metallicRoughness.texture = out.occlusion.texture = out.emissive.texture = white;
         out.normal.texture = flatNormal;
+        for(int i=0;i<6;++i) out.maps[i].texture=i==4 ? flatNormal : white;
         if (index < 0) return true;
         if (size_t(index) >= model.materials.size()) return fail("Invalid glTF material index");
         const auto& m = model.materials[size_t(index)]; const auto& p = m.pbrMetallicRoughness;
@@ -372,6 +390,36 @@ struct GltfSceneRenderer::Impl {
             else if (m.name.find("[cloth]") != std::string::npos) out.surface = 2;
             else if (m.name.find("[coat]") != std::string::npos) out.surface = 3;
             else if (m.name.find("[brushed]") != std::string::npos) out.surface = 4;
+        }
+        if (natural) {
+            const auto& coat=layerOf(m,0);
+            const auto& fabric=layerOf(m,2);
+            const auto& glass=layerOf(m,3);
+            if(coat.IsObject() && out.surface==3) out.surface=0;
+            if(fabric.IsObject() && out.surface==2) out.surface=0;
+            out.layer=glm::vec4(number(coat,"clearcoatFactor",0),number(coat,"clearcoatRoughnessFactor",0),
+                                number(glass,"transmissionFactor",0),number(mapOf(m,4),"scale",1));
+            if(fabric.IsObject()) {
+                out.sheen.w=number(fabric,"sheenRoughnessFactor",0);
+                const auto& rgb=fabric.Get("sheenColorFactor");
+                if(rgb.IsArray() && rgb.ArrayLen()==3)
+                    for(int k=0;k<3;k++) if(rgb.Get(k).IsNumber()) out.sheen[k]=float(rgb.Get(k).GetNumberAsDouble());
+            }
+            for(int i=0;i<6;i++) {
+                const auto& map=mapOf(m,i);
+                if(!map.IsObject()) continue;
+                const auto& idx=map.Get("index");
+                if(!idx.IsInt() || idx.GetNumberAsInt()<0) return fail(std::string("Invalid ")+mapNames[i]);
+                tinygltf::TextureInfo info;
+                info.index=idx.GetNumberAsInt();
+                info.texCoord=int(number(map,"texCoord",0));
+                const auto& ext=map.Get("extensions");
+                if(ext.IsObject() && ext.Has("KHR_texture_transform"))
+                    info.extensions["KHR_texture_transform"]=ext.Get("KHR_texture_transform");
+                if(!binding(info,images,white,out.maps[i])) return false;
+                if(i==2 && decoded(info.index)) out.decoded|=4;
+                if(i==4) out.decoded|=8;
+            }
         }
         if (p.baseColorFactor.size() == 4) out.baseColor = glm::vec4(p.baseColorFactor[0], p.baseColorFactor[1], p.baseColorFactor[2], p.baseColorFactor[3]);
         if (m.emissiveFactor.size() == 3) out.emissiveFactor = glm::vec3(m.emissiveFactor[0], m.emissiveFactor[1], m.emissiveFactor[2]);
@@ -525,7 +573,7 @@ struct GltfSceneRenderer::Impl {
         const bool success = endsWith(entry.path, ".gltf") ? loader.LoadASCIIFromFile(&model, &problem, &warning, entry.path) : loader.LoadBinaryFromFile(&model, &problem, &warning, entry.path);
         if (!success) return fail("Could not load " + entry.path + ": " + problem);
         if (!warning.empty()) LOGI("%s", warning.c_str());
-        const std::unordered_set<std::string> supported = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_materials_emissive_strength"};
+        const std::unordered_set<std::string> supported = {"KHR_texture_transform", "KHR_mesh_quantization", "KHR_materials_unlit", "KHR_materials_emissive_strength","KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission"};
         for (const auto& extension : model.extensionsRequired)
             if (!supported.count(extension)) return fail("Required glTF extension is not supported: " + extension);
         assets.emplace_back();
@@ -587,6 +635,10 @@ struct GltfSceneRenderer::Impl {
             tag(mat.pbrMetallicRoughness.baseColorTexture.index, 1);
             tag(mat.emissiveTexture.index, 1);
             tag(mat.pbrMetallicRoughness.metallicRoughnessTexture.index, 2);
+            for(int i=0;i<6;i++) {
+                const auto& map=mapOf(mat,i);
+                if(map.IsObject() && map.Get("index").IsInt()) tag(map.Get("index").GetNumberAsInt(),i==2 ? 1 : 2);
+            }
             tag(mat.normalTexture.index, 2);
             tag(mat.occlusionTexture.index, 2);
         }
@@ -638,6 +690,8 @@ struct GltfSceneRenderer::Impl {
             for (const auto& p : asset.meshes[size_t(node.mesh)])
                 if (!p.influenceSets || p.maximumJoint >= skin.joints.size()) return fail("Skin joint attributes do not match the node's skin");
         }
+        for(const auto& mesh:asset.meshes) for(const auto& prim:mesh)
+            if(prim.material.layer.z>0) asset.glass=true;
         LOGI("Loaded %s: %zu nodes, %zu meshes, %zu animation channels", entry.path.c_str(), asset.timeline.nodes.size(), asset.meshes.size(), asset.timeline.channels.size());
         return true;
     }
@@ -866,8 +920,9 @@ struct GltfSceneRenderer::Impl {
             if (!node.active || node.mesh < 0) continue;
             for (auto& primitive : asset.meshes[size_t(node.mesh)]) {
                 const bool river = natural && asset.waterNodes[i];
-                if (river != (riverColor != 0)) continue;
-                if (!river && (primitive.material.alphaMode == 2) != transparent) continue;
+                const bool refracting=river || primitive.material.layer.z>0;
+                if(refracting != (riverColor != 0)) continue;
+                if(!refracting && (primitive.material.alphaMode == 2) != transparent) continue;
                 const glm::vec3 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
                 const glm::vec3 delta = center - camera;
                 draws.push_back(Draw{&asset, &primitive, int(i), glm::dot(delta, delta)});
@@ -977,7 +1032,26 @@ struct GltfSceneRenderer::Impl {
             bindTexture("uMetallicRoughnessTex", "uMrUvTransform", "uMrUvSet", 2, m.metallicRoughness);
             bindTexture("uAoTex", "uAoUvTransform", "uAoUvSet", 3, m.occlusion);
             bindTexture("uEmissiveTex", "uEmissiveUvTransform", "uEmissiveUvSet", 4, m.emissive);
-            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, asset.wetMud);
+            // Keep the shader within the 16 fragment units guaranteed by GLES.
+            // Terrain uses units 6 and 7 for wetness instead of the two detail maps.
+            const bool terrain=asset.terrainNodes[size_t(draw.node)];
+            glActiveTexture(GL_TEXTURE6); glBindTexture(GL_TEXTURE_2D, terrain ? (wetness ? wetness : dry) : m.maps[4].texture);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, terrain ? asset.wetMud : m.maps[5].texture);
+            if(natural) {
+                glUniform4fv(uniform("uLayer"),1,glm::value_ptr(m.layer));
+                glUniform4fv(uniform("uSheen"),1,glm::value_ptr(m.sheen));
+                if(m.layer.x>0 || m.layer.z>0 || glm::length(glm::vec3(m.sheen))>0) {
+                    for(int i=0;i<6;++i) {
+                        const auto suffix="["+std::to_string(i)+"]";
+                        if(i<4) {
+                            glActiveTexture(GL_TEXTURE12+i); glBindTexture(GL_TEXTURE_2D,m.maps[i].texture);
+                            glUniform1i(uniform(("uMap"+std::to_string(i)).c_str()),12+i);
+                        }
+                        glUniformMatrix3fv(uniform(("uMapUV"+suffix).c_str()),1,GL_FALSE,glm::value_ptr(m.maps[i].uvTransform));
+                        glUniform1i(uniform(("uMapSet"+suffix).c_str()),m.maps[i].uvSet);
+                    }
+                }
+            }
             glUniform1i(uniform("uHasWetMudTexture"), asset.wetMud != white);
             glUniform1i(uniform("uDecoded"), m.decoded);
             glUniform1i(uniform("uSurface"), m.surface);
@@ -1111,7 +1185,7 @@ void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::m
 bool GltfSceneRenderer::hasRiver() const {
     if (!impl_->natural) return false;
     for (const auto& asset : impl_->assets)
-        if (std::find(asset.waterNodes.begin(),asset.waterNodes.end(),true) != asset.waterNodes.end()) return true;
+        if (asset.glass || std::find(asset.waterNodes.begin(),asset.waterNodes.end(),true) != asset.waterNodes.end()) return true;
     return false;
 }
 void GltfSceneRenderer::renderRiver(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& proj,

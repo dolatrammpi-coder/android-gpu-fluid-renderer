@@ -22,7 +22,8 @@ data class ImportedProject(
     val durationSeconds: Double,
     val fluidEnabled: Boolean,
     val formatName: String,
-    val defaultQualityIndex: Int = 1
+    val defaultQualityIndex: Int = 1,
+    val materialReport: String = ""
 ) {
     val totalFrames: Int get() = frameCount(defaultFps)
     fun frameCount(fps: Int): Int = (durationSeconds * fps).roundToInt().coerceAtLeast(1)
@@ -254,10 +255,69 @@ object StreamingZipExtractor {
         for (key in listOf("hdri", "ibl", "sky")) if (env.has(key)) safeFile(root, text(env, key))
     }
 
-    private fun validateModels(root: File, models: JSONArray) {
+    private fun describeMaterials(file: File): String = runCatching {
+        val doc = if (file.extension.equals("glb",true)) {
+            java.io.DataInputStream(file.inputStream().buffered()).use { stream ->
+                fun word() = Integer.reverseBytes(stream.readInt())
+                require(word()==0x46546c67 && word()==2)
+                word()
+                val length=word()
+                require(length in 1..8388608 && word()==0x4e4f534a)
+                val bytes=ByteArray(length)
+                stream.readFully(bytes)
+                JSONObject(String(bytes, Charsets.UTF_8))
+            }
+        } else {
+            require(file.length() <= 8388608)
+            JSONObject(file.readText())
+        }
+        val materials=doc.optJSONArray("materials") ?: JSONArray()
+        val images=doc.optJSONArray("images") ?: JSONArray()
+        val textures=doc.optJSONArray("textures") ?: JSONArray()
+        val features=linkedSetOf<String>()
+        val issues=linkedSetOf<String>()
+        val supported=setOf("KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission",
+            "KHR_materials_unlit","KHR_materials_emissive_strength","KHR_texture_transform","KHR_mesh_quantization")
+        for (list in listOf("extensionsUsed","extensionsRequired")) {
+            val ext=doc.optJSONArray(list) ?: continue
+            for (i in 0 until ext.length()) {
+                val key=ext.getString(i)
+                if (key !in supported) issues.add(if(list=="extensionsRequired") "Unsupported required extension: $key" else "Unsupported: $key")
+            }
+        }
+        for (i in 0 until materials.length()) {
+            val mat=materials.getJSONObject(i)
+            val ext=mat.optJSONObject("extensions")
+            val label=mat.optString("name","Material ${i+1}")
+            val groups=mutableListOf(mat)
+            mat.optJSONObject("pbrMetallicRoughness")?.let { groups.add(it) }
+            for (key in supported) ext?.optJSONObject(key)?.let {
+                features.add(key.removePrefix("KHR_materials_"))
+                groups.add(it)
+            }
+            for (group in groups) for (key in group.keys()) {
+                if(!key.endsWith("Texture")) continue
+                val index=group.optJSONObject(key)?.optInt("index",-1) ?: -1
+                val source=textures.optJSONObject(index)?.optInt("source",-1) ?: -1
+                if(source !in 0 until images.length()) issues.add("$label • missing $key")
+            }
+        }
+        for(i in 0 until images.length()) {
+            val uri=images.getJSONObject(i).optString("uri","")
+            if(uri.isNotEmpty() && !uri.startsWith("data:") && !File(file.parentFile,Uri.decode(uri)).isFile)
+                issues.add("Missing image ${i+1}")
+        }
+        buildString {
+            append("${file.name} • ${materials.length()} materials • ${images.length()} images")
+            if(features.isNotEmpty()) append("\n"+features.joinToString())
+            if(issues.isNotEmpty()) append("\n"+issues.take(8).joinToString("\n"))
+        }
+    }.getOrElse { "${file.name} • metadata unavailable" }
+
+    private fun validateModels(root: File, models: JSONArray, files: MutableSet<File>) {
         for (i in 0 until models.length()) {
             val model = models.getJSONObject(i)
-            safeFile(root, text(model, "path"))
+            files.add(safeFile(root, text(model, "path")))
             if (model.has("wet_mud_albedo")) safeFile(root, text(model, "wet_mud_albedo"))
         }
     }
@@ -283,17 +343,19 @@ object StreamingZipExtractor {
         val durationKey = if (glbProject) "seconds" else "duration_seconds"
         var seconds = number(output, durationKey, if (output.has("total_frames") && fps > 0) integer(output, "total_frames", 150).toDouble() / fps else 5.0)
         var assetName = "GPU Water Project"
+        val files=linkedSetOf<File>()
         if (glbProject) {
             val asset = safeFile(root, text(manifest, "renderAsset"))
             require(asset.extension.equals("glb", true) || asset.extension.equals("gltf", true)) { "renderAsset must be a GLB or glTF file" }
+            files.add(asset)
             assetName = asset.nameWithoutExtension
             validateEnvironment(root, objectOrEmpty(manifest, "environment"))
-            if (manifest.has("models")) validateModels(root, manifest.getJSONArray("models"))
+            if (manifest.has("models")) validateModels(root, manifest.getJSONArray("models"), files)
             if (manifest.has("timeline")) json(safeFile(root, text(manifest, "timeline")))
         } else {
             val scene = json(safeFile(root, entry(entries, "scene", "scene.json")))
             validateEnvironment(root, objectOrEmpty(scene, "environment"))
-            if (scene.has("models")) validateModels(root, scene.getJSONArray("models"))
+            if (scene.has("models")) validateModels(root, scene.getJSONArray("models"), files)
             val timelineName = entry(entries, "timeline", "timeline.json")
             if (File(root, timelineName).isFile) {
                 val timeline = json(safeFile(root, timelineName))
@@ -316,7 +378,8 @@ object StreamingZipExtractor {
         return ImportedProject(
             root, text(manifest, "name", text(manifest, "project_name", assetName)), width, height, fps, seconds,
             fluid, if (glbProject) if (fluid) "Animated GLB + GPU water" else "Animated GLB" else "Real Water",
-            if (glbProject) integer(output, "profile", 1).coerceIn(0, 2) else 1
+            if (glbProject) integer(output, "profile", 1).coerceIn(0, 2) else 1,
+            files.joinToString("\n\n") { describeMaterials(it) }
         )
     }
 

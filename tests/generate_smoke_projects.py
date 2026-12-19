@@ -66,6 +66,12 @@ gltf = {
                                  {"sampler": 1, "target": {"node": 3, "path": "translation"}},
                                  {"sampler": 2, "target": {"node": 4, "path": "rotation"}}]}],
     "buffers": [{"byteLength": len(data)}], "bufferViews": views, "accessors": accessors}
+if "--layers" in sys.argv:
+    gltf["extensionsUsed"]=gltf["extensionsRequired"]=["KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission"]
+    gltf["materials"][0]["extensions"]={"KHR_materials_clearcoat":{"clearcoatFactor":1,"clearcoatRoughnessFactor":0.2},
+        "KHR_materials_sheen":{"sheenColorFactor":[0.85,0.15,0.25],"sheenRoughnessFactor":0.65}}
+    gltf["materials"][1]["extensions"]={"KHR_materials_transmission":{"transmissionFactor":0.9}}
+    gltf["materials"][1]["alphaMode"]="BLEND"
 json_chunk = json.dumps(gltf, separators=(",", ":")).encode()
 json_chunk += b" " * (-len(json_chunk) % 4)
 data += b"\0" * (-len(data) % 4)

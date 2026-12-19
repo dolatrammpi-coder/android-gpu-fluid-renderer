@@ -17,6 +17,10 @@ uniform vec3 uSH[9];
 uniform highp sampler2D uBrdf, uBankColor, uBankDepth;
 uniform mat4 uProjection, uView, uInvProj;
 uniform sampler2D uAlbedoTex;
+uniform sampler2D uMap0, uMap1, uMap2, uMap3;
+uniform mat3 uMapUV[6];
+uniform int uMapSet[6];
+uniform vec4 uLayer, uSheen;
 uniform sampler2D uNormalTex;
 uniform sampler2D uMetallicRoughnessTex;
 uniform sampler2D uAoTex;
@@ -75,6 +79,7 @@ vec3 srgbToLinear(vec3 color) {
     return mix(color / 12.92, pow((color + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), color));
 }
 vec2 textureUV(mat3 transform, int set) { return (transform * vec3(set == 1 ? vUV1 : vUV, 1.0)).xy; }
+vec2 layerUV(int i) { return textureUV(uMapUV[i],uMapSet[i]); }
 vec3 safeNormalize(vec3 value, vec3 fallback) {
     float lengthSquared = dot(value, value);
     return lengthSquared > 1e-16 ? value * inversesqrt(lengthSquared) : fallback;
@@ -209,6 +214,21 @@ void main() {
         vec3 fallbackT = abs(N.y) < 0.95 ? cross(vec3(0.0, 1.0, 0.0), N) : cross(vec3(1.0, 0.0, 0.0), N);
         T = safeNormalize(vTangent.xyz - N * dot(vTangent.xyz, N), normalize(fallbackT));
         B = cross(N, T) * vTangent.w;
+    }
+    vec3 coatNormal=N;
+    vec2 coatUV=layerUV(4);
+    vec2 cx=dFdx(coatUV), cy=dFdy(coatUV);
+    float det=cx.x*cy.y-cx.y*cy.x;
+    if(uLayer.x>0.0 && (uDecoded & 8)!=0 && uMaterialFactors.w<0.5) {
+        vec3 tangent=T, bitangent=B;
+        if(abs(det)>1e-9) {
+            tangent=(dFdx(vWorldPos)*cy.y-dFdy(vWorldPos)*cx.y)/det;
+            tangent=safeNormalize(tangent-N*dot(N,tangent),T);
+            bitangent=cross(N,tangent)*sign(det)*(gl_FrontFacing?1.0:-1.0);
+        }
+        vec3 mapped=texture(uWetnessTex,coatUV).xyz*2.0-1.0;
+        mapped.xy*=uLayer.w;
+        coatNormal=safeNormalize(mat3(tangent,bitangent,N)*mapped,N);
     }
     vec3 mappedNormal = texture(uNormalTex, normalUV).xyz * 2.0 - 1.0;
     mappedNormal.xy *= uMaterialFactors.z;
@@ -356,6 +376,43 @@ void main() {
         foliageSss = sssTint * uSunColor * (backLight * 0.55 + wrapLight * 0.26 + rimGlow * 0.28) * (0.35 + 0.65 * crownTopMask) * uFoliageSss * (1.0 - shadow * 0.35);
     }
     vec3 result = direct + ambient + foliageSss + emissive;
+    if(uNatural!=0 && uIsWater==0) {
+        // Thin glass transmits the opaque scene. Keep the surface reflection.
+        if(uLayer.z>0.0) {
+            float amount=clamp(uLayer.z*texture(uMap3,layerUV(3)).r,0.0,1.0)*(1.0-metallic)*revealMask;
+            vec2 pixel=1.0/vec2(textureSize(uBankColor,0));
+            vec2 uv=gl_FragCoord.xy*pixel;
+            vec2 radius=pixel*(roughness*roughness*10.0);
+            vec3 behind=texture(uBankColor,uv).rgb*0.4;
+            behind+=0.15*(texture(uBankColor,uv+radius).rgb+texture(uBankColor,uv-radius).rgb+
+                         texture(uBankColor,uv+vec2(radius.x,-radius.y)).rgb+texture(uBankColor,uv+vec2(-radius.x,radius.y)).rgb);
+            vec3 reflection=specLight(reflect(-V,N),roughness)*envF+specular*nl*uSunColor*(1.0-shadow);
+            result=mix(result,behind*albedo*(1.0-envF)+reflection+emissive,amount);
+        }
+        if(any(greaterThan(uSheen.rgb,vec3(0.0)))) {
+            vec3 tint=texture(uMap2,layerUV(2)).rgb;
+            tint=uSheen.rgb*((uDecoded & 4)!=0 ? tint : srgbToLinear(tint))*revealMask;
+            float sr=clamp(uSheen.a*(uMaterialFactors.w<0.5 ? texture(uWetMudAlbedoTex,layerUV(5)).a : 1.0),0.07,1.0);
+            float inv=1.0/(sr*sr);
+            float charlie=(2.0+inv)*pow(max(1.0-nh*nh,0.0),0.5*inv)/(2.0*PI);
+            float visibility=0.25/max(nl+nv-nl*nv,0.001);
+            float grazing=pow(clamp(1.0-nv,0.0,1.0),3.0);
+            result*=1.0-0.25*max(tint.r,max(tint.g,tint.b))*grazing;
+            result+=tint*(charlie*visibility*nl*uSunColor*(1.0-shadow)+diffuseLight(N)*ao*(0.08+0.55*grazing));
+        }
+        if(uLayer.x>0.0) {
+            float coat=clamp(uLayer.x*texture(uMap0,layerUV(0)).r,0.0,1.0)*revealMask;
+            float cr=clamp(uLayer.y*texture(uMap1,layerUV(1)).g,0.06,1.0);
+            float cv=clamp(dot(coatNormal,V),0.001,1.0), cl=max(dot(coatNormal,L),0.0);
+            float ch=max(dot(coatNormal,H),0.0);
+            float cf=fresnel(cv,vec3(0.04)).r;
+            float lobe=D_GGX(ch,cr)*G_SchlickGGX(cv,cr)*G_SchlickGGX(cl,cr)/(4.0*cv);
+            vec2 lut=texture(uBrdf,vec2(cv,cr)).rg;
+            vec3 glossy=specLight(reflect(-V,coatNormal),cr)*(0.04*lut.x+lut.y);
+            glossy+=uSunColor*(1.0-shadow)*lobe*fresnel(hv,vec3(0.04));
+            result=result*(1.0-coat*cf)+glossy*coat;
+        }
+    }
     // Realistic flowing turquoise-cobalt river shader (downstream current streaks, fine ripples, glittering sun facets, wake foam)
     if (uIsWater != 0) {
         float t = uSceneTime;

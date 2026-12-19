@@ -26,4 +26,14 @@ LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
 PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only"
 PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
+python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/layers" --layers
+for style in 0 1; do
+  export PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1
+  "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/layers/scene_only" "$RENDERER_TEST_BUILD/layer" 0.5
+  "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only" "$RENDERER_TEST_BUILD/plain" 0.5
+  if cmp -s "$RENDERER_TEST_BUILD/layer_0.ppm" "$RENDERER_TEST_BUILD/plain_0.ppm"; then
+    echo 'Material layer fixture did not change the image'
+    exit 1
+  fi
+done
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

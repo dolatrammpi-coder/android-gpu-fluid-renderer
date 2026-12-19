@@ -5,7 +5,7 @@
 
     <application
         android:allowBackup="true"
-        android:label="Prism Render Studio"
+        android:label="Prism Studio 1.1"
         android:icon="@drawable/ic_prism"
         android:largeHeap="true"
         android:supportsRtl="true"

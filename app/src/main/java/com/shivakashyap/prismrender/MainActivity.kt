@@ -105,7 +105,7 @@ class MainActivity : AppCompatActivity() {
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
         }
-        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  1.0  •  GPU preview"; textSize = 12f }
+        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  1.1  •  GPU preview"; textSize = 12f }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
         resSpinner = Spinner(this)
         fpsSpinner = Spinner(this)
@@ -219,7 +219,23 @@ class MainActivity : AppCompatActivity() {
             text = "Cancel Render"
             setOnClickListener { if (isExporting.get()) { renderCancelled.set(true); renderPaused.set(false) } }
         }
-        root.addView(statusText)
+        val reportButton=Button(this).apply {
+            text="Maps"
+            contentDescription="Material and texture report"
+            setOnClickListener {
+                val project=currentProject
+                val report=project?.materialReport.orEmpty().ifBlank { "Open a project with GLB models first." }
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Materials and textures")
+                    .setMessage("Natural and Natural Pro read clearcoat, sheen and thin glass. Custom shaders may override them.\n\n"+report)
+                    .setPositiveButton("OK",null).show()
+            }
+        }
+        root.addView(LinearLayout(this).apply {
+            gravity=Gravity.CENTER_VERTICAL
+            addView(statusText,LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
+            addView(reportButton)
+        })
         root.addView(telemetryText)
         root.addView(previewArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(resSpinner)

@@ -175,11 +175,67 @@ void waveTests() {
     }
     std::cout << "Wave heave range=" << baseline.range << " m; max tilt sine=" << baseline.maxTilt << '\n';
 }
+
+glm::vec3 currentMotion(int fps, glm::vec3 current, bool wet = true, bool drag = true) {
+    ProjectConfig cfg;
+    RigidBodyConfig body; body.nodeName = "Drifter"; body.radius = .4f; body.floorY = -100;
+    body.buoyancyEnabled = true; body.densityKgM3 = 450;
+    if (!drag) body.waterLinearDrag = body.waterDragCoefficient = 0;
+    cfg.rigidBodies = {body};
+    auto asset = scene("Drifter", {0,.03f,0});
+    ScenePhysicsSystem physics;
+    for (int frame = 0; frame <= 12 * fps; ++frame) {
+        const float t = float(frame) / fps;
+        physics.beginFrame(t); asset.sample(t);
+        physics.stepAsset(cfg,0,asset,t,[&](const glm::vec3&,float) { return WaterBodySample{wet,0,current}; });
+    }
+    return glm::vec3(asset.nodes[0].world[3]);
+}
+void currentTests() {
+    const auto baseline = currentMotion(120,{.4f,0,0});
+    assert(baseline.x > 3 && baseline.x < 4.8f);
+    for (int fps : {24,30,60}) near(currentMotion(fps,{.4f,0,0}).x,baseline.x);
+    near(currentMotion(60,{0,0,-.4f}).z,-baseline.x);
+    const auto diagonal = currentMotion(60,{.3f,0,.4f});
+    near(diagonal.x / diagonal.z,.75f);
+    near(currentMotion(60,{0,0,0}).x,0);
+    near(currentMotion(60,{.4f,0,0},false).x,0);
+    near(currentMotion(60,{.4f,0,0},true,false).x,0);
+    // The relative-velocity drag must converge, not overshoot or instantly snap.
+    RigidBodyConfig body; body.buoyancyEnabled = true; body.gravity = 0;
+    glm::vec3 v(0), angular(0), flow(2,0,-1);
+    float error = glm::length(flow);
+    for (int i = 0; i < 1200; ++i) {
+        scenephysics::integrateWaterVelocity(body,{true,1,flow},0,1.f/120,v,angular);
+        const float next = glm::length(v-flow);
+        assert(next <= error + 1e-6f && glm::dot(flow-v,flow) >= -1e-5f);
+        if (i == 0) assert(v.x > 0 && v.x < flow.x);
+        error = next;
+    }
+    assert(error < .001f);
+    const glm::vec2 u(.3f,-.2f), point(1,2);
+    constexpr float t = 2, age = 1.1f, dt = .001f;
+    const auto uv = scenephysics::currentTextureCoordinates(point + u*t,t,u);
+    const auto stillUV = scenephysics::currentTextureCoordinates(point,0,u);
+    near(uv.x,stillUV.x); near(uv.y,stillUV.y);
+    WaterWaveConfig waves;
+    const auto moving = scenephysics::ambientWaterWave(waves,point+u*t,t,u);
+    const auto still = scenephysics::ambientWaterWave(waves,point,t);
+    near(moving.height,still.height); near(moving.slope.x,still.slope.x);
+    const auto parcelPlus = scenephysics::ambientWaterWave(waves,point+u*(t+dt),t+dt,u);
+    const auto parcelMinus = scenephysics::ambientWaterWave(waves,point+u*(t-dt),t-dt,u);
+    near(moving.verticalVelocity,(parcelPlus.height-parcelMinus.height)/(2*dt),1e-4f);
+    const glm::vec4 hit(0,0,.4f,.8f);
+    near(scenephysics::impactWaterWave(hit,age,point+u*age,u).height,
+         scenephysics::impactWaterWave(hit,age,point).height);
+    std::cout << "PASS: current drift, reverse/diagonal/zero/dry/zero-drag controls, advection and FPS invariance\n";
+}
 }
 int main() {
     clockAndPoseTests();
     waterTests();
     releaseTimingTest();
     waveTests();
+    currentTests();
     std::cout << "Scene physics: multi-asset clocks, replay, buoyancy, drag and 24/30/60/120 FPS passed\n";
 }

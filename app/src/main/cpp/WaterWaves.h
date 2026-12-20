@@ -7,12 +7,22 @@ namespace scenephysics {
 struct WaterWaveSample {
     float height = 0;
     glm::vec2 slope{0}; // d(height)/dx, d(height)/dz
-    float verticalVelocity = 0;
+    float verticalVelocity = 0; // Material/parcel velocity, not fixed-position advection speed.
 };
 
-// Keep these two kernels in sync with PRISM_WAVE_KERNELS in pbr_scene.frag.
+// Keep current-coordinate and wave kernels in sync with PRISM_WAVE_KERNELS in pbr_scene.frag.
 // A native GLES transform-feedback test compares the actual shader to this code.
-inline WaterWaveSample ambientWaterWave(const WaterWaveConfig& w, glm::vec2 point, float seconds) {
+inline glm::vec2 currentTextureCoordinates(glm::vec2 point, float seconds, glm::vec2 current) {
+    const float speed = glm::length(current);
+    const glm::vec2 along = speed > 1e-6f ? current / speed : glm::vec2(0, 1);
+    const glm::vec2 across(along.y, -along.x);
+    const auto advected = point - current * seconds;
+    return {glm::dot(advected, across), glm::dot(advected, along)};
+}
+
+inline WaterWaveSample ambientWaterWave(const WaterWaveConfig& w, glm::vec2 point, float seconds,
+                                        glm::vec2 current = glm::vec2(0)) {
+    point -= current * seconds;
     const glm::vec2 d = glm::normalize(glm::vec2(w.direction.x, w.direction.z));
     const glm::vec2 e(0.6f * d.x - 0.8f * d.y, 0.8f * d.x + 0.6f * d.y);
     const float k = 6.2831853f / w.wavelength;
@@ -25,9 +35,10 @@ inline WaterWaveSample ambientWaterWave(const WaterWaveConfig& w, glm::vec2 poin
             -w.amplitude * (a * std::cos(p) + 0.35f * b * std::cos(q))};
 }
 
-inline WaterWaveSample impactWaterWave(glm::vec4 hit, float age, glm::vec2 point) {
+inline WaterWaveSample impactWaterWave(glm::vec4 hit, float age, glm::vec2 point,
+                                       glm::vec2 current = glm::vec2(0)) {
     if (age < 0 || age >= 2.8f) return {};
-    const glm::vec2 offset = point - glm::vec2(hit);
+    const glm::vec2 offset = point - glm::vec2(hit) - current * age;
     const float r = glm::length(offset);
     const float front = hit.z * 0.55f + age * 1.90f;
     const float width = 0.48f + 0.45f * hit.z + 0.20f * age;

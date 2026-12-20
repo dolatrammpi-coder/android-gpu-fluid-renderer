@@ -77,6 +77,13 @@ int main(int argc, char** argv) {
     assert(!cfg.loadFromDirectory(dir.string()));
     write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_waves":{"direction":[0,1,0]}}})");
     assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_current":{"direction":[2,0,0],"speed_m_s":0.4}}})");
+    assert(cfg.loadFromDirectory(dir.string()));
+    assert(near(cfg.waterCurrent.velocity().x,.4f) && near(cfg.waterCurrent.velocity().z,0));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_current":{"speed_m_s":-1}}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_current":{"direction":[0,1,0]}}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
     fs::remove_all(dir);
     for (int i = 1; i < argc; ++i) {
         if (!cfg.loadFromDirectory(argv[i])) { std::cerr << argv[i] << ": " << cfg.getLastError() << '\n'; return 1; }

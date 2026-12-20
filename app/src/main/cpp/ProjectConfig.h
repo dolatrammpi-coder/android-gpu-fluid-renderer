@@ -82,6 +82,12 @@ struct WaterWaveConfig {
     glm::vec3 direction{0.8f, 0, 0.6f};
 };
 
+struct WaterCurrentConfig {
+    glm::vec3 direction{0, 0, 1};
+    float speed = 0; // m/s. Opt in; existing buoyancy projects remain in still water.
+    glm::vec3 velocity() const { return direction * speed; }
+};
+
 struct ParticleEmitterConfig {
     std::string type = "dust";
     glm::vec3 position{0.0f};
@@ -166,6 +172,7 @@ struct ProjectConfig {
     std::vector<SpringBoneConfig> springBones;
     std::vector<RigidBodyConfig> rigidBodies;
     WaterWaveConfig waterWaves;
+    WaterCurrentConfig waterCurrent;
     std::vector<ParticleEmitterConfig> particleEmitters;
     std::vector<ModelEntry> models;
 

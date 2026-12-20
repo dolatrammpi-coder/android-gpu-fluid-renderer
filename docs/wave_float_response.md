@@ -97,8 +97,8 @@ distributed hull-pressure or center-of-mass solver. Water geometry is still the
 authored/fitted plane: wave height affects shading/refraction and body forces,
 not a tessellated, displaced fluid mesh. Shoreline wet masking gates forces and
 attenuates wave response near shallow edges (CPU atlas sampling is approximate).
-There is no new current-driven drift, continuous wake, obstacle reflection or
-boat-hull stability solver in this change.
+Uniform [current-driven drift](water_current.md) can be configured separately.
+There is no continuous wake, obstacle reflection or boat-hull stability solver.
 
 Up to the same four recent matching contact events affect a body's surface
 sample and a water draw. Newly detected contact events enter subsequent physics

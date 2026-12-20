@@ -81,6 +81,24 @@ for frame in range(1, 6):
         assert changed > 5, ("Wood must visibly respond to waves/tilt", frame, control, changed)
 print("PASS: wave heave and isolated tilt both change the floating board render")
 PYWAVERENDER
+python3 tests/generate_buoyancy_test.py "$RENDERER_TEST_BUILD/current_response" --current --suite
+for variant in enabled disabled; do
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/current_response/$variant" "$RENDERER_TEST_BUILD/current_response/$variant" 0 6 12
+done
+python3 - "$RENDERER_TEST_BUILD/current_response" <<'PYCURRENT'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def image(variant, frame):
+    return (root / f"{variant}_{frame}.ppm").read_bytes().split(b"\n", 3)[3]
+assert image("enabled",0) == image("disabled",0), "Initial current-control poses differ"
+for frame in (1,2):
+    a,b = image("enabled",frame),image("disabled",frame)
+    count = sum(a[i:i+3] != b[i:i+3] for i in range(0,len(a),3))
+    assert count > 30, ("Drag must visibly transport the floating board",frame,count)
+print("PASS: shared-current rendered drift versus zero-drag control")
+PYCURRENT
 python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/layers" --layers
 for style in 0 1; do
   export PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1

@@ -948,24 +948,28 @@ struct GltfSceneRenderer::Impl {
             const auto cell = glm::ivec2(uv * glm::vec2(shorelineSize));
             coverage = glm::smoothstep(0.015f, 0.20f, shorelineDepth[size_t(cell.y) * size_t(shorelineSize.x) + size_t(cell.x)]);
         }
-        auto wave = scenephysics::ambientWaterWave(cfg.waterWaves, point, seconds);
+        const auto velocity = cfg.waterCurrent.velocity();
+        const glm::vec2 current(velocity.x, velocity.z);
+        auto wave = scenephysics::ambientWaterWave(cfg.waterWaves, point, seconds, current);
         glm::vec2 impactSlope(0);
         int count = 0;
         for (auto hit = waterImpacts.rbegin(); hit != waterImpacts.rend() && count < 4; ++hit) {
             if (hit->model != selected->model || hit->node != selected->node || seconds < hit->time) continue;
             ++count;
             const float age = seconds - hit->time;
-            const auto impact = scenephysics::impactWaterWave(hit->wave, age, point);
+            const auto impact = scenephysics::impactWaterWave(hit->wave, age, point, current);
             wave.height += impact.height;
             impactSlope += impact.slope;
             constexpr float dt = 0.001f;
-            wave.verticalVelocity += (scenephysics::impactWaterWave(hit->wave, age + dt, point).height -
-                scenephysics::impactWaterWave(hit->wave, age - dt, point).height) / (2 * dt);
+            // Material derivative: follow a parcel transported by the current,
+            // rather than mistaking horizontal advection for vertical water speed.
+            wave.verticalVelocity += (scenephysics::impactWaterWave(hit->wave, age + dt, point + current * dt, current).height -
+                scenephysics::impactWaterWave(hit->wave, age - dt, point - current * dt, current).height) / (2 * dt);
         }
         wave.slope += impactSlope / std::max(1.0f, glm::length(impactSlope) * 1.5f);
         result.displacement = wave.height * coverage;
         result.level = selected->level + result.displacement;
-        result.velocity.y = wave.verticalVelocity * coverage;
+        result.velocity = glm::vec3(velocity.x, wave.verticalVelocity * coverage, velocity.z);
         result.normal = glm::normalize(glm::vec3(-wave.slope.x * coverage, 1, -wave.slope.y * coverage));
         return result;
     }
@@ -1447,6 +1451,8 @@ void main() {
         glUniform1i(uniform("uPro"), cfg.look == 1 ? 1 : 0);
         glUniform4f(uniform("uWaterWaveParams"), cfg.waterWaves.amplitude, cfg.waterWaves.wavelength, cfg.waterWaves.speed, 0);
         glUniform2f(uniform("uWaterWaveDirection"), cfg.waterWaves.direction.x, cfg.waterWaves.direction.z);
+        const auto current = cfg.waterCurrent.velocity();
+        glUniform2f(uniform("uWaterCurrentVelocity"), current.x, current.z);
         if (natural) {
             glActiveTexture(GL_TEXTURE9);
             glBindTexture(GL_TEXTURE_2D, brdf);

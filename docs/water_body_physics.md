@@ -110,8 +110,9 @@ coupled fluid pressure are separate work. Set floor/container collision data to
 match the bed; this change does not create arbitrary GLB terrain collisions.
 Forces are sampled at the body center's XZ location. Unfitted bounds are an
 approximation for irregular shorelines; use supported shoreline fitting there.
-Body drag includes wave vertical velocity, independently of the river shader's
-decorative horizontal current. Very small/fast bodies can still need a
+Body drag includes wave vertical velocity and the configured
+[horizontal current](water_current.md), shared with the river shader.
+Very small/fast bodies can still need a
 smaller physics step or swept collision in future work.
 
 Regression coverage includes asset order, multiple GLBs, repeated samples,

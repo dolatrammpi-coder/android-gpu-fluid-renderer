@@ -43,6 +43,7 @@ uniform vec4 uWaterContacts[4]; // world XZ origin, collision radius, impact str
 uniform float uWaterContactAges[4];
 uniform vec4 uWaterWaveParams; // amplitude, wavelength, speed scale, unused
 uniform vec2 uWaterWaveDirection;
+uniform vec2 uWaterCurrentVelocity; // world XZ m/s, shared with buoyancy drag
 uniform float uCanopyDapple;
 uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
@@ -188,7 +189,15 @@ vec3 riverReflection(vec3 origin, vec3 ray, vec3 sky) {
     return sky;
 }
 // PRISM_WAVE_KERNELS_BEGIN
+vec2 prismCurrentCoordinates(vec2 point, float seconds) {
+    float speed = length(uWaterCurrentVelocity);
+    vec2 along = speed > 0.000001 ? uWaterCurrentVelocity / speed : vec2(0.0, 1.0);
+    vec2 across = vec2(along.y, -along.x);
+    vec2 advected = point - uWaterCurrentVelocity * seconds;
+    return vec2(dot(advected, across), dot(advected, along));
+}
 vec4 prismAmbientWave(vec2 point, float seconds) {
+    point -= uWaterCurrentVelocity * seconds;
     vec2 d = normalize(uWaterWaveDirection);
     vec2 e = vec2(0.6 * d.x - 0.8 * d.y, 0.8 * d.x + 0.6 * d.y);
     float k = 6.2831853 / uWaterWaveParams.y;
@@ -201,7 +210,7 @@ vec4 prismAmbientWave(vec2 point, float seconds) {
 }
 vec3 prismImpactWave(vec4 hit, float age, vec2 point) {
     if (age < 0.0 || age >= 2.8) return vec3(0.0);
-    vec2 offset = point - hit.xy;
+    vec2 offset = point - hit.xy - uWaterCurrentVelocity * age;
     float r = length(offset);
     float front = hit.z * 0.55 + age * 1.90;
     float width = 0.48 + 0.45 * hit.z + 0.20 * age;
@@ -462,8 +471,8 @@ void main() {
             shoreDepth = texture(uWetnessTex, shoreUV).r;
             if (shoreDepth <= 0.0) discard;
         }
-        // Downstream flow along +Z with organic turbulent domain warp
-        vec2 flowUV = vec2(wp.x, wp.y - t * 2.15);
+        // World current direction/speed drives both visual advection and body drag.
+        vec2 flowUV = prismCurrentCoordinates(wp, t);
         float warp1 = sin(flowUV.x * 0.28 + flowUV.y * 0.14) * 1.45 + cos(flowUV.x * 0.19 - flowUV.y * 0.22 + t * 0.35) * 1.15;
         float warp2 = sin(flowUV.x * 0.62 - flowUV.y * 0.34 + warp1 * 0.5) * 0.65;
         vec2 p = flowUV + vec2(warp1 * 0.55, warp2 * 0.45);
@@ -513,7 +522,7 @@ void main() {
         for (int i = 0; i < uWaterImpactCount; ++i) {
             vec4 hit = uWaterContacts[i];
             float age = uWaterContactAges[i];
-            float r = length(wp - hit.xy);
+            float r = length(wp - hit.xy - uWaterCurrentVelocity * age);
             vec3 wave = prismImpactWave(hit, age, wp);
             impactHeight += wave.x;
             impactSlope += wave.yz;

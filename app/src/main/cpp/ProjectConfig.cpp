@@ -240,6 +240,14 @@ void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
 
 void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
     if (!r.object(ph, "physics")) return;
+    const auto current = member(ph, "water_current");
+    if (r.object(current, "water_current")) {
+        auto& c = cfg.waterCurrent;
+        c.direction = r.direction(current, "direction", c.direction);
+        c.speed = r.number(current, "speed_m_s", c.speed);
+        if (c.speed < 0 || c.speed > 20 || std::fabs(c.direction.y) > 1e-5f)
+            r.fail("water_current requires horizontal direction and speed_m_s from 0 to 20");
+    }
     const auto waves = member(ph, "water_waves");
     if (r.object(waves, "water_waves")) {
         auto& w = cfg.waterWaves;

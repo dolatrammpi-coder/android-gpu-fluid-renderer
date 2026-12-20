@@ -67,6 +67,29 @@ def create_wave_test(folder, fps=60, follow=True):
     path.write_text(json.dumps(project, indent=2) + "\n")
 
 
+def create_current_test(folder, fps=60, drag_enabled=True):
+    create(folder, fps)
+    vertices = tuple((x, y, z) for x in (-.85,.85) for y in (-.12,.12) for z in (-.24,.24))
+    faces = (0,1,3,0,3,2, 4,6,7,4,7,5, 0,4,5,0,5,1,
+             2,3,7,2,7,6, 0,2,6,0,6,4, 1,5,7,1,7,3)
+    glb(folder / "assets/Wood.glb", "Wood", vertices, faces, [.65,.27,.08,1])
+    glb(folder / "assets/WoodNoDrag.glb", "WoodNoDrag", vertices, faces, [.1,.35,.65,1])
+    path = folder / "project.json"
+    project = json.loads(path.read_text())
+    project["name"] = "Prism Current Drift Test"
+    project["models"] = [{"id": "river", "path": "assets/water.glb"},
+        {"id": "drifter", "path": "assets/Wood.glb", "transform": {"translation": [-1.6,.03,-.8]}},
+        {"id": "reference", "path": "assets/WoodNoDrag.glb", "transform": {"translation": [-1.6,.03,.8]}}]
+    project["physics"]["water_current"] = {"direction": [1,0,0], "speed_m_s": .2}
+    bodies = []
+    for name, drag in [("Wood",drag_enabled),("WoodNoDrag",False)]:
+        bodies.append({"node": name, "radius": .4, "floor_y": -3,
+            "buoyancy": {"enabled": True, "density_kg_m3": 450,
+                "linear_drag": 1.5 if drag else 0, "drag_coefficient": .8 if drag else 0}})
+    project["physics"]["rigid_bodies"] = bodies
+    path.write_text(json.dumps(project, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
@@ -74,18 +97,23 @@ if __name__ == "__main__":
     parser.add_argument("--suite", action="store_true", help="Include native-test shader copies and disabled-force control")
     parser.add_argument("--zip", action="store_true", help="Also create DESTINATION.zip for the phone")
     parser.add_argument("--waves", action="store_true", help="Long floating board with wave heave/tilt; suite includes a wave-follow-off control")
+    parser.add_argument("--current", action="store_true", help="Orange drag-driven drifter and blue zero-drag reference in a +X current")
     args = parser.parse_args()
     if args.suite:
         for name, enabled in [("enabled", True), ("disabled", False)]:
             folder = args.destination / name
-            if args.waves:
+            if args.current:
+                create_current_test(folder, args.fps, enabled)
+            elif args.waves:
                 create_wave_test(folder, args.fps, enabled)
             else:
                 create(folder, args.fps, enabled)
             shutil.copytree(Path(__file__).resolve().parents[1] / "app/src/main/assets/shaders",
                             folder / "shaders", dirs_exist_ok=True)
     else:
-        if args.waves:
+        if args.current:
+            create_current_test(args.destination, args.fps)
+        elif args.waves:
             create_wave_test(args.destination, args.fps)
         else:
             create(args.destination, args.fps)

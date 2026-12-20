@@ -189,3 +189,6 @@ for the per-asset physics clock fix, opt-in buoyancy and water resistance.
 
 Floating bodies also support [wave-driven bobbing and tilt](docs/wave_float_response.md),
 with matching CPU/GPU wave kernels and fixed-step FPS regression tests.
+
+[Uniform water current](docs/water_current.md) now drives shader advection and
+water-relative rigid-body drag from a shared direction/speed setting.

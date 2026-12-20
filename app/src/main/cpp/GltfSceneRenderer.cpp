@@ -240,9 +240,15 @@ struct GltfSceneRenderer::Impl {
     GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
     size_t shorelineModel = 0, shorelineNode = 0;
     glm::vec4 shorelineBounds{0.0f};
-    std::array<glm::vec4, 4> waterContacts{};
-    std::array<float, 4> waterContactAges{};
-    std::unordered_map<std::string, float> contactStarts;
+    glm::ivec2 shorelineSize{0};
+    std::vector<float> shorelineDepth;
+    struct WaterImpact {
+        size_t model, node;
+        glm::vec4 wave; // world XZ origin, radius, strength
+        float time;
+    };
+    std::vector<WaterImpact> waterImpacts;
+    std::unordered_map<uint64_t, glm::vec3> previousContactPositions;
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLint shadowWindParamsLoc = -1, shadowWindTimeLoc = -1;
     scenephysics::ScenePhysicsSystem physics;
@@ -749,6 +755,8 @@ struct GltfSceneRenderer::Impl {
         if (shorelineVao) glDeleteVertexArrays(1, &shorelineVao);
         if (shorelineVbo) glDeleteBuffers(1, &shorelineVbo);
         shorelineTexture = shorelineVao = shorelineVbo = 0;
+        shorelineDepth.clear();
+        shorelineSize = glm::ivec2(0);
     }
 
     bool updateShoreline() {
@@ -869,8 +877,120 @@ struct GltfSceneRenderer::Impl {
         shorelineModel = river->modelIndex;
         shorelineNode = riverNode;
         shorelineBounds = glm::vec4(first, extent);
+        shorelineSize = grid.size;
+        shorelineDepth = std::move(depth);
         LOGI("Terrain shoreline: %d x %d, water height %.3f", grid.size.x, grid.size.y, waterY);
         return checkGl("Terrain shoreline upload");
+    }
+
+    bool wetAt(size_t model, size_t node, glm::vec2 point) const {
+        if (!shorelineTexture || model != shorelineModel || node != shorelineNode) return true;
+        const glm::vec2 uv = (point - glm::vec2(shorelineBounds)) / glm::vec2(shorelineBounds.z, shorelineBounds.w);
+        if (uv.x < 0.0f || uv.y < 0.0f || uv.x >= 1.0f || uv.y >= 1.0f) return false;
+        const auto cell = glm::ivec2(uv * glm::vec2(shorelineSize));
+        return shorelineDepth[size_t(cell.y) * size_t(shorelineSize.x) + size_t(cell.x)] > 0.0f;
+    }
+
+    void updateWaterImpacts(float seconds, float previousTime) {
+        const float dt = seconds - previousTime;
+        if (dt < 0.0f) {
+            previousContactPositions.clear();
+            waterImpacts.clear();
+        }
+        if (dt == 0.0f && !previousContactPositions.empty()) return;
+        waterImpacts.erase(std::remove_if(waterImpacts.begin(), waterImpacts.end(),
+            [seconds](const WaterImpact& hit) { return seconds - hit.time >= 2.8f; }), waterImpacts.end());
+
+        struct Surface {
+            size_t model, node;
+            float level;
+            glm::vec2 lower, upper;
+        };
+        std::vector<Surface> surfaces;
+        for (const auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
+            const auto& node = asset.timeline.nodes[i];
+            if (!node.active || node.mesh < 0 || !asset.waterNodes[i]) continue;
+            const auto& mesh = asset.meshes[size_t(node.mesh)];
+            if (mesh.empty()) continue;
+            const float level = (node.world * glm::vec4(mesh.front().center, 1)).y;
+            glm::vec2 lower(std::numeric_limits<float>::max()), upper(-std::numeric_limits<float>::max());
+            for (const auto& p : mesh) for (int corner = 0; corner < 8; ++corner) {
+                const glm::vec3 local((corner & 1) ? p.maxBounds.x : p.minBounds.x,
+                                      (corner & 2) ? p.maxBounds.y : p.minBounds.y,
+                                      (corner & 4) ? p.maxBounds.z : p.minBounds.z);
+                const glm::vec4 world = node.world * glm::vec4(local, 1);
+                const glm::vec2 xz(world.x, world.z);
+                lower = glm::min(lower, xz);
+                upper = glm::max(upper, xz);
+            }
+            if (shorelineTexture && shorelineModel == asset.modelIndex && shorelineNode == i) {
+                lower = glm::vec2(shorelineBounds);
+                upper = lower + glm::vec2(shorelineBounds.z, shorelineBounds.w);
+            }
+            surfaces.push_back({asset.modelIndex, i, level, lower, upper});
+        }
+
+        std::unordered_map<uint64_t, glm::vec3> nextPositions;
+        for (const auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
+            const auto& node = asset.timeline.nodes[i];
+            if (!node.active || node.name.find("[water_interactor]") == std::string::npos) continue;
+            const uint64_t key = (uint64_t(asset.modelIndex) << 32) | uint64_t(i);
+            glm::vec3 center(node.world[3]);
+            float radius = 0.35f;
+            if (node.mesh >= 0 && !asset.meshes[size_t(node.mesh)].empty()) {
+                const auto& primitive = asset.meshes[size_t(node.mesh)][0];
+                const float scale = std::max({glm::length(glm::vec3(node.world[0])),
+                                              glm::length(glm::vec3(node.world[1])),
+                                              glm::length(glm::vec3(node.world[2]))});
+                center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
+                radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * scale * 0.25f);
+            }
+            nextPositions.emplace(key, center);
+            const auto previous = previousContactPositions.find(key);
+            if (dt <= 0.0f || dt > 0.5f || previous == previousContactPositions.end()) continue;
+            const glm::vec3 travel = center - previous->second;
+            const float speed = -travel.y / dt;
+            if (speed < 0.10f) continue;
+            const Surface* first = nullptr;
+            float contact = 1.0f;
+            glm::vec2 origin(0);
+            for (const auto& water : surfaces) {
+                const float gap = previous->second.y - radius - water.level;
+                if (gap <= 0.0f || gap + travel.y > 0.0f) continue;
+                const float u = gap / -travel.y;
+                if (first && u >= contact) continue;
+                const auto position = previous->second + travel * u;
+                const glm::vec2 point(position.x, position.z);
+                if (glm::any(glm::lessThan(point, water.lower)) || glm::any(glm::greaterThan(point, water.upper))
+                    || !wetAt(water.model, water.node, point)) continue;
+                first = &water;
+                contact = u;
+                origin = point;
+            }
+            if (first) {
+                const float strength = glm::clamp(speed / 6.0f, 0.12f, 1.0f);
+                if (waterImpacts.size() == 8) waterImpacts.erase(waterImpacts.begin());
+                waterImpacts.push_back({first->model, first->node,
+                    glm::vec4(origin, radius, strength), previousTime + contact * dt});
+            }
+        }
+        previousContactPositions.swap(nextPositions);
+    }
+
+    void uploadWaterImpacts(size_t model, size_t node) {
+        std::array<glm::vec4, 4> waves;
+        std::array<float, 4> ages;
+        GLsizei count = 0;
+        for (auto hit = waterImpacts.rbegin(); hit != waterImpacts.rend() && count < 4; ++hit) {
+            if (hit->model != model || hit->node != node) continue;
+            waves[count] = hit->wave;
+            ages[count++] = std::max(0.0f, lastTimeSec - hit->time);
+        }
+        glUniform1i(uniform("uWaterImpactCount"), count);
+        if (count > 0) {
+            glUniform4fv(uniform("uWaterContacts[0]"), count, glm::value_ptr(waves[0]));
+            glUniform1fv(uniform("uWaterContactAges[0]"), count, ages.data());
+        }
     }
 
     GLint uniform(const char* name) {
@@ -1129,8 +1249,7 @@ struct GltfSceneRenderer::Impl {
         glUniform1f(uniform("uFoliageSss"), cfg.foliageSssStrength);
         glUniform1f(uniform("uCanopyDapple"), cfg.canopyDappleStrength);
         glUniform1f(uniform("uSceneTime"), lastTimeSec);
-        glUniform4fv(uniform("uWaterContacts[0]"), 4, glm::value_ptr(waterContacts[0]));
-        glUniform1fv(uniform("uWaterContactAges[0]"), 4, waterContactAges.data());
+
         glUniform1f(uniform("uWindTime"), lastTimeSec * cfg.windSpeed);
         const glm::vec3 mainWindDir = glm::dot(cfg.windDirection, cfg.windDirection) > 1e-6f ? glm::normalize(cfg.windDirection) : glm::vec3(0.85f, 0.0f, 0.52f);
         glUniform1f(uniform("uClayRevealEnabled"), cfg.clayRevealEnabled ? 1.0f : 0.0f);
@@ -1156,6 +1275,7 @@ struct GltfSceneRenderer::Impl {
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
+            if (isWater) uploadWaterImpacts(asset.modelIndex, size_t(draw.node));
             const bool fitted = isWater && shorelineTexture && asset.modelIndex == shorelineModel
                                 && size_t(draw.node) == shorelineNode;
             glUniform1i(uniform("uFitShoreline"), fitted);
@@ -1293,7 +1413,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
 }
 
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
-    if (seconds < impl_->lastTimeSec - 0.0001f) impl_->contactStarts.clear();
+    const float previousTime = impl_->lastTimeSec;
     impl_->lastTimeSec = seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
     for(auto& asset:impl_->assets) {
@@ -1301,44 +1421,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
         impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds);
     }
     if (!impl_->updateShoreline()) return false;
-    // Water contact markers are named [water_interactor] in the animated GLB.
-    // Compute the water height from the transformed river mesh, so offscreen
-    // objects and a train passing over a bridge cannot trigger ripples.
-    impl_->waterContacts.fill(glm::vec4(0.0f));
-    impl_->waterContactAges.fill(0.0f);
-    float waterY = 0.0f;
-    bool hasWater = false;
-    for (const auto& asset : impl_->assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
-        const auto& node = asset.timeline.nodes[i];
-        if (!node.active || node.mesh < 0 || !asset.waterNodes[i]) continue;
-        const auto& primitives = asset.meshes[size_t(node.mesh)];
-        if (primitives.empty()) continue;
-        waterY = (node.world * glm::vec4(primitives[0].center, 1.0f)).y;
-        hasWater = true;
-        break;
-    }
-    if (hasWater) {
-        size_t count = 0;
-        for (const auto& asset : impl_->assets) for (const auto& node : asset.timeline.nodes) {
-            if (!node.active || node.name.find("[water_interactor]") == std::string::npos) continue;
-            const std::string key = std::to_string(asset.modelIndex) + "/" + node.name;
-            const glm::vec3 center(node.world[3]);
-            float radius = 0.35f;
-            if (node.mesh >= 0 && !asset.meshes[size_t(node.mesh)].empty()) {
-                const auto& primitive = asset.meshes[size_t(node.mesh)][0];
-                radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * 0.25f);
-            }
-            const float penetration = radius - std::fabs(center.y - waterY);
-            if (penetration <= 0.0f) { impl_->contactStarts.erase(key); continue; }
-            auto [it, inserted] = impl_->contactStarts.emplace(key, seconds);
-            const float age = std::max(0.0f, seconds - it->second);
-            if (age < 2.8f && count < impl_->waterContacts.size()) {
-                impl_->waterContacts[count] = glm::vec4(center.x, center.z, radius,
-                    glm::clamp(penetration / radius, 0.0f, 1.0f));
-                impl_->waterContactAges[count++] = age;
-            }
-        }
-    }
+    impl_->updateWaterImpacts(seconds, previousTime);
     return true;
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
@@ -1396,6 +1479,9 @@ void GltfSceneRenderer::release() {
     auto& state = *impl_;
     for(auto& asset:state.assets)asset.release();
     state.assets.clear();
+    state.waterImpacts.clear();
+    state.previousContactPositions.clear();
+    state.lastTimeSec = 0.0f;
     state.releaseShoreline();
     state.shorelineDirty = true;
     state.uniformLocations.clear();

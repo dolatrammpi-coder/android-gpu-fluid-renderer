@@ -54,6 +54,12 @@ for motion in miss slow fast; do
       0.7 1.03 1.06 1.25 1.55 4.4
   done
 done
+for flag in none left right both; do
+  variant="pair-$flag"
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/contact/$variant" "$RENDERER_TEST_BUILD/contact/$variant" \
+    0.7 1.03 1.06 1.25 1.55 1.75
+done
 python3 - "$RENDERER_TEST_BUILD/contact" <<'PYCONTACT'
 import sys
 from pathlib import Path
@@ -72,7 +78,24 @@ for motion in ("miss", "slow", "fast"):
         assert not any(counts), counts
     else:
         assert counts[3] > 0 and counts[4] > 0, (motion, counts)
-print("Equal-pose velocity comparison at 1.25s:",
-      pixels("slow", "tagged", 3) == pixels("fast", "tagged", 3))
+assert pixels("slow", "plain", 3) == pixels("fast", "plain", 3), "Equal-pose control mismatch"
+def effect_energy(motion):
+    normal = pixels(motion, "plain", 3)
+    contact = pixels(motion, "tagged", 3)
+    return sum(abs(a - b) for a, b in zip(normal, contact))
+slow, fast = effect_energy("slow"), effect_energy("fast")
+print(f"Equal-pose, contact-only image difference at 1.25s: slow={slow}, fast={fast}")
+assert fast > slow, (slow, fast)
+# At 1.55s both wave packets reach the area between the stones.
+pair = {flag: pixels("pair", flag, 4) for flag in ("none", "left", "right", "both")}
+overlap = 0
+for y in range(139, 182):
+    for x in range(81, 99):
+        i = 3 * (y * 180 + x)
+        none, left, right, both = (pair[k][i:i+3] for k in ("none", "left", "right", "both"))
+        if left != none and right != none and both != left and both != right:
+            overlap += 1
+print(f"Pixels affected by both impacts between the stones: {overlap}")
+assert overlap > 5, "Both wave packets must affect the common water surface"
 PYCONTACT
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

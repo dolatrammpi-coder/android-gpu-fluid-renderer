@@ -73,6 +73,10 @@ def create(folder, mode):
         tracks = [("Miss [water_interactor]", -3.2, miss),
                   ("Slow [water_interactor]", 0, slow),
                   ("Fast [water_interactor]", 3.2, fast)]
+    elif mode.startswith("pair-"):
+        active = mode.removeprefix("pair-")
+        tracks = [("Left" + (" [water_interactor]" if active in ("left", "both") else ""), -1.2, slow),
+                  ("Right" + (" [water_interactor]" if active in ("right", "both") else ""), 1.2, slow)]
     else:
         motion, tagged = mode.split("-")
         keys = {"slow": slow, "fast": fast, "miss": miss}[motion]
@@ -100,12 +104,12 @@ if __name__ == "__main__":
     parser.add_argument("--suite", action="store_true")
     args = parser.parse_args()
     if args.suite:
-        for motion in ("miss", "slow", "fast"):
-            for flag in ("plain", "tagged"):
-                mode = f"{motion}-{flag}"
-                folder = args.destination / mode
-                create(folder, mode)
-                shaders = Path(__file__).resolve().parents[1] / "app/src/main/assets/shaders"
-                shutil.copytree(shaders, folder / "shaders", dirs_exist_ok=True)
+        single = [f"{motion}-{flag}" for motion in ("miss", "slow", "fast") for flag in ("plain", "tagged")]
+        pair = ["pair-none", "pair-left", "pair-right", "pair-both"]
+        shaders = Path(__file__).resolve().parents[1] / "app/src/main/assets/shaders"
+        for mode in single + pair:
+            folder = args.destination / mode
+            create(folder, mode)
+            shutil.copytree(shaders, folder / "shaders", dirs_exist_ok=True)
     else:
         create(args.destination, "phone")

@@ -38,7 +38,8 @@ uniform int uIsFoliage;
 uniform int uIsWater;
 uniform int uFitShoreline;
 uniform vec4 uShorelineBounds; // world min x,z and size x,z
-uniform vec4 uWaterContacts[4]; // xz center, collision radius, immersion
+uniform int uWaterImpactCount;
+uniform vec4 uWaterContacts[4]; // world XZ origin, collision radius, impact strength
 uniform float uWaterContactAges[4];
 uniform float uCanopyDapple;
 uniform float uSceneTime;
@@ -471,6 +472,36 @@ void main() {
             float drift = sin(dot(wp, alongBank) * 2.7 - t * 2.1);
             slope = mix(slope, slope * 0.42 + acrossBank * (0.026 * drift), band);
         }
+        // Sum signed wave heights and their radial derivatives before shading.
+        // Crests reinforce crests and cancel troughs in the overlap region.
+        float impactHeight = 0.0;
+        float contactFoam = 0.0;
+        vec2 impactSlope = vec2(0.0);
+        for (int i = 0; i < uWaterImpactCount; ++i) {
+            vec4 hit = uWaterContacts[i];
+            float age = uWaterContactAges[i];
+            vec2 offset = wp - hit.xy;
+            float r = length(offset);
+            float front = hit.z * 0.55 + age * 1.90;
+            float width = 0.32 + 0.40 * hit.z + 0.17 * age;
+            float band = r - front;
+            if (abs(band) < 3.0 * width) {
+                float k = 6.28 / clamp(0.34 + hit.z * 1.05, 0.35, 1.6);
+                float phase = band * k;
+                float life = 1.0 - smoothstep(2.15, 2.8, age);
+                float amp = hit.w * clamp(0.035 + 0.055 * hit.z, 0.035, 0.10);
+                amp *= exp(-age * 0.97 - (band / width) * (band / width)) * life;
+                amp *= smoothstep(0.03, 0.16, r);
+                impactHeight += amp * cos(phase);
+                float gradient = amp * (-k * sin(phase) - 2.0 * band / (width * width) * cos(phase));
+                impactSlope += offset / max(r, 0.03) * gradient;
+            }
+            float foam = smoothstep(0.28, 0.84, hit.w) * exp(-age * 6.0);
+            foam *= exp(-r * r / max(hit.z * hit.z * 0.6, 0.04));
+            contactFoam = max(contactFoam, foam * 0.16);
+        }
+        float waveCoverage = uFitShoreline != 0 ? smoothstep(0.015, 0.20, shoreDepth) : 1.0;
+        slope += impactSlope * (waveCoverage / max(1.0, length(impactSlope) * 1.5));
         vec3 waterN = normalize(vec3(-slope.x, 1.0, -slope.y));
         float wNv = max(dot(waterN, V), 0.02);
         float wNl = max(dot(waterN, L), 0.0);
@@ -512,6 +543,7 @@ void main() {
             vec2 uv=gl_FragCoord.xy/vec2(textureSize(uBankDepth,0));
             vec3 eye=(uView*vec4(vWorldPos,1)).xyz;
             float thickness=clamp(bankDepth(uv)+eye.z,0.0,12.0);
+            thickness = max(0.0, thickness + impactHeight * waveCoverage / max(V.y, 0.25));
             if (uFitShoreline != 0) thickness = min(thickness, shoreDepth / max(V.y, 0.25));
             vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
             if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);
@@ -528,25 +560,9 @@ void main() {
             }
             alpha=1.0;
         }
-        // One decaying outward pulse per contact, with gently irregular edges.
-        for (int contact = 0; contact < 4; ++contact) {
-            vec4 hit = uWaterContacts[contact];
-            if (hit.w <= 0.0) continue;
-            float age = uWaterContactAges[contact];
-            vec2 delta = wp - hit.xy;
-            float distanceToHit = length(delta);
-            float irregularity = 0.09 * sin(atan(delta.y, delta.x) * 7.0 + age * 1.8)
-                               + 0.05 * sin(atan(delta.y, delta.x) * 11.0 - age);
-            float front = max(hit.z * 0.65, 0.1) + age * 1.55;
-            float band = distanceToHit - front + irregularity;
-            float fade = exp(-age * 1.25) * hit.w;
-            float pulse = exp(-band * band / 0.10) * fade;
-            result += vec3(0.08, 0.17, 0.20) * pulse;
-            float impactFoam = exp(-distanceToHit * distanceToHit /
-                                   max(hit.z * hit.z * 0.6, 0.04))
-                             * exp(-age * 3.0) * hit.w;
-            result = mix(result, vec3(0.78, 0.90, 0.93), impactFoam * 0.28);
-        }
+        // Contact foam is local to an impact. Wave crests and troughs share
+        // the surface normal above, before lighting and refraction.
+        result = mix(result, vec3(0.80, 0.90, 0.94), contactFoam);
     }
     if (uFogParams.a > 0.0001) {
         vec3 toFrag = vWorldPos - uCameraPos;

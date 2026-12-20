@@ -240,6 +240,18 @@ void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
 
 void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
     if (!r.object(ph, "physics")) return;
+    const auto waves = member(ph, "water_waves");
+    if (r.object(waves, "water_waves")) {
+        auto& w = cfg.waterWaves;
+        w.amplitude = r.number(waves, "amplitude_m", w.amplitude);
+        w.wavelength = r.number(waves, "wavelength_m", w.wavelength);
+        w.speed = r.number(waves, "speed_scale", w.speed);
+        w.direction = r.direction(waves, "direction", w.direction);
+        if (w.amplitude < 0 || w.amplitude > 1 || w.wavelength < 0.25f || w.wavelength > 1000 ||
+            w.speed < 0 || w.speed > 4 || std::fabs(w.direction.y) > 1e-5f ||
+            w.amplitude * 6.2831853f / w.wavelength > 0.6f)
+            r.fail("Invalid water_waves amplitude, wavelength, speed or horizontal direction");
+    }
     cfg.windStrength = r.number(ph, "wind_strength", cfg.windStrength);
     cfg.windSpeed = r.number(ph, "wind_speed", cfg.windSpeed);
     cfg.windDirection = r.direction(ph, "wind_direction", cfg.windDirection);
@@ -286,11 +298,14 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
                 c.waterLinearDrag = r.number(buoyancy, "linear_drag", c.waterLinearDrag);
                 c.waterDragCoefficient = r.number(buoyancy, "drag_coefficient", c.waterDragCoefficient);
                 c.waterAngularDrag = r.number(buoyancy, "angular_drag", c.waterAngularDrag);
+                c.waveFollow = r.boolean(buoyancy, "wave_follow", c.waveFollow);
+                c.waveTiltStrength = r.number(buoyancy, "wave_tilt_strength", c.waveTiltStrength);
                 if (c.radius <= 0 || c.densityKgM3 < 1 || c.densityKgM3 > 100000 ||
                     c.waterDensityKgM3 < 1 || c.waterDensityKgM3 > 10000 ||
                     c.waterLinearDrag < 0 || c.waterLinearDrag > 100 ||
                     c.waterDragCoefficient < 0 || c.waterDragCoefficient > 100 ||
-                    c.waterAngularDrag < 0 || c.waterAngularDrag > 100)
+                    c.waterAngularDrag < 0 || c.waterAngularDrag > 100 ||
+                    c.waveTiltStrength < 0 || c.waveTiltStrength > 4)
                     r.fail("Invalid rigid body buoyancy density, radius or drag");
             }
             const auto cmin = member(item, "container_min");

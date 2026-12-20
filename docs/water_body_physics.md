@@ -100,17 +100,18 @@ do not enable these forces.
 
 ## Scope
 
-This is spherical rigid-body buoyancy in horizontal GLB water volumes, with
-central forces and angular damping. It does not infer arbitrary hull volume,
-generate restoring torque for a boat hull, sample individual GPU jet particles,
+This is spherical rigid-body buoyancy in GLB water volumes, with central forces,
+angular damping and an approximate wave-restoring response. See
+[wave heave and tilt](wave_float_response.md) for the shared wave field and controls.
+It does not infer arbitrary hull volume, solve distributed pressure on a hull, sample individual GPU jet particles,
 or solve displaced water volume back into the fluid solver. The return effect
 on the water is the existing entry ripple/splash. Continuous wakes and fully
 coupled fluid pressure are separate work. Set floor/container collision data to
 match the bed; this change does not create arbitrary GLB terrain collisions.
 Forces are sampled at the body center's XZ location. Unfitted bounds are an
 approximation for irregular shorelines; use supported shoreline fitting there.
-The initial implementation uses still water for body drag, independently of
-the river shader's decorative current. Very small/fast bodies can still need a
+Body drag includes wave vertical velocity, independently of the river shader's
+decorative horizontal current. Very small/fast bodies can still need a
 smaller physics step or swept collision in future work.
 
 Regression coverage includes asset order, multiple GLBs, repeated samples,
@@ -118,7 +119,7 @@ rewind, detach-at-zero pose, dry controls, float/sink equilibrium, drag stabilit
 and equal elapsed-time results at 24/30/60/120 FPS. Native GLES smoke tests are
 correctness checks, not phone GPU speed measurements.
 
-### Validation for this change
+### Buoyancy-only baseline validation (before wave response)
 
 - Configuration, animation runtime, splash-motion and new scene-physics tests passed.
 - The GPU fluid reset/replay/wetness/FPS checks passed on Mesa software GLES 3.2.

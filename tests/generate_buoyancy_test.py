@@ -41,7 +41,7 @@ def create(folder, fps=60, enabled=True):
         "models": models, "timeline": "timeline.json",
         "output": {"width": 720, "height": 1280, "fps": fps, "seconds": 16},
         "environment": {"sun_direction": [.3, 1, .3], "fog_density": 0},
-        "physics": {"ambient_pollen": 0, "rigid_bodies": rigid}
+        "physics": {"ambient_pollen": 0, "water_waves": {"amplitude_m": 0}, "rigid_bodies": rigid}
     }
     (folder / "project.json").write_text(json.dumps(project, indent=2) + "\n")
     (folder / "timeline.json").write_text(json.dumps({"camera_keyframes": [
@@ -50,20 +50,44 @@ def create(folder, fps=60, enabled=True):
     ]}, indent=2) + "\n")
 
 
+def create_wave_test(folder, fps=60, follow=True):
+    create(folder, fps)
+    # A long, thin board makes pitch/roll visible in the phone render.
+    vertices = tuple((x, y, z) for x in (-.85,.85) for y in (-.12,.12) for z in (-.24,.24))
+    faces = (0,1,3,0,3,2, 4,6,7,4,7,5, 0,4,5,0,5,1,
+             2,3,7,2,7,6, 0,2,6,0,6,4, 1,5,7,1,7,3)
+    glb(folder / "assets/Wood.glb", "Wood", vertices, faces, [.65,.27,.08,1])
+    path = folder / "project.json"
+    project = json.loads(path.read_text())
+    project["name"] = "Prism Wave Float Tilt Test"
+    project["physics"]["water_waves"] = {"amplitude_m": .1, "wavelength_m": 4,
+                                        "speed_scale": .65, "direction": [.8,0,.6]}
+    for body in project["physics"]["rigid_bodies"]:
+        body["buoyancy"]["wave_follow"] = follow
+    path.write_text(json.dumps(project, indent=2) + "\n")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("destination", type=Path)
     parser.add_argument("--fps", type=int, choices=[24, 30, 60, 120], default=60)
     parser.add_argument("--suite", action="store_true", help="Include native-test shader copies and disabled-force control")
     parser.add_argument("--zip", action="store_true", help="Also create DESTINATION.zip for the phone")
+    parser.add_argument("--waves", action="store_true", help="Long floating board with wave heave/tilt; suite includes a wave-follow-off control")
     args = parser.parse_args()
     if args.suite:
         for name, enabled in [("enabled", True), ("disabled", False)]:
             folder = args.destination / name
-            create(folder, args.fps, enabled)
+            if args.waves:
+                create_wave_test(folder, args.fps, enabled)
+            else:
+                create(folder, args.fps, enabled)
             shutil.copytree(Path(__file__).resolve().parents[1] / "app/src/main/assets/shaders",
                             folder / "shaders", dirs_exist_ok=True)
     else:
-        create(args.destination, args.fps)
+        if args.waves:
+            create_wave_test(args.destination, args.fps)
+        else:
+            create(args.destination, args.fps)
         if args.zip:
             shutil.make_archive(str(args.destination), "zip", root_dir=args.destination)

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProjectConfig.h"
+#include <glm/gtc/quaternion.hpp>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -39,6 +40,8 @@ struct WaterBodySample {
     bool wet = false;
     float level = 0;
     glm::vec3 velocity{0};
+    glm::vec3 normal{0, 1, 0};
+    float displacement = 0;
 };
 
 // Exact submerged volume fraction of a sphere under a horizontal water plane.
@@ -71,6 +74,23 @@ inline void integrateWaterVelocity(const RigidBodyConfig& body, const WaterBodyS
         velocity = water.velocity + relative;
     }
     angularVelocity *= std::exp(-body.waterAngularDrag * submerged * dt);
+}
+
+// Approximate restoring torque for a floating body. Preserve its authored rest
+// pose/yaw and damp tilt velocity; a fully submerged object is not surface-aligned.
+inline void integrateWaveTilt(const RigidBodyConfig& body, const WaterBodySample& water,
+                              float centerY, float dt, const glm::quat& rotation,
+                              const glm::quat& restRotation, glm::vec3& angularVelocity) {
+    if (!body.buoyancyEnabled || !body.waveFollow || !water.wet || body.waveTiltStrength <= 0) return;
+    const float f = submergedSphereFraction(centerY, body.radius, water.level);
+    const float response = 4 * f * (1 - f);
+    if (response <= 0) return;
+    const glm::vec3 up = (rotation * glm::inverse(restRotation)) * glm::vec3(0, 1, 0);
+    const float stiffness = std::min(80.0f, std::fabs(body.gravity) / std::max(body.radius, 0.05f) * body.waveTiltStrength);
+    angularVelocity += glm::cross(up, water.normal) * (stiffness * response * dt);
+    const glm::vec3 tiltVelocity = angularVelocity - water.normal * glm::dot(angularVelocity, water.normal);
+    const float damping = 1 - std::exp(-1.7f * std::sqrt(stiffness * response) * dt);
+    angularVelocity -= tiltVelocity * damping;
 }
 
 } // namespace scenephysics

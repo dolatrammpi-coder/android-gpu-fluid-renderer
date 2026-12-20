@@ -186,3 +186,6 @@ The repository retains its vendored tinygltf, stb and GLM and existing GLES comp
 
 See [water-body setup and the float/sink/drag phone test](docs/water_body_physics.md)
 for the per-asset physics clock fix, opt-in buoyancy and water resistance.
+
+Floating bodies also support [wave-driven bobbing and tilt](docs/wave_float_response.md),
+with matching CPU/GPU wave kernels and fixed-step FPS regression tests.

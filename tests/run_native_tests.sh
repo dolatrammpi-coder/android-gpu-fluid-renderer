@@ -18,6 +18,8 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/gltf_runtime_test.cpp -o "$RENDERER_TES
 "$RENDERER_TEST_BUILD/gltf_runtime_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/scene_physics_test.cpp -o "$RENDERER_TEST_BUILD/scene_physics_test"
 "$RENDERER_TEST_BUILD/scene_physics_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_wave_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_wave_gles"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_wave_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_state_gles" "$RENDERER_REPO_ROOT/app/src/main/assets"
 
@@ -48,6 +50,37 @@ for frame in (1, 2):
     assert changed > 30, ("Water forces must visibly move bodies", frame, changed)
 print("PASS: water-body integration changes rendered body positions")
 PYBUOYANCY
+python3 tests/generate_buoyancy_test.py "$RENDERER_TEST_BUILD/wave_response" --waves --suite
+python3 - "$RENDERER_TEST_BUILD/wave_response" <<'PYWAVESETUP'
+import json, shutil, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+shutil.copytree(root / "enabled", root / "tilt_off", dirs_exist_ok=True)
+path = root / "tilt_off/project.json"
+project = json.loads(path.read_text())
+project["physics"]["rigid_bodies"][0]["buoyancy"]["wave_tilt_strength"] = 0
+path.write_text(json.dumps(project))
+PYWAVESETUP
+for variant in enabled disabled tilt_off; do
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/wave_response/$variant" "$RENDERER_TEST_BUILD/wave_response/$variant" 0 4 4.4 8 8.4 10
+done
+python3 - "$RENDERER_TEST_BUILD/wave_response" <<'PYWAVERENDER'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def image(variant, frame):
+    return (root / f"{variant}_{frame}.ppm").read_bytes().split(b"\n", 3)[3]
+assert image("enabled", 0) == image("disabled", 0) == image("tilt_off", 0)
+for frame in range(1, 6):
+    a = image("enabled", frame)
+    for control in ("disabled", "tilt_off"):
+        b = image(control, frame)
+        changed = sum(a[3*(y*180+x):3*(y*180+x)+3] != b[3*(y*180+x):3*(y*180+x)+3]
+                      for y in range(70, 220) for x in range(5, 76))
+        assert changed > 5, ("Wood must visibly respond to waves/tilt", frame, control, changed)
+print("PASS: wave heave and isolated tilt both change the floating board render")
+PYWAVERENDER
 python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/layers" --layers
 for style in 0 1; do
   export PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1

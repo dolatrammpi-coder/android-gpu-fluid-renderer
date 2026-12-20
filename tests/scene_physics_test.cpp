@@ -1,4 +1,5 @@
 #include "ScenePhysics.h"
+#include "WaterWaves.h"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -70,7 +71,7 @@ glm::vec3 simulate(int fps, float density, bool wet, float drag = 1.5f) {
     for (int frame = 0; frame <= 16 * fps; ++frame) {
         const float t = float(frame) / fps;
         physics.beginFrame(t); asset.sample(t);
-        physics.stepAsset(cfg, 0, asset, t, [wet](const glm::vec3&) { return WaterBodySample{wet, 0, glm::vec3(0)}; });
+        physics.stepAsset(cfg, 0, asset, t, [wet](const glm::vec3&, float) { return WaterBodySample{wet, 0, glm::vec3(0)}; });
     }
     return glm::vec3(asset.nodes[0].world[3]);
 }
@@ -120,10 +121,65 @@ void releaseTimingTest() {
         near(asset.nodes[0].world[3].x, 3.17f);
     }
 }
+
+struct WaveResult { glm::vec3 position; glm::quat rotation; float range, maxTilt; };
+WaveResult waveResponse(int fps, bool follow = true, bool wet = true, float tilt = 1) {
+    ProjectConfig cfg;
+    cfg.waterWaves.amplitude = .12f; cfg.waterWaves.wavelength = 3.5f;
+    RigidBodyConfig rb; rb.nodeName = "Wood"; rb.radius = .4f; rb.floorY = -100;
+    rb.buoyancyEnabled = true; rb.densityKgM3 = 450; rb.waveFollow = follow; rb.waveTiltStrength = tilt;
+    cfg.rigidBodies = {rb};
+    auto asset = scene("Wood", {0, .03f, 0});
+    ScenePhysicsSystem physics;
+    float lowest = 100, highest = -100, maxTilt = 0;
+    auto sample = [&](const glm::vec3& p, float t) {
+        const auto wave = scenephysics::ambientWaterWave(cfg.waterWaves, {p.x,p.z}, t);
+        return WaterBodySample{wet, wave.height, {0,wave.verticalVelocity,0},
+            glm::normalize(glm::vec3(-wave.slope.x,1,-wave.slope.y)), wave.height};
+    };
+    for (int frame = 0; frame <= 12 * fps; ++frame) {
+        const float time = float(frame) / fps;
+        physics.beginFrame(time); asset.sample(time); physics.stepAsset(cfg, 0, asset, time, sample);
+        if (time > 6) {
+            const float y = asset.nodes[0].world[3].y;
+            lowest = std::min(lowest, y); highest = std::max(highest, y);
+            maxTilt = std::max(maxTilt, glm::length(glm::vec2(asset.nodes[0].world[1].x, asset.nodes[0].world[1].z)));
+        }
+    }
+    const auto pose = asset.nodes[0].world;
+    // Duplicate evaluation (Natural Pro samples) must not erase/advance tilt.
+    asset.sample(12); physics.stepAsset(cfg, 0, asset, 12, sample);
+    for (int col = 0; col < 4; ++col) for (int row = 0; row < 4; ++row) near(pose[col][row], asset.nodes[0].world[col][row]);
+    physics.beginFrame(0); asset.sample(0); physics.stepAsset(cfg, 0, asset, 0, sample);
+    near(asset.nodes[0].world[3].y, .03f); near(asset.nodes[0].world[1].y, 1);
+    return {glm::vec3(pose[3]), glm::quat_cast(glm::mat3(pose)), highest-lowest, maxTilt};
+}
+void waveTests() {
+    const auto baseline = waveResponse(120);
+    assert(baseline.range > .12f && baseline.maxTilt > .05f);
+    for (int fps : {24,30,60}) {
+        const auto result = waveResponse(fps);
+        near(result.position.y, baseline.position.y);
+        near(std::fabs(glm::dot(result.rotation,baseline.rotation)),1);
+    }
+    const auto off = waveResponse(60,false), noTilt = waveResponse(60,true,true,0), dry = waveResponse(60,true,false);
+    assert(off.range < .01f && off.maxTilt < 1e-6f);
+    assert(noTilt.range > .12f && noTilt.maxTilt < 1e-6f);
+    assert(dry.maxTilt < 1e-6f);
+    WaterWaveConfig wave;
+    for (float t : {0.f,.7f,2.3f}) {
+        const auto w = scenephysics::ambientWaterWave(wave, {1,2},t);
+        constexpr float h = .001f;
+        near(w.slope.x, (scenephysics::ambientWaterWave(wave,{1+h,2},t).height-scenephysics::ambientWaterWave(wave,{1-h,2},t).height)/(2*h), 1e-4f);
+        near(w.verticalVelocity, (scenephysics::ambientWaterWave(wave,{1,2},t+h).height-scenephysics::ambientWaterWave(wave,{1,2},t-h).height)/(2*h), 1e-4f);
+    }
+    std::cout << "Wave heave range=" << baseline.range << " m; max tilt sine=" << baseline.maxTilt << '\n';
+}
 }
 int main() {
     clockAndPoseTests();
     waterTests();
     releaseTimingTest();
+    waveTests();
     std::cout << "Scene physics: multi-asset clocks, replay, buoyancy, drag and 24/30/60/120 FPS passed\n";
 }

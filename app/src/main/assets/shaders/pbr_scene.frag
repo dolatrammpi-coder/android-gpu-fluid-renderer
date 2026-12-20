@@ -41,6 +41,8 @@ uniform vec4 uShorelineBounds; // world min x,z and size x,z
 uniform int uWaterImpactCount;
 uniform vec4 uWaterContacts[4]; // world XZ origin, collision radius, impact strength
 uniform float uWaterContactAges[4];
+uniform vec4 uWaterWaveParams; // amplitude, wavelength, speed scale, unused
+uniform vec2 uWaterWaveDirection;
 uniform float uCanopyDapple;
 uniform float uSceneTime;
 uniform mat3 uBaseUvTransform;
@@ -185,6 +187,37 @@ vec3 riverReflection(vec3 origin, vec3 ray, vec3 sky) {
     }
     return sky;
 }
+// PRISM_WAVE_KERNELS_BEGIN
+vec4 prismAmbientWave(vec2 point, float seconds) {
+    vec2 d = normalize(uWaterWaveDirection);
+    vec2 e = vec2(0.6 * d.x - 0.8 * d.y, 0.8 * d.x + 0.6 * d.y);
+    float k = 6.2831853 / uWaterWaveParams.y;
+    float a = sqrt(9.81 * k) * uWaterWaveParams.z;
+    float b = sqrt(9.81 * k * 1.7) * uWaterWaveParams.z;
+    float p = dot(point, d) * k - a * seconds;
+    float q = dot(point, e) * (k * 1.7) - b * seconds + 0.7;
+    return uWaterWaveParams.x * vec4(sin(p) + 0.35 * sin(q),
+        k * (d * cos(p) + 0.595 * e * cos(q)), -a * cos(p) - 0.35 * b * cos(q));
+}
+vec3 prismImpactWave(vec4 hit, float age, vec2 point) {
+    if (age < 0.0 || age >= 2.8) return vec3(0.0);
+    vec2 offset = point - hit.xy;
+    float r = length(offset);
+    float front = hit.z * 0.55 + age * 1.90;
+    float width = 0.48 + 0.45 * hit.z + 0.20 * age;
+    float band = r - front;
+    if (abs(band) >= 3.0 * width) return vec3(0.0);
+    float k = 6.28 / clamp(0.34 + hit.z * 1.05, 0.35, 1.6);
+    float phase = band * k;
+    float life = 1.0 - smoothstep(2.15, 2.8, age);
+    float amp = hit.w * clamp(0.055 + 0.085 * hit.z, 0.055, 0.14);
+    amp *= exp(-age * 0.72 - (band / width) * (band / width)) * life;
+    amp *= smoothstep(0.03, 0.16, r);
+    float gradient = amp * (-k * sin(phase) - 2.0 * band / (width * width) * cos(phase));
+    return vec3(amp * cos(phase), offset / max(r, 0.03) * gradient);
+}
+// PRISM_WAVE_KERNELS_END
+
 void main() {
     vec4 base = texture(uAlbedoTex, textureUV(uBaseUvTransform, uBaseUvSet));
     float alpha = base.a * uBaseColorFactor.a * vColor.a;
@@ -480,27 +513,17 @@ void main() {
         for (int i = 0; i < uWaterImpactCount; ++i) {
             vec4 hit = uWaterContacts[i];
             float age = uWaterContactAges[i];
-            vec2 offset = wp - hit.xy;
-            float r = length(offset);
-            float front = hit.z * 0.55 + age * 1.90;
-            float width = 0.48 + 0.45 * hit.z + 0.20 * age;
-            float band = r - front;
-            if (abs(band) < 3.0 * width) {
-                float k = 6.28 / clamp(0.34 + hit.z * 1.05, 0.35, 1.6);
-                float phase = band * k;
-                float life = 1.0 - smoothstep(2.15, 2.8, age);
-                float amp = hit.w * clamp(0.055 + 0.085 * hit.z, 0.055, 0.14);
-                amp *= exp(-age * 0.72 - (band / width) * (band / width)) * life;
-                amp *= smoothstep(0.03, 0.16, r);
-                impactHeight += amp * cos(phase);
-                float gradient = amp * (-k * sin(phase) - 2.0 * band / (width * width) * cos(phase));
-                impactSlope += offset / max(r, 0.03) * gradient;
-            }
+            float r = length(wp - hit.xy);
+            vec3 wave = prismImpactWave(hit, age, wp);
+            impactHeight += wave.x;
+            impactSlope += wave.yz;
             float foam = smoothstep(0.28, 0.84, hit.w) * exp(-age * 6.0);
             foam *= exp(-r * r / max(hit.z * hit.z * 0.6, 0.04));
             contactFoam = max(contactFoam, foam * 0.16);
         }
         float waveCoverage = uFitShoreline != 0 ? smoothstep(0.015, 0.20, shoreDepth) : 1.0;
+        vec4 swell = prismAmbientWave(wp, t);
+        slope += swell.yz * waveCoverage;
         slope += impactSlope * (waveCoverage / max(1.0, length(impactSlope) * 1.5));
         vec3 waterN = normalize(vec3(-slope.x, 1.0, -slope.y));
         float wNv = max(dot(waterN, V), 0.02);
@@ -543,7 +566,7 @@ void main() {
             vec2 uv=gl_FragCoord.xy/vec2(textureSize(uBankDepth,0));
             vec3 eye=(uView*vec4(vWorldPos,1)).xyz;
             float thickness=clamp(bankDepth(uv)+eye.z,0.0,12.0);
-            thickness = max(0.0, thickness + impactHeight * waveCoverage / max(V.y, 0.25));
+            thickness = max(0.0, thickness + (impactHeight + swell.x) * waveCoverage / max(V.y, 0.25));
             if (uFitShoreline != 0) thickness = min(thickness, shoreDepth / max(V.y, 0.25));
             vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
             if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);

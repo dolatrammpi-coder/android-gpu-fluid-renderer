@@ -52,6 +52,7 @@ struct RigidState {
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
+    glm::quat restRotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 angularVelocity{0.0f};
     glm::vec3 scale{1.0f};
     bool detached = false;
@@ -88,7 +89,7 @@ public:
         lastFrameTime_ = seconds;
     }
 
-    using WaterSampler = std::function<WaterBodySample(const glm::vec3&)>;
+    using WaterSampler = std::function<WaterBodySample(const glm::vec3&, float)>;
 
     // Apply deterministic Rigid-Body Drop/Bounce & Spring-Bone Secondary Physics
     // right after glTF keyframe sampling.
@@ -128,6 +129,7 @@ public:
                     st.scale = glm::max(sx, glm::vec3(1e-4f));
                     glm::mat3 rotM(glm::vec3(m[0]) / st.scale.x, glm::vec3(m[1]) / st.scale.y, glm::vec3(m[2]) / st.scale.z);
                     st.rotation = glm::normalize(glm::quat_cast(rotM));
+                    st.restRotation = st.rotation;
                     st.velocity = rbCfg.initialVelocity;
                     st.angularVelocity = rbCfg.angularVelocity;
                 }
@@ -137,9 +139,15 @@ public:
                     const double end = ticks.first + s * PhysicsTicks::step;
                     const float h = float(end - std::max(end - PhysicsTicks::step, double(rbCfg.detachAt)));
                     if (h <= 0) continue;
-                    const auto water = rbCfg.buoyancyEnabled && sampleWater
-                        ? sampleWater(st.position) : WaterBodySample{};
+                    auto water = rbCfg.buoyancyEnabled && sampleWater
+                        ? sampleWater(st.position, float(end)) : WaterBodySample{};
+                    if (!rbCfg.waveFollow) {
+                        water.level -= water.displacement;
+                        water.normal = glm::vec3(0, 1, 0);
+                        water.velocity.y = 0;
+                    }
                     integrateWaterVelocity(rbCfg, water, st.position.y, h, st.velocity, st.angularVelocity);
+                    integrateWaveTilt(rbCfg, water, st.position.y, h, st.rotation, st.restRotation, st.angularVelocity);
                     st.position += st.velocity * h;
 
                     // Optional container floor (e.g., tub/bucket catching falling honeycomb)

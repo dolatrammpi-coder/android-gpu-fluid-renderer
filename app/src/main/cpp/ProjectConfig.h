@@ -71,6 +71,15 @@ struct RigidBodyConfig {
     float waterLinearDrag = 1.5f; // s^-1, weighted by submerged volume
     float waterDragCoefficient = 0.8f; // dimensionless quadratic drag
     float waterAngularDrag = 2.0f; // s^-1
+    bool waveFollow = true;
+    float waveTiltStrength = 1.0f;
+};
+
+struct WaterWaveConfig {
+    float amplitude = 0.06f; // meters; 0 disables the ambient swell
+    float wavelength = 4.0f;
+    float speed = 1.0f;
+    glm::vec3 direction{0.8f, 0, 0.6f};
 };
 
 struct ParticleEmitterConfig {
@@ -156,6 +165,7 @@ struct ProjectConfig {
     int ambientPollenCount = 42;
     std::vector<SpringBoneConfig> springBones;
     std::vector<RigidBodyConfig> rigidBodies;
+    WaterWaveConfig waterWaves;
     std::vector<ParticleEmitterConfig> particleEmitters;
     std::vector<ModelEntry> models;
 

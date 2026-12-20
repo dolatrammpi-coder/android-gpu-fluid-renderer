@@ -69,6 +69,14 @@ int main(int argc, char** argv) {
     assert(!cfg.loadFromDirectory(dir.string()));
     write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"rigid_bodies":[{"node":"Wood","buoyancy":{"enabled":true,"linear_drag":-1}}]}})");
     assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_waves":{"amplitude_m":0.1,"wavelength_m":3.5,"direction":[1,0,0],"speed_scale":0.7},"rigid_bodies":[{"node":"Wood","buoyancy":{"enabled":true,"wave_follow":false,"wave_tilt_strength":0.5}}]}})");
+    assert(cfg.loadFromDirectory(dir.string()));
+    assert(near(cfg.waterWaves.amplitude,.1f) && near(cfg.waterWaves.speed,.7f));
+    assert(!cfg.rigidBodies[0].waveFollow && near(cfg.rigidBodies[0].waveTiltStrength,.5f));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_waves":{"wavelength_m":0}}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_waves":{"direction":[0,1,0]}}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
     fs::remove_all(dir);
     for (int i = 1; i < argc; ++i) {
         if (!cfg.loadFromDirectory(argv[i])) { std::cerr << argv[i] << ": " << cfg.getLastError() << '\n'; return 1; }

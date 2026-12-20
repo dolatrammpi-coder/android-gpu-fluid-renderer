@@ -196,5 +196,7 @@ water-relative rigid-body drag from a shared direction/speed setting.
 [Static bank/rock collision](docs/static_collision.md) adds swept sphere/capsule
 contacts, friction/rotation and manual or GLB-node-derived obstacle proxies.
 
-[Wood wakes and collision spray](docs/rigid_water_effects.md) now connect buoyant
-rigid-body motion and wet bank/rock impacts to visible water waves, foam and 3D droplets.
+[Prism 1.2.0 water and wet materials](docs/rigid_water_effects.md) adds reflected
+contact waves at box walls, round rocks and fitted banks in Natural and Natural
+Pro. The existing Wood Wake Splash project works unchanged. Look for split
+wakes, current-driven foam, wet wood and a waterline on GLB collider nodes.

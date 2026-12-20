@@ -48,7 +48,7 @@ inline void emitRigidWaterEffects(const RigidBodyConfig& body, uint64_t key,
     if (collision.speed > .18f && seconds - state.lastCollision >= .3f &&
         std::fabs(collision.point.y - water.level) <= radius + .05f) {
         auto event = make(WaterDisturbanceKind::Collision,
-            collision.point + collision.normal * .04f, radius, collision.speed / 1.5f);
+            collision.point + collision.normal * std::min(.12f,radius*.65f), radius, collision.speed / 1.5f);
         event.velocity = collision.velocity; event.impulseSpeed = collision.speed;
         emit(event); state.lastCollision = seconds;
     }
@@ -58,16 +58,17 @@ inline void emitRigidWaterEffects(const RigidBodyConfig& body, uint64_t key,
     const float speed = glm::length(relative);
     const float turning = glm::length(angular) * body.collisionHalfLength;
     const float activity = speed + turning * .45f;
-    const auto bin = static_cast<long long>(std::floor(double(seconds) * 5 + 1e-5));
+    const auto bin = static_cast<long long>(std::floor(double(seconds) * 20 + 1e-5));
     if (bin <= state.wakeBin) return;
     state.wakeBin = bin;
     if (activity < .07f) return;
     const glm::vec2 direction = speed > .02f ? relative / speed : glm::vec2(0);
     const auto axis3 = rotation * body.collisionAxis;
-    const float stern = radius + (body.collisionShape == "capsule"
-        ? std::fabs(glm::dot(glm::vec2(axis3.x,axis3.z),direction)) * body.collisionHalfLength : 0);
+    // Anchor on the actual trailing end, including when the log turns.
+    const float alignment=glm::dot(glm::vec2(axis3.x,axis3.z),direction);
+    const auto arm=axis3*(body.collisionHalfLength*glm::clamp(alignment*4.f,-1.f,1.f));
     auto event = make(WaterDisturbanceKind::Wake,
-        position - glm::vec3(direction.x,0,direction.y) * stern,
+        position - arm - glm::vec3(direction.x,0,direction.y) * (radius*.3f),
         glm::clamp(radius + body.collisionHalfLength * .15f, .08f, 2.f), activity / .8f);
     event.direction = direction;
     emit(event);

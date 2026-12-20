@@ -58,6 +58,7 @@ struct RigidState {
     glm::vec3 scale{1.0f};
     bool detached = false;
     RigidWaterEffectState waterEffects;
+    float wetLine = -1e6f, lastWet = -1e6f;
 };
 
 struct ParticleVertex {
@@ -95,6 +96,16 @@ public:
     }
 
     const std::vector<WaterDisturbance>& waterEvents() const { return waterEvents_; }
+
+    // Store the waterline relative to the body, so a raised log dries above
+    // the river instead of leaving its wet band fixed at world height.
+    glm::vec2 wetMaterial(size_t model, size_t node, size_t body) const {
+        const auto it=rigids_.find((uint64_t(model)<<32)|(uint64_t(node)<<16)|(body&0xffffu));
+        if(it==rigids_.end() || !it->second.detached)return {0,0};
+        const auto& st=it->second;
+        const float age=lastFrameTime_-st.lastWet;
+        return {st.position.y+st.wetLine,1-glm::smoothstep(0.f,4.f,age)};
+    }
 
     using WaterSampler = std::function<WaterBodySample(const glm::vec3&, float)>;
 
@@ -213,6 +224,12 @@ public:
                     st.position.y = std::max(st.position.y,rbCfg.floorY+proxyExtent(rbCfg,st.rotation).y);
                     const auto afterWater = rbCfg.buoyancyEnabled && sampleWater
                         ? sampleWater(st.position, float(end)) : WaterBodySample{};
+                    if(afterWater.wet && afterWater.level >= st.position.y-proxyExtent(rbCfg,st.rotation).y) {
+                        const float depth=afterWater.level-st.position.y;
+                        if(float(end)-st.lastWet>4.f)st.wetLine=depth;
+                        else st.wetLine=std::max(depth,st.wetLine-h*.08f);
+                        st.lastWet=float(end);
+                    }
                     emitRigidWaterEffects(rbCfg, key, st.waterEffects, float(end), previousPosition,
                         st.position, st.rotation, st.velocity, st.angularVelocity, incomingVelocity,
                         surfaceBefore, afterWater, collision, [&](const WaterDisturbance& event) { recordWaterEvent(event); });
@@ -496,7 +513,7 @@ private:
             return int(a.kind) < int(b.kind);
         };
         waterEvents_.insert(std::upper_bound(waterEvents_.begin(), waterEvents_.end(), event, less), event);
-        if (waterEvents_.size() > 128) waterEvents_.erase(waterEvents_.begin());
+        if (waterEvents_.size() > 512) waterEvents_.erase(waterEvents_.begin());
     }
     std::vector<WaterDisturbance> waterEvents_;
     static void propagateSubtree(gltfruntime::SceneAnimation& timeline, int rootIdx, const glm::mat4& delta) {

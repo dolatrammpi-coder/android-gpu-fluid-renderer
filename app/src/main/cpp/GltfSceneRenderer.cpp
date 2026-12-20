@@ -14,6 +14,7 @@
 #include "ShorelineGrid.h"
 #include "WaterSplashMotion.h"
 #include "WaterWaves.h"
+#include "SurfaceWaveGrid.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
@@ -311,7 +312,9 @@ struct GltfSceneRenderer::Impl {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler && sampler->magFilter >= 0 ? sampler->magFilter : GL_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler ? sampler->wrapS : GL_REPEAT);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler ? sampler->wrapT : GL_REPEAT);
-        if (anisotropy > 1 && (!sampler || (sampler->magFilter != GL_NEAREST && sampler->minFilter != GL_NEAREST)))
+        // Constant fallback maps have no footprint. Some GLES drivers return
+        // NaN for anisotropic filtering with a zero UV gradient on a 1x1 map.
+        if (width>1 && height>1 && anisotropy > 1 && (!sampler || (sampler->magFilter != GL_NEAREST && sampler->minFilter != GL_NEAREST)))
             glTexParameterf(GL_TEXTURE_2D, 0x84FE, anisotropy);
         textures.push_back(texture);
         return checkGl("Texture upload") ? texture : 0;
@@ -1128,6 +1131,134 @@ struct GltfSceneRenderer::Impl {
         }
     }
 
+    struct WavePatch {
+        Surface surface;
+        scenephysics::SurfaceWaveGrid field;
+        GLuint texture=0;
+    };
+    std::vector<WavePatch> patches;
+    std::vector<glm::vec4> wavePixels;
+    std::vector<scenephysics::StaticCollider> waveObstacles;
+    std::unordered_map<uint64_t,glm::vec2> materialWaterlines;
+
+    void clearWaves() {
+        for(auto& p:patches)if(p.texture)glDeleteTextures(1,&p.texture);
+        patches.clear();
+        waveObstacles.clear();
+        materialWaterlines.clear();
+    }
+    static uint64_t surfaceKey(size_t model,size_t node) {
+        return (uint64_t(model)<<32)|uint64_t(node);
+    }
+
+    void updateWaterlines(const ProjectConfig& cfg,const std::vector<Surface>& surfaces) {
+        materialWaterlines.clear();
+        if(surfaces.empty() || !natural)return;
+        for(const auto& asset:assets)for(int id:asset.timeline.order) {
+            const auto& n=asset.timeline.nodes[id];
+            if(!n.active || n.mesh<0)continue;
+            const auto key=surfaceKey(asset.modelIndex,id);
+            for(size_t i=0;i<cfg.rigidBodies.size();++i) {
+                const auto& b=cfg.rigidBodies[i];
+                if(b.buoyancyEnabled && b.nodeName==n.name)
+                    materialWaterlines[key]=physics.wetMaterial(asset.modelIndex,id,i);
+            }
+            for(const auto& c:cfg.staticColliders) {
+                if(c.modelId.empty() || c.modelId!=cfg.models[asset.modelIndex].id || c.nodeName!=n.name)continue;
+                for(const auto& p:asset.meshes[n.mesh]) {
+                    const auto center=glm::vec3(n.world*glm::vec4((p.minBounds+p.maxBounds)*.5f,1));
+                    const auto half=(p.maxBounds-p.minBounds)*.5f;
+                    const auto ext=glm::abs(glm::vec3(n.world[0]))*half.x+
+                                   glm::abs(glm::vec3(n.world[1]))*half.y+
+                                   glm::abs(glm::vec3(n.world[2]))*half.z;
+                    for(const auto& surface:surfaces) {
+                        if(std::fabs(surface.level-center.y)>ext.y)continue;
+                        const glm::vec2 point(center.x,center.z);
+                        if(glm::any(glm::lessThan(point,surface.lower)) || glm::any(glm::greaterThan(point,surface.upper))
+                           || !wetAt(surface.model,surface.node,point))continue;
+                        materialWaterlines[key]={surface.level,1};
+                    }
+                }
+            }
+        }
+    }
+
+    bool updateWaveFields(const ProjectConfig& cfg,const std::vector<Surface>& surfaces,
+                          const std::vector<scenephysics::StaticCollider>& obstacles,bool reset) {
+        updateWaterlines(cfg,surfaces);
+        if(!natural || (cfg.rigidBodies.empty() && cfg.staticColliders.empty() && !shorelineTexture))return true;
+        // Water draws reuse texture unit 7. Other materials keep their own maps.
+        const size_t count=std::min<size_t>(4,surfaces.size());
+        reset=reset || patches.size()!=count || obstacles.size()!=waveObstacles.size();
+        for(size_t i=0;!reset && i<count;++i) {
+            const auto& a=patches[i].surface;const auto& b=surfaces[i];
+            reset=a.model!=b.model || a.node!=b.node || a.lower!=b.lower || a.upper!=b.upper || a.level!=b.level;
+        }
+        for(size_t i=0;!reset && i<obstacles.size();++i) {
+            const auto& a=waveObstacles[i];const auto& b=obstacles[i];
+            reset=a.sphere!=b.sphere || a.center!=b.center || a.halfExtents!=b.halfExtents || a.radius!=b.radius;
+        }
+        if(reset) {
+            for(auto& p:patches)if(p.texture)glDeleteTextures(1,&p.texture);
+            patches.clear();waveObstacles=obstacles;
+            const auto flow=cfg.waterCurrent.velocity();
+            for(size_t i=0;i<count;++i) {
+                const auto& water=surfaces[i];
+                patches.push_back({water,{},0});
+                auto& patch=patches.back();
+                if(glm::any(glm::lessThanEqual(water.upper-water.lower,glm::vec2(.001f))))continue;
+                patch.field.initialize(water.lower,water.upper,water.level,{flow.x,flow.z},obstacles,
+                    cfg.offline?224:144,[&](glm::vec2 point) {
+                        if(!shorelineTexture || water.model!=shorelineModel || water.node!=shorelineNode)return 2.f;
+                        if(!wetAt(water.model,water.node,point))return 0.f;
+                        const auto uv=(point-water.lower)/(water.upper-water.lower);
+                        const auto cell=glm::clamp(glm::ivec2(uv*glm::vec2(shorelineSize)),glm::ivec2(0),shorelineSize-1);
+                        return shorelineDepth[cell.y*shorelineSize.x+cell.x];
+                    });
+                glGenTextures(1,&patch.texture);
+                glBindTexture(GL_TEXTURE_2D,patch.texture);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+                glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA16F,patch.field.size.x,patch.field.size.y);
+            }
+        }
+        std::vector<scenephysics::SurfaceWaveGrid::Source> sources;
+        for(auto& p:patches) {
+            if(!p.texture)continue;
+            sources.clear();
+            const auto& s=p.surface;
+            for(const auto& hit:bodyWaterImpacts)if(hit.model==s.model && hit.node==s.node) {
+                const auto& e=hit.event;
+                sources.push_back({{e.origin.x,e.origin.z},e.direction,e.radius,e.strength,e.time,
+                    e.kind==scenephysics::WaterDisturbanceKind::Wake});
+            }
+            for(const auto& hit:waterImpacts)if(hit.model==s.model && hit.node==s.node)
+                sources.push_back({glm::vec2(hit.wave),{},hit.wave.z,hit.wave.w,hit.time,false});
+            std::stable_sort(sources.begin(),sources.end(),[](const auto& a,const auto& b){return a.time<b.time;});
+            if(!p.field.advance(lastTimeSec,sources) && !reset)continue;
+            const auto dim=p.field.size;
+            wavePixels.resize(dim.x*dim.y);
+            for(int i=0;i<dim.x*dim.y;++i)wavePixels[i]=p.field.sample(i);
+            glBindTexture(GL_TEXTURE_2D,p.texture);
+            glTexSubImage2D(GL_TEXTURE_2D,0,0,0,dim.x,dim.y,GL_RGBA,GL_FLOAT,wavePixels.data());
+        }
+        return checkGl("Water response grid");
+    }
+
+    GLuint bindWaveField(size_t model,size_t node) {
+        for(auto& p:patches)if(p.texture && p.surface.model==model && p.surface.node==node) {
+            const auto range=p.surface.upper-p.surface.lower;
+            glUniform4f(uniform("uWaveBounds"),p.surface.lower.x,p.surface.lower.y,range.x,range.y);
+            glUniform1i(uniform("uWaterImpactCount"),0);
+            glUniform1i(uniform("uBodyWaterCount"),0);
+            return p.texture;
+        }
+        glUniform4f(uniform("uWaveBounds"),0,0,0,0);
+        uploadWaterImpacts(model,node);
+        return 0;
+    }
     bool initWaterSplashes() {
         static constexpr const char* vertexSource = R"GLSL(#version 310 es
 precision highp float;
@@ -1614,7 +1745,10 @@ void main() {
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
-            if (isWater) uploadWaterImpacts(asset.modelIndex, size_t(draw.node));
+            const GLuint waveTexture=isWater ? bindWaveField(asset.modelIndex,draw.node) : 0;
+            const auto line=materialWaterlines.find(surfaceKey(asset.modelIndex,draw.node));
+            const auto wetLine=line==materialWaterlines.end()?glm::vec2(0):line->second;
+            glUniform2f(uniform("uObjectWetLine"),wetLine.x,wetLine.y);
             const bool fitted = isWater && shorelineTexture && asset.modelIndex == shorelineModel
                                 && size_t(draw.node) == shorelineNode;
             glUniform1i(uniform("uFitShoreline"), fitted);
@@ -1652,7 +1786,7 @@ void main() {
             glActiveTexture(GL_TEXTURE6);
             glBindTexture(GL_TEXTURE_2D, fitted ? shorelineTexture :
                           terrain ? (wetness ? wetness : dry) : m.maps[4].texture);
-            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, terrain ? asset.wetMud : m.maps[5].texture);
+            glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D, waveTexture ? waveTexture : (terrain ? asset.wetMud : m.maps[5].texture));
             if(natural) {
                 glUniform4fv(uniform("uLayer"),1,glm::value_ptr(m.layer));
                 glUniform4fv(uniform("uSheen"),1,glm::value_ptr(m.sheen));
@@ -1766,6 +1900,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     for(auto& asset:impl_->assets) {
         asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
     }
+    const bool rebuildWaves=seconds<previousTime || impl_->shorelineDirty;
     if (!impl_->updateShoreline()) return false;
     // Sample all animated water/terrain before stepping any body, independent
     // of model order. The same wet mask gates buoyancy and contact splashes.
@@ -1778,7 +1913,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
             [&](const glm::vec3& point, float tick) { return impl_->sampleBodyWater(cfg, surfaces, point, tick); },colliders);
     impl_->updateWaterImpacts(cfg, seconds, previousTime);
     impl_->updateRigidWaterEffects(surfaces);
-    return true;
+    return impl_->updateWaveFields(cfg,surfaces,colliders,rebuildWaves);
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
     if (!impl_->embeddedCamera) return false;
@@ -1840,6 +1975,7 @@ void GltfSceneRenderer::release() {
     state.releaseWaterSplashes();
     state.previousContactPositions.clear();
     state.lastTimeSec = 0.0f;
+    state.clearWaves();
     state.releaseShoreline();
     state.shorelineDirty = true;
     state.uniformLocations.clear();

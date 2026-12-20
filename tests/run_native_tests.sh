@@ -22,6 +22,8 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/static_collision_test.cpp -o "$RENDERER
 "$RENDERER_TEST_BUILD/static_collision_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/rigid_water_effects_test.cpp -o "$RENDERER_TEST_BUILD/rigid_water_effects_test"
 "$RENDERER_TEST_BUILD/rigid_water_effects_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/surface_wave_grid_test.cpp -o "$RENDERER_TEST_BUILD/surface_wave_grid_test"
+"$RENDERER_TEST_BUILD/surface_wave_grid_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_wave_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_wave_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_wave_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
@@ -114,9 +116,14 @@ from pathlib import Path
 root = Path(sys.argv[1])
 def image(variant,frame):
     return (root/f"{variant}_{frame}.ppm").read_bytes().split(b"\n",3)[3]
-assert image("enabled",0)==image("disabled",0)==image("manual",0)
+assert image("disabled",0)==image("manual",0)
+# Node-bound colliders add wet shading at the bank and rock. All initial
+# wood poses (left half of the frame) must remain identical.
+a,b=image("enabled",0),image("manual",0)
+assert all(a[y*540:y*540+225]==b[y*540:y*540+225] for y in range(320))
+assert a!=b, "Node-bound wet materials should change the bank and rock"
 for frame in (2,3,4):
-    a,b=image("enabled",frame),image("disabled",frame)
+    a,b=image("manual",frame),image("disabled",frame)
     count=sum(a[i:i+3]!=b[i:i+3] for i in range(0,len(a),3))
     assert count>30,("Bank/rock collision must change the rendered motion",frame,count)
 print("PASS: bank/rock collision changes render versus no-collision control")
@@ -251,4 +258,45 @@ assert visible >= 10, "Wave overlap is too faint in flat lighting"
 assert reinforced > 0 and cancelled > 0, "Signed wave interference must remain visible"
 
 PYCONTACT
+# Identical geometry and source in both runs. Move only the invisible proxy
+# vertically to isolate reflection from shading, spray and body motion.
+python3 - "$RENDERER_TEST_BUILD/contact" <<'PYWALLSETUP'
+import json, shutil, sys
+from pathlib import Path
+root=Path(sys.argv[1])
+for name,height in [('open',3),('wall',0)]:
+    dest=root/name
+    shutil.copytree(root/'pair-left',dest,dirs_exist_ok=True)
+    path=dest/'project.json'
+    cfg=json.loads(path.read_text())
+    cfg['physics']['static_colliders']=[dict(shape='box',center=[0,height,0],half_extents=[.02,1,12])]
+    path.write_text(json.dumps(cfg))
+PYWALLSETUP
+for style in 0 1; do
+  for variant in open wall; do
+    PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+      "$RENDERER_TEST_BUILD/contact/$variant" "$RENDERER_TEST_BUILD/contact/$variant$style" \
+      .7 1.03 1.06 1.25 1.55 1.75 1.92 2.1 2.28
+  done
+done
+python3 - "$RENDERER_TEST_BUILD/contact" <<'PYWALL'
+import sys
+from pathlib import Path
+root=Path(sys.argv[1])
+for style in (0,1):
+    returned=blocked=0
+    for frame in range(9):
+        a,b=[(root/f"{v}{style}_{frame}.ppm").read_bytes().split(b"\n",3)[3] for v in ('open','wall')]
+        def measure(x0,x1):
+            values=[max(abs(a[i+j]-b[i+j]) for j in range(3)) for y in range(139,182)
+                    for x in range(x0,x1) for i in [3*(y*180+x)]]
+            return (sum(d>=4 for d in values),max(values))
+        if frame<=2:
+            assert a==b, "The invisible wall must not affect the initial view"
+        if frame>=5:
+            returned=max(returned,measure(65,84)[0])
+            blocked=max(blocked,measure(94,117)[0])
+    print(f"Style {style} reflected pixels={returned}, shielded pixels={blocked}")
+    assert returned>=30 and blocked>=30, "Wall must affect both sides after travel time"
+PYWALL
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

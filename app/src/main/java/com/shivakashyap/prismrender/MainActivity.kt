@@ -113,7 +113,7 @@ class MainActivity : AppCompatActivity() {
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
         }
-        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  1.1  •  GPU preview"; textSize = 12f }
+        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  •  GPU preview"; textSize = 12f }
         progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
         resSpinner = Spinner(this)
         fpsSpinner = Spinner(this)
@@ -234,7 +234,7 @@ class MainActivity : AppCompatActivity() {
                 val project=currentProject
                 val report=project?.materialReport.orEmpty().ifBlank { "Open a project with GLB models first." }
                 android.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Materials and textures")
+                    .setTitle("Materials and textures • Prism ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
                     .setMessage("Natural and Natural Pro read clearcoat, sheen and thin glass. Custom shaders may override them.\n\n"+report)
                     .setPositiveButton("OK",null).show()
             }

@@ -39,7 +39,25 @@ static void same(const Result& a,const Result& b) {
         near(glm::length(x.origin-y.origin),0);near(glm::length(x.direction-y.direction),0);
     }
 }
+static void checkDrying() {
+    ProjectConfig cfg; RigidBodyConfig body;
+    body.nodeName="Wood";body.floorY=-1;body.radius=.2f;body.buoyancyEnabled=true;
+    cfg.rigidBodies={body};
+    gltfruntime::SceneAnimation scene;scene.nodes.resize(1);scene.order={0};
+    scene.nodes[0].active=true;scene.nodes[0].name="Wood";
+    ScenePhysicsSystem physics;
+    auto wetness=[&](float t) {
+        physics.beginFrame(t);scene.sample(t);
+        physics.stepAsset(cfg,0,scene,t,[](const glm::vec3&,float tick){
+            return WaterBodySample{tick<=.5f,0,{0,0,0}};},{});
+        return physics.wetMaterial(0,0,0).y;
+    };
+    near(wetness(0),0);near(wetness(.5f),1);
+    near(wetness(2.5f),.5f);near(wetness(4.6f),0);
+    near(wetness(0),0);
+}
 int main() {
+    checkDrying();
     const auto bank=simulate(120);
     int wakes=0,collisions=0;
     for(const auto& e:bank.events) {

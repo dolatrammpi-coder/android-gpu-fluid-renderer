@@ -1,4 +1,4 @@
-# Wood wakes and wet collision spray
+# Prism 1.2.0 water reflections, wood wakes and wet materials
 
 Buoyant rigid bodies now drive water disturbances from their existing 120 Hz
 physics ticks. This fixes the missing response when a floating log drifts or
@@ -10,12 +10,12 @@ shader can override the bundled water rendering.
 
 ## Behavior
 
-- Surface motion emits short trailing wave packets at 5 Hz. Direction and
+- Surface motion samples both sides of the trailing end at 20 Hz. Direction and
   strength use velocity relative to the shared current, with an additional
   contribution from rotation of a long log. A body carried with the current
   eventually leaves little wake; a log held against a bank disturbs passing water.
 - A wet bank/rock collision uses the actual incoming normal contact speed and
-  contact position. It produces expanding rings, local foam and 3D droplets.
+  contact position. It produces a pulse, local foam and 3D droplets.
   Gentle impacts produce small spray; faster impacts produce taller/wider spray.
   Persistent resting constraint impulses do not repeatedly trigger splashes.
 - Downward surface entry by a buoyant body also uses the fixed physics clock.
@@ -48,29 +48,48 @@ clip, making collision spray easier to inspect. The defaults are 720x1280 and
 `--suite --water-response` creates collision-enabled, disabled and manual-proxy
 control folders with bundled shaders for native validation.
 
+## Checking the reflections
+
+Use Natural or Natural Pro. Watch the purple log during the first second.
+Look for a returning crest on the impact side of the wall, followed by
+weaker crests travelling around the ends. Around 4 seconds look for the
+green log by the round rock. Around 7 seconds check the orange log by the
+other bank. The blue log is the free drift control.
+
+Use the [static collider settings](static_collision.md) to mark a box wall
+or spherical rock. Both manual and GLB node colliders block waves where they
+intersect the water plane. A bridge deck entirely above the water leaves the
+channel open. A fitted shoreline also blocks dry areas and slows waves in
+shallow water. Arbitrary visible triangles need a collision proxy or a
+fitted shore to act as barriers.
+
+Buoyant bodies retain a darker, smoother wet band that recedes and fades
+over four seconds after leaving the water. Static GLB collider nodes whose
+centres lie in the wet footprint get a waterline where they cross the surface.
+Manual collider shapes have no material binding. The surface_effects switch
+controls body waves and spray independently of wet shading.
+
 ## Implementation and limits
 
-Body events use simulation ticks rather than render-frame position differences.
-Duplicate samples emit nothing new; rewind clears history; catch-up integration
-keeps event times and positions consistent across 24/30/60/120 FPS. Disabling
-surface effects leaves rigid-body trajectories unchanged.
+The first four water surfaces of a Natural scene with rigid bodies, static
+colliders or a fitted shoreline use a 120 Hz linear height field. The grid
+uses up to 144 cells on the long side in preview and 224 during export.
+Cells exchange wave energy across wet faces. Closed faces reflect waves,
+and open boundaries use a damping strip. Signed heights add or cancel.
+The current transports disturbances and foam. The fragment shader uses
+height and slope to change refraction, light and normals. The underlying
+GLB vertices stay fixed. Additional surfaces use the analytic fallback.
 
-There are at most 128 recent body events, lasting up to 2.8 seconds. Each water
-draw uses at most 12 wake packets (up to four per body, fading by 0.8 s) and four
-collision/entry packets. The existing four authored contact-wave slots remain
-separate. The combined splash draw is capped at 768 instances. Droplets use
-gravity/air drag and retire on returning to water; they are depth-tested against
-scene geometry. This is a bounded phone renderer feature, not an unbounded
-particle emitter.
+The event buffer keeps up to 512 body events for 2.8 seconds. Large seeks
+reconstruct that recent interval, so older faint waves can differ from
+continuous playback. The combined spray draw remains capped at 768 droplets.
+Droplets follow gravity and air drag until re-entry. The grid does not
+collide airborne droplets. Reflected waves do not push bodies back. Buoyancy
+still samples the original swell and authored impact functions.
 
-These are analytic surface wavelets and ballistic visual spray driven by rigid
-physics. Generated waves do not feed force back into the body solver. This avoids
-model-order/render-FPS feedback; ambient waves and existing authored contacts
-still drive the previous buoyancy sampler. Fluid pressure around obstacles,
-triangle-mesh wave reflection, droplet collisions and a full two-way fluid solver
-are outside this change.
-
-Native tests check frame-rate independence, relative current, resting-contact
-suppression, dry/deep/off controls, rewind/seeking and ballistic horizontal-hit
-droplets. GLES image controls compare effects on/off with identical body motion.
-Software GLES tests establish correctness, not phone frame rate or thermal limits.
+Run `bash tests/run_native_tests.sh` on a host with GLES development headers
+and Mesa. The grid tests measure reflection, delayed travel around a rock,
+isolation across thin walls and dry banks, replay and matching results at
+24/30/60/120 FPS. GLES comparisons isolate the visible response by rendering
+equal body motion with surface effects enabled and disabled. Measure speed
+and heat on the target phone.

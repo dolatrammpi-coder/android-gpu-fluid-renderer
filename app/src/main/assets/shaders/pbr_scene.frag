@@ -27,7 +27,9 @@ uniform sampler2D uAoTex;
 uniform sampler2D uEmissiveTex;
 uniform highp sampler2D uHdriTex;
 uniform sampler2D uWetnessTex;
-uniform sampler2D uWetMudAlbedoTex;
+uniform highp sampler2D uWetMudAlbedoTex; // wave texture on dynamic water draws
+uniform vec4 uWaveBounds;
+uniform vec2 uObjectWetLine; // height in world Y, retained wetness
 uniform highp sampler2D uShadowMap;
 uniform int uShadowsEnabled;
 uniform vec4 uFogParams; // rgb = fog color, a = density
@@ -307,6 +309,13 @@ void main() {
         emissive = emissive * revealMask + revealGlow;
     }
 
+    if (uObjectWetLine.y > 0.0 && uIsWater==0 && uNatural!=0) {
+        float band = vWorldPos.y-uObjectWetLine.x;
+        float wet = (1.0-smoothstep(-0.015,0.085,band))*uObjectWetLine.y;
+        albedo *= 1.0 - 0.30*wet*(1.0-metallic);
+        roughness = mix(roughness,min(roughness,0.22),0.82*wet);
+    }
+
     float waterFilm = 0.0, filmDepth = 0.0;
     vec3 filmNormal = vec3(0.0, 1.0, 0.0);
     if (uMaterialFactors.w > 0.5) {
@@ -555,6 +564,17 @@ void main() {
             float foam = hit.w * fade * exp(-motion.z * (motion.w > 0.5 ? 2.5 : 1.2));
             contactFoam = max(contactFoam,foam * crest * (motion.w > 0.5 ? 0.50 : 0.22 * trail));
         }
+        if (uWaveBounds.z>0.0) {
+            vec2 uv = (wp-uWaveBounds.xy)/uWaveBounds.zw;
+            vec4 field = texture(uWetMudAlbedoTex,uv);
+            impactHeight += field.x;
+            impactSlope += field.yz;
+            // Break up fast whitewater into advected patches, keeping calm
+            // swells and the signed interference pattern free of white bands.
+            float lace = sin(flowUV.x*43.0+w3)*cos(flowUV.y*37.0+w4);
+            float steep = smoothstep(0.27,0.8,length(field.yz));
+            contactFoam = clamp(pow(max(field.w,0.0),0.80)*(0.53+0.23*lace)+steep*0.09,0.0,0.68);
+        }
         float waveCoverage = uFitShoreline != 0 ? smoothstep(0.015, 0.20, shoreDepth) : 1.0;
         vec4 swell = prismAmbientWave(wp, t);
         slope += swell.yz * waveCoverage;
@@ -620,11 +640,15 @@ void main() {
         // Approximate crest/trough light focusing. A uniformly lit sky and bed
         // can hide normal-only waves, especially after phone video compression.
         // Use the signed SUM so cancellation also removes this contrast.
-        float surfaceContrast = exp(clamp(impactHeight * waveCoverage * 8.0, -0.38, 0.38));
+        // Keep millimetre-scale returning waves legible while rolling off
+        // strong impacts smoothly, without a clipped white rim.
+        float signal = impactHeight * waveCoverage;
+        float surfaceContrast = exp(uWaveBounds.z>0.0 ? 0.38*tanh(signal*210.0)
+                                                       : clamp(signal*8.0,-0.38,0.38));
         result *= surfaceContrast;
         // Contact foam is local to an impact. Wave crests and troughs share
         // the surface normal above, before lighting and refraction.
-        result = mix(result, vec3(0.80, 0.90, 0.94), contactFoam);
+        result = mix(result, vec3(0.80, 0.90, 0.94), contactFoam * waveCoverage);
     }
     if (uFogParams.a > 0.0001) {
         vec3 toFrag = vWorldPos - uCameraPos;

@@ -15,6 +15,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -55,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private val previewPlaying = AtomicBoolean(false)
     private val renderPaused = AtomicBoolean(false)
     private val renderCancelled = AtomicBoolean(false)
+    private val checkingEncoder = AtomicBoolean(false)
     private val isExporting = AtomicBoolean(false)
     private val isImporting = AtomicBoolean(false)
     private val destroyed = AtomicBoolean(false)
@@ -207,8 +209,7 @@ class MainActivity : AppCompatActivity() {
                 val project = currentProject
                 if (project == null) Toast.makeText(context, "Open a folder or import a ZIP first", Toast.LENGTH_SHORT).show()
                 else if (!isExporting.get() && !isImporting.get()) {
-                    val name = project.name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(70)
-                    pickOutputMp4.launch("${name}_Prism.mp4")
+                    chooseSupportedOutput(project)
                 }
             }
         }
@@ -289,7 +290,7 @@ class MainActivity : AppCompatActivity() {
         val height = project?.defaultHeight ?: 1280
         val fps = project?.defaultFps ?: 30
         resSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $width × $height", "720 × 1280", "1080 × 1920"))
-        fpsSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $fps FPS", "30 FPS", "24 FPS", "60 FPS"))
+        fpsSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $fps FPS", "30 FPS", "24 FPS", "60 FPS", "120 FPS"))
         resSpinner.setSelection(0)
         fpsSpinner.setSelection(0)
     }
@@ -303,6 +304,7 @@ class MainActivity : AppCompatActivity() {
         1 -> 30
         2 -> 24
         3 -> 60
+        4 -> 120
         else -> currentProject?.defaultFps ?: 30
     }
     private fun stopPreview() {
@@ -396,6 +398,55 @@ class MainActivity : AppCompatActivity() {
             setBusy(false)
             previewReloadRequested = true
             glView.requestRender()
+        }
+    }
+
+    private fun chooseSupportedOutput(project: ImportedProject) {
+        if (!checkingEncoder.compareAndSet(false, true)) return
+        val (width, height) = selectedResolution()
+        val fps = selectedFps()
+        val previousStatus = statusText.text
+        setBusy(true)
+        statusText.text = "Checking hardware encoder for $width × $height at $fps FPS…"
+        lifecycleScope.launch {
+            try {
+                val unsupportedMessage = withContext(Dispatchers.IO) {
+                    val ratesToCheck = listOf(24, 30, 60, 120, fps)
+                    val supported = VideoEncoder.supportedFrameRates(width, height, ratesToCheck)
+                    if (fps in supported) null else buildString {
+                        append("The phone reports no hardware H.264 support for $width × $height at $fps FPS.")
+                        append("\n\nReported frame rates")
+                        val resolutions = listOf(width to height, 720 to 1280, 1080 to 1920).distinct()
+                        for ((w, h) in resolutions) {
+                            val rates = if (w == width && h == height) supported
+                                else VideoEncoder.supportedFrameRates(w, h, ratesToCheck)
+                            val label = if (rates.isEmpty()) "none" else rates.joinToString() + " FPS"
+                            append("\n$w × $h — $label")
+                        }
+                        append("\n\nChoose a supported resolution and frame rate.")
+                    }
+                }
+                if (!destroyed.get() && currentProject === project) {
+                    statusText.text = previousStatus
+                    if (unsupportedMessage == null) {
+                        val name = project.name.replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").take(70)
+                        pickOutputMp4.launch("${name}_Prism.mp4")
+                    } else {
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("Unsupported output setting")
+                            .setMessage(unsupportedMessage)
+                            .setPositiveButton("OK", null)
+                            .show()
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (!destroyed.get()) statusText.text = "Encoder check failed: ${error.message}"
+            } finally {
+                checkingEncoder.set(false)
+                if (!destroyed.get() && !isExporting.get() && !isImporting.get()) setBusy(false)
+            }
         }
     }
 

@@ -34,22 +34,13 @@ class VideoEncoder(
 
     init {
         try {
-            val candidates = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-                .filter { info ->
-                    info.isEncoder && info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } &&
-                        if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
-                        else !info.name.startsWith("OMX.google.", true) && !info.name.startsWith("c2.android.", true)
-                }
-                .sortedBy { if (it.name.equals("c2.qti.avc.encoder", true)) 0 else 1 }
+            val candidates = hardwareAvcEncoders()
             var lastError: Throwable? = null
             for (info in candidates) {
                 var attempt: MediaCodec? = null
                 var attemptSurface: Surface? = null
                 try {
-                    val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
-                    if (!caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)) continue
-                    val video = caps.videoCapabilities
-                    if (!video.areSizeAndRateSupported(width, height, fps.toDouble())) continue
+                    val video = supportedVideoCapabilities(info, width, height, fps) ?: continue
                     val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
                         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                         setInteger(MediaFormat.KEY_BIT_RATE, bitrate.coerceIn(video.bitrateRange.lower, video.bitrateRange.upper))
@@ -79,6 +70,43 @@ class VideoEncoder(
             close()
             throw error
         }
+    }
+
+    companion object {
+        /** Report codec-advertised surface-input rates without allocating an encoder. */
+        fun supportedFrameRates(
+            width: Int,
+            height: Int,
+            requestedRates: List<Int> = listOf(24, 30, 60, 120)
+        ): List<Int> {
+            val encoders = hardwareAvcEncoders()
+            return requestedRates.distinct().sorted().filter { fps ->
+                fps > 0 && encoders.any { supportedVideoCapabilities(it, width, height, fps) != null }
+            }
+        }
+
+        private fun hardwareAvcEncoders(): List<MediaCodecInfo> =
+            MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+                .filter { info ->
+                    info.isEncoder &&
+                        info.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) } &&
+                        if (Build.VERSION.SDK_INT >= 29) info.isHardwareAccelerated
+                        else !info.name.startsWith("OMX.google.", true) &&
+                            !info.name.startsWith("c2.android.", true)
+                }
+                .sortedBy { if (it.name.equals("c2.qti.avc.encoder", true)) 0 else 1 }
+
+        private fun supportedVideoCapabilities(
+            info: MediaCodecInfo,
+            width: Int,
+            height: Int,
+            fps: Int
+        ): MediaCodecInfo.VideoCapabilities? = runCatching {
+            val caps = info.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val video = caps.videoCapabilities
+            if (caps.colorFormats.contains(MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface) &&
+                video.areSizeAndRateSupported(width, height, fps.toDouble())) video else null
+        }.getOrNull()
     }
 
     fun drain(endOfStream: Boolean) {

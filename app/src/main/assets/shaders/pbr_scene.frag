@@ -483,14 +483,14 @@ void main() {
             vec2 offset = wp - hit.xy;
             float r = length(offset);
             float front = hit.z * 0.55 + age * 1.90;
-            float width = 0.32 + 0.40 * hit.z + 0.17 * age;
+            float width = 0.48 + 0.45 * hit.z + 0.20 * age;
             float band = r - front;
             if (abs(band) < 3.0 * width) {
                 float k = 6.28 / clamp(0.34 + hit.z * 1.05, 0.35, 1.6);
                 float phase = band * k;
                 float life = 1.0 - smoothstep(2.15, 2.8, age);
-                float amp = hit.w * clamp(0.035 + 0.055 * hit.z, 0.035, 0.10);
-                amp *= exp(-age * 0.97 - (band / width) * (band / width)) * life;
+                float amp = hit.w * clamp(0.055 + 0.085 * hit.z, 0.055, 0.14);
+                amp *= exp(-age * 0.72 - (band / width) * (band / width)) * life;
                 amp *= smoothstep(0.03, 0.16, r);
                 impactHeight += amp * cos(phase);
                 float gradient = amp * (-k * sin(phase) - 2.0 * band / (width * width) * cos(phase));
@@ -560,6 +560,11 @@ void main() {
             }
             alpha=1.0;
         }
+        // Approximate crest/trough light focusing. A uniformly lit sky and bed
+        // can hide normal-only waves, especially after phone video compression.
+        // Use the signed SUM so cancellation also removes this contrast.
+        float surfaceContrast = exp(clamp(impactHeight * waveCoverage * 8.0, -0.38, 0.38));
+        result *= surfaceContrast;
         // Contact foam is local to an impact. Wave crests and troughs share
         // the surface normal above, before lighting and refraction.
         result = mix(result, vec3(0.80, 0.90, 0.94), contactFoam);

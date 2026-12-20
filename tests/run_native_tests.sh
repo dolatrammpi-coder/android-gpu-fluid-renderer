@@ -97,5 +97,33 @@ for y in range(139, 182):
             overlap += 1
 print(f"Pixels affected by both impacts between the stones: {overlap}")
 assert overlap > 5, "Both wave packets must affect the common water surface"
+
+# Require visible contrast in a featureless water region, away from stones.
+# These are 8-bit final tone-mapped pixels, making a one-code-value change fail.
+visible = 0
+reinforced = 0
+cancelled = 0
+maximum = 0
+for frame in (4, 5):
+    images = {flag: pixels("pair", flag, frame) for flag in ("none", "left", "right", "both")}
+    for y in range(139, 182):
+        for x in range(81, 99):
+            i = 3 * (y * 180 + x)
+            values = {flag: sum(image[i:i+3]) / 3.0 for flag, image in images.items()}
+            left = values["left"] - values["none"]
+            right = values["right"] - values["none"]
+            both = values["both"] - values["none"]
+            maximum = max(maximum, abs(both))
+            if abs(left) >= 1 and abs(right) >= 1 and abs(both) >= 6:
+                visible += 1
+            if left * right > 0 and abs(both) > max(abs(left), abs(right)) + 0.5:
+                reinforced += 1
+            if left * right < 0 and abs(both) + 0.5 < max(abs(left), abs(right)):
+                cancelled += 1
+print(f"Overlap visibility: pixels>=6/255={visible}, peak={maximum:.2f}/255, "
+      f"reinforcement={reinforced}, cancellation={cancelled}")
+assert visible >= 10, "Wave overlap is too faint in flat lighting"
+assert reinforced > 0 and cancelled > 0, "Signed wave interference must remain visible"
+
 PYCONTACT
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

@@ -930,6 +930,55 @@ struct GltfSceneRenderer::Impl {
         return surfaces;
     }
 
+    bool collectStaticColliders(const ProjectConfig& cfg, float seconds,
+                               std::vector<scenephysics::StaticCollider>& result) {
+        result.clear();result.reserve(cfg.staticColliders.size());
+        for(const auto& source:cfg.staticColliders) {
+            auto collider=scenephysics::manualCollider(source);
+            if(source.nodeName.empty()) {result.push_back(collider);continue;}
+            size_t index=cfg.models.size();
+            for(size_t i=0;i<cfg.models.size();++i) if(cfg.models[i].id==source.modelId) {
+                if(index!=cfg.models.size()) return fail("Static collider model_id is ambiguous: "+source.modelId);
+                index=i;
+            }
+            if(index==cfg.models.size()) return fail("Static collider model_id not found: "+source.modelId);
+            const auto& entry=cfg.models[index];
+            if(seconds<entry.visibleFrom || seconds>=entry.visibleUntil) continue;
+            const auto asset=std::find_if(assets.begin(),assets.end(),[index](const Asset& a){return a.modelIndex==index;});
+            if(asset==assets.end()) return fail("Visible static collider model was not loaded");
+            if(!asset->timeline.channels.empty()) return fail("Node-derived colliders need a static GLB: "+source.modelId);
+            const gltfruntime::Node* target=nullptr;
+            for(const auto& node:asset->timeline.nodes) if(node.name==source.nodeName) {
+                if(target) return fail("Static collider node name is ambiguous: "+source.nodeName);
+                target=&node;
+            }
+            if(!target || target->mesh<0 || target->skin>=0) return fail("Static collider needs an unskinned mesh node: "+source.nodeName);
+            if(!target->active) continue;
+            for(const auto& body:cfg.rigidBodies) if(body.nodeName==target->name)
+                return fail("Static collider cannot reference a dynamic rigid body node: "+target->name);
+            const auto& mesh=asset->meshes[size_t(target->mesh)];
+            if(mesh.empty()) return fail("Static collider node has no geometry");
+            glm::vec3 lower(std::numeric_limits<float>::max()), upper(-std::numeric_limits<float>::max());
+            for(const auto& primitive:mesh) {
+                if(primitive.targetCount) return fail("Node-derived colliders cannot use morph meshes");
+                for(int corner=0;corner<8;++corner) {
+                    const glm::vec3 p((corner&1)?primitive.maxBounds.x:primitive.minBounds.x,
+                                      (corner&2)?primitive.maxBounds.y:primitive.minBounds.y,
+                                      (corner&4)?primitive.maxBounds.z:primitive.minBounds.z);
+                    const auto world=glm::vec3(target->world*glm::vec4(p,1));
+                    lower=glm::min(lower,world);upper=glm::max(upper,world);
+                }
+            }
+            collider.center=(lower+upper)*.5f;
+            collider.halfExtents=glm::max((upper-lower)*.5f,glm::vec3(.001f))+source.padding;
+            collider.radius=std::max({collider.halfExtents.x,collider.halfExtents.y,collider.halfExtents.z});
+            for(int axis=0;axis<3;++axis) if(!std::isfinite(collider.center[axis]) || !std::isfinite(collider.halfExtents[axis]))
+                return fail("Static collider bounds are not finite");
+            result.push_back(collider);
+        }
+        return true;
+    }
+
     scenephysics::WaterBodySample sampleBodyWater(const ProjectConfig& cfg, const std::vector<Surface>& surfaces,
                                                  const glm::vec3& position, float seconds) const {
         scenephysics::WaterBodySample result;
@@ -1663,10 +1712,12 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     // Sample all animated water/terrain before stepping any body, independent
     // of model order. The same wet mask gates buoyancy and contact splashes.
     const auto surfaces = impl_->waterSurfaces();
+    std::vector<scenephysics::StaticCollider> colliders;
+    if(!impl_->collectStaticColliders(cfg,seconds,colliders)) return false;
     impl_->physics.beginFrame(seconds);
     for (auto& asset : impl_->assets)
         impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds,
-            [&](const glm::vec3& point, float tick) { return impl_->sampleBodyWater(cfg, surfaces, point, tick); });
+            [&](const glm::vec3& point, float tick) { return impl_->sampleBodyWater(cfg, surfaces, point, tick); },colliders);
     impl_->updateWaterImpacts(cfg, seconds, previousTime);
     return true;
 }

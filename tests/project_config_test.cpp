@@ -84,6 +84,16 @@ int main(int argc, char** argv) {
     assert(!cfg.loadFromDirectory(dir.string()));
     write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"water_current":{"direction":[0,1,0]}}})");
     assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"id":"scene","path":"assets/scene.glb"}],"physics":{"static_colliders":[{"shape":"box","center":[1,0,0],"half_extents":[0.1,1,2]},{"shape":"sphere","model_id":"scene","node":"Rock"}],"rigid_bodies":[{"node":"Wood","collision":{"shape":"capsule","radius_m":0.15,"half_length_m":0.65,"axis":[1,0,0]}}]}})");
+    assert(cfg.loadFromDirectory(dir.string()));
+    assert(cfg.staticColliders.size()==2 && cfg.staticColliders[1].nodeName=="Rock");
+    assert(cfg.rigidBodies[0].collisionShape=="capsule" && near(cfg.rigidBodies[0].collisionHalfLength,.65f));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"static_colliders":[{"shape":"box","half_extents":[0,1,1]}]}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"static_colliders":[{"shape":"sphere","node":"Rock"}]}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"rigid_bodies":[{"node":"Wood","collision":{"shape":"capsule","radius_m":0}}]}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
     fs::remove_all(dir);
     for (int i = 1; i < argc; ++i) {
         if (!cfg.loadFromDirectory(argv[i])) { std::cerr << argv[i] << ": " << cfg.getLastError() << '\n'; return 1; }

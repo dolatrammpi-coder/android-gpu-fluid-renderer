@@ -90,8 +90,9 @@ projects require this new block to enable a stream; default speed is zero.
 ## Scope and verification
 
 This is a uniform horizontal GLB-water current. It does not solve terrain-guided
-river flow, vortices around obstacles, rigid-body/bank collision, continuous
-wakes, or GPU particle-jet coupling. Water bounds gate forces, not body position:
+river flow, vortices around obstacles, continuous wakes, or GPU particle-jet
+coupling. [Bank/rock collision](static_collision.md) requires explicit obstacle
+proxies. Water bounds gate forces, not body position:
 an object can coast out of the water. Existing floor/container collision is
 unchanged. Place test geometry and camera bounds to allow for the travel distance.
 

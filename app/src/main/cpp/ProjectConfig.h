@@ -73,6 +73,17 @@ struct RigidBodyConfig {
     float waterAngularDrag = 2.0f; // s^-1
     bool waveFollow = true;
     float waveTiltStrength = 1.0f;
+    std::string collisionShape = "sphere";
+    float collisionRadius = -1; // negative means use the existing buoyancy/floor radius
+    float collisionHalfLength = 0;
+    glm::vec3 collisionAxis{1, 0, 0}; // local capsule axis; lengths are world meters
+};
+
+struct StaticColliderConfig {
+    std::string shape = "box", modelId, nodeName;
+    glm::vec3 center{0}, halfExtents{0.5f};
+    float radius = 0.5f, padding = 0;
+    float restitution = 0.15f, friction = 0.5f;
 };
 
 struct WaterWaveConfig {
@@ -171,6 +182,7 @@ struct ProjectConfig {
     int ambientPollenCount = 42;
     std::vector<SpringBoneConfig> springBones;
     std::vector<RigidBodyConfig> rigidBodies;
+    std::vector<StaticColliderConfig> staticColliders;
     WaterWaveConfig waterWaves;
     WaterCurrentConfig waterCurrent;
     std::vector<ParticleEmitterConfig> particleEmitters;

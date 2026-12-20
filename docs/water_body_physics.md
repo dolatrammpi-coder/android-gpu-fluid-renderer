@@ -39,7 +39,8 @@ Add a rigid body to the existing `physics.rigid_bodies` array in `project.json`
 Keep `Wood` as an active GLB node. Put its origin at the object's physical center.
 `radius` is a world-space radius in meters when one world unit is one meter;
 match it to the visible object after its model transform. `floor_y` is the actual
-floor height, not the center's resting height. The floor contact adds the radius.
+floor height, not the center's resting height. Floor contact adds the collision
+proxy's oriented support height (the body radius for the default sphere).
 Set `detach_at` to when the authored animation should hand control to physics.
 After detachment the dynamic transform controls the body and its descendants.
 
@@ -107,7 +108,8 @@ It does not infer arbitrary hull volume, solve distributed pressure on a hull, s
 or solve displaced water volume back into the fluid solver. The return effect
 on the water is the existing entry ripple/splash. Continuous wakes and fully
 coupled fluid pressure are separate work. Set floor/container collision data to
-match the bed; this change does not create arbitrary GLB terrain collisions.
+match the bed. [Static bank/rock proxies](static_collision.md) add obstacle contact;
+arbitrary GLB triangle-mesh terrain collision is not implemented.
 Forces are sampled at the body center's XZ location. Unfitted bounds are an
 approximation for irregular shorelines; use supported shoreline fitting there.
 Body drag includes wave vertical velocity and the configured

@@ -285,6 +285,29 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
         }
     }
     const auto rb = member(ph, "rigid_bodies");
+    const auto statics = member(ph, "static_colliders");
+    if (!statics.is_null()) {
+        if (!statics.is_array() || statics.size() > 256) r.fail("static_colliders must be an array of at most 256 entries");
+        else for (const auto& item : statics) {
+            if (!r.object(item, "static collider", true)) continue;
+            StaticColliderConfig c;
+            c.shape = r.text(item, "shape", c.shape);
+            c.modelId = r.text(item, "model_id");
+            c.nodeName = r.text(item, "node");
+            c.center = r.vec3(item, "center", c.center);
+            c.halfExtents = r.vec3(item, "half_extents", c.halfExtents);
+            c.radius = r.number(item, "radius_m", c.radius);
+            c.padding = r.number(item, "padding_m", 0);
+            c.restitution = r.number(item, "restitution", c.restitution);
+            c.friction = r.number(item, "friction", c.friction);
+            if ((c.shape != "sphere" && c.shape != "box") || c.radius <= 0 ||
+                glm::any(glm::lessThanEqual(c.halfExtents, glm::vec3(0))) || c.padding < 0 || c.padding > 10 ||
+                c.restitution < 0 || c.restitution > 1 || c.friction < 0 || c.friction > 2 ||
+                c.nodeName.empty() != c.modelId.empty()) r.fail("Invalid static collider shape, size, material or model_id/node pair");
+            cfg.staticColliders.push_back(c);
+        }
+    }
+    if(cfg.staticColliders.size()>256) r.fail("Combined static_colliders limit is 256");
     if (rb.is_array()) {
         for (const auto& item : rb) {
             if (!r.object(item, "rigid_body", true)) continue;
@@ -298,6 +321,18 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
             c.radius = r.number(item, "radius", c.radius);
             c.initialVelocity = r.vec3(item, "initial_velocity", c.initialVelocity);
             c.angularVelocity = r.vec3(item, "angular_velocity", c.angularVelocity);
+            const auto collision = member(item, "collision");
+            if (r.object(collision, "rigid body collision")) {
+                c.collisionShape = r.text(collision, "shape", "sphere");
+                c.collisionRadius = r.number(collision, "radius_m", c.radius);
+                c.collisionHalfLength = r.number(collision, "half_length_m", 0);
+                c.collisionAxis = r.direction(collision, "axis", c.collisionAxis);
+                if ((c.collisionShape != "sphere" && c.collisionShape != "capsule") || c.collisionRadius < 0.001f ||
+                    c.collisionRadius > 10000 || c.collisionHalfLength < 0 || c.collisionHalfLength > 10000 ||
+                    (c.collisionShape == "sphere" && c.collisionHalfLength != 0) ||
+                    (c.collisionShape == "capsule" && c.collisionHalfLength <= 0))
+                    r.fail("Invalid rigid body collision shape, radius or capsule half length");
+            }
             const auto buoyancy = member(item, "buoyancy");
             if (r.object(buoyancy, "rigid body buoyancy")) {
                 c.buoyancyEnabled = r.boolean(buoyancy, "enabled", false);

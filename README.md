@@ -192,3 +192,6 @@ with matching CPU/GPU wave kernels and fixed-step FPS regression tests.
 
 [Uniform water current](docs/water_current.md) now drives shader advection and
 water-relative rigid-body drag from a shared direction/speed setting.
+
+[Static bank/rock collision](docs/static_collision.md) adds swept sphere/capsule
+contacts, friction/rotation and manual or GLB-node-derived obstacle proxies.

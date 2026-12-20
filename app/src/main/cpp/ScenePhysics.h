@@ -3,6 +3,7 @@
 #include "GltfRuntime.h"
 #include "ProjectConfig.h"
 #include "WaterBodyPhysics.h"
+#include "StaticCollision.h"
 #include <GLES3/gl32.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -94,7 +95,8 @@ public:
     // Apply deterministic Rigid-Body Drop/Bounce & Spring-Bone Secondary Physics
     // right after glTF keyframe sampling.
     void stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline,
-                   float timeSec, const WaterSampler& sampleWater = {}) {
+                   float timeSec, const WaterSampler& sampleWater = {},
+                   const std::vector<StaticCollider>& obstacles = {}) {
         if (cfg.springBones.empty() && cfg.rigidBodies.empty()) return;
         const float visibleFrom = modelIndex < cfg.models.size() ? cfg.models[modelIndex].visibleFrom : 0;
         const float animationStart = modelIndex < cfg.models.size() ? cfg.models[modelIndex].animationStart : 0;
@@ -148,28 +150,29 @@ public:
                     }
                     integrateWaterVelocity(rbCfg, water, st.position.y, h, st.velocity, st.angularVelocity);
                     integrateWaveTilt(rbCfg, water, st.position.y, h, st.rotation, st.restRotation, st.angularVelocity);
-                    st.position += st.velocity * h;
+                    moveAgainstStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,h,obstacles);
 
                     // Optional container floor (e.g., tub/bucket catching falling honeycomb)
-                    float activeFloor = rbCfg.floorY + rbCfg.radius;
+                    const auto support = proxyExtent(rbCfg,st.rotation);
+                    float activeFloor = rbCfg.floorY + support.y;
                     if (rbCfg.hasContainer &&
                         st.position.x >= rbCfg.containerMin.x && st.position.x <= rbCfg.containerMax.x &&
                         st.position.z >= rbCfg.containerMin.z && st.position.z <= rbCfg.containerMax.z) {
-                        activeFloor = std::max(activeFloor, rbCfg.containerMin.y + rbCfg.radius);
+                        activeFloor = std::max(activeFloor, rbCfg.containerMin.y + support.y);
                         // Keep inside container walls once below rim
                         if (st.position.y < rbCfg.containerMax.y) {
-                            if (st.position.x - rbCfg.radius < rbCfg.containerMin.x) {
-                                st.position.x = rbCfg.containerMin.x + rbCfg.radius;
+                            if (st.position.x - support.x < rbCfg.containerMin.x) {
+                                st.position.x = rbCfg.containerMin.x + support.x;
                                 st.velocity.x = std::fabs(st.velocity.x) * rbCfg.restitution;
-                            } else if (st.position.x + rbCfg.radius > rbCfg.containerMax.x) {
-                                st.position.x = rbCfg.containerMax.x - rbCfg.radius;
+                            } else if (st.position.x + support.x > rbCfg.containerMax.x) {
+                                st.position.x = rbCfg.containerMax.x - support.x;
                                 st.velocity.x = -std::fabs(st.velocity.x) * rbCfg.restitution;
                             }
-                            if (st.position.z - rbCfg.radius < rbCfg.containerMin.z) {
-                                st.position.z = rbCfg.containerMin.z + rbCfg.radius;
+                            if (st.position.z - support.z < rbCfg.containerMin.z) {
+                                st.position.z = rbCfg.containerMin.z + support.z;
                                 st.velocity.z = std::fabs(st.velocity.z) * rbCfg.restitution;
-                            } else if (st.position.z + rbCfg.radius > rbCfg.containerMax.z) {
-                                st.position.z = rbCfg.containerMax.z - rbCfg.radius;
+                            } else if (st.position.z + support.z > rbCfg.containerMax.z) {
+                                st.position.z = rbCfg.containerMax.z - support.z;
                                 st.velocity.z = -std::fabs(st.velocity.z) * rbCfg.restitution;
                             }
                         }
@@ -193,6 +196,10 @@ public:
                         const glm::quat dq = glm::angleAxis(angSpeed * h, st.angularVelocity / angSpeed);
                         st.rotation = glm::normalize(dq * st.rotation);
                     }
+                    // Rotation may bring a capsule tip into contact after the
+                    // translation sweep; correct that overlap before rendering.
+                    separateStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,obstacles);
+                    st.position.y = std::max(st.position.y,rbCfg.floorY+proxyExtent(rbCfg,st.rotation).y);
                 }
 
                 const glm::mat4 newWorld =

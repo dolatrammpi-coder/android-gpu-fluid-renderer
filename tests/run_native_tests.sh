@@ -45,7 +45,7 @@ if cmp -s "$RENDERER_TEST_BUILD/shoreline_original_0.ppm" "$RENDERER_TEST_BUILD/
   echo 'Terrain shoreline fitting did not change the image'
   exit 1
 fi
-python3 tests/generate_water_contact_test.py "$RENDERER_TEST_BUILD/contact"
+python3 tests/generate_water_contact_test.py "$RENDERER_TEST_BUILD/contact" --suite
 for motion in miss slow fast; do
   for flag in plain tagged; do
     variant="$motion-$flag"

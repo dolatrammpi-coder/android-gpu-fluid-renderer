@@ -102,7 +102,8 @@ void main() {
     // Emit new particles from circular pipe opening
     if (emitterFlow.z < 0.5) return;
 
-    uint maxToEmit = uint(max(1.0, emitterFlow.x * emitterFlow.w * dt));
+    uint maxToEmit = uint(max(colliderCounts.w, 0));
+    if (maxToEmit == 0u) return;
     uint slot = atomicAdd(emitCounter, 1u);
     if (slot >= maxToEmit) return;
 

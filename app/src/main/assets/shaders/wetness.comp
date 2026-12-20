@@ -117,7 +117,7 @@ void main() {
 
     // Damped 2D surface ripple propagation on puddles
     float laplacian = (wL.b + wR.b + wD.b + wU.b) * 0.25 - ripple;
-    ripple = clamp((ripple + laplacian * 0.45) * (1.0 - 1.8 * dt), -1.0, 1.0);
+    ripple = clamp((ripple + laplacian * min(0.45 * dt * 30.0, 0.45)) * exp(-1.8 * dt), -1.0, 1.0);
 
     // Sample strided particles near this texel's world position for direct water-ground contact
     vec3 worldCell = vec3(

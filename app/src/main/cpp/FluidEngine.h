@@ -50,6 +50,9 @@ public:
     const std::string& getLastError() const { return lastError_; }
 
 private:
+    void stepTick(const ProjectConfig& cfg, int tickIndex);
+    int nextSimulationTick_ = -1;
+    double emissionRemainder_ = 0.0;
     void uploadUbo(const SimulationParamsUBO& ubo);
     bool loadTerrainHeightfield(const std::string& path);
 

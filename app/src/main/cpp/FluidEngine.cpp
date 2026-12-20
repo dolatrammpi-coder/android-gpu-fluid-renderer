@@ -160,6 +160,8 @@ bool FluidEngine::loadTerrainHeightfield(const std::string& path) {
 
 void FluidEngine::reset() {
     simTime_ = 0.0f;
+    nextSimulationTick_ = -1;
+    emissionRemainder_ = 0.0;
     wetnessReadIdx_ = 0;
     lastSimMs_ = 0.0f;
     if (ssboCounters_) {
@@ -195,18 +197,38 @@ void FluidEngine::uploadUbo(const SimulationParamsUBO& ubo) {
 
 void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameDt) {
     lastSimMs_ = 0.0f;
-    if (!cfg.fluidEnabled || !uboParams_) return;
+    if (!cfg.fluidEnabled || !uboParams_ || frameIdx < 0 || !std::isfinite(frameDt) || frameDt <= 0) return;
+    constexpr double tickRate = 120.0;
+    // Recover the integer output rate to avoid accumulated float frameDt error.
+    const double fps = std::round(1.0 / double(frameDt));
+    if (fps < 1.0 || fps > 240.0) return;
+    const double endTime = std::min((double(frameIdx) + 1.0) / fps, double(cfg.fluidEndSec));
+    const int firstTick = std::max(0, int(std::floor(double(cfg.fluidStartSec) * tickRate)));
+    const int targetTick = std::max(firstTick, int(std::floor(endTime * tickRate + 1e-5)));
+    if (nextSimulationTick_ >= 0 && targetTick < nextSimulationTick_) reset();
+    if (nextSimulationTick_ < 0) nextSimulationTick_ = firstTick;
+    float submissionMs = 0.0f;
+    while (nextSimulationTick_ < targetTick) {
+        stepTick(cfg, nextSimulationTick_++);
+        submissionMs += lastSimMs_;
+    }
+    lastSimMs_ = submissionMs;
+}
+
+void FluidEngine::stepTick(const ProjectConfig& cfg, int frameIdx) {
+    constexpr float frameDt = 1.0f / 120.0f;
     // Derive local shader time from the authored global frame clock, including late starts.
     // A frame straddling start_seconds integrates only its active fraction.
     const float globalStart = std::max(float(frameIdx) * frameDt, cfg.fluidStartSec);
-    const float globalEnd = float(frameIdx + 1) * frameDt;
+    const float globalEnd = std::min(float(frameIdx + 1) * frameDt, cfg.fluidEndSec);
     if (globalEnd <= globalStart) return;
     const float activeDt = globalEnd - globalStart;
     simTime_ = globalStart - cfg.fluidTimeOffsetSec;
     const int localFrameIndex = std::max(0, int(std::floor(simTime_ / frameDt + 1.0e-3f)));
     auto t0 = std::chrono::steady_clock::now();
 
-    int substeps = std::max(1, preset_.substepsPerFrame);
+    // Presets describe substeps per 30 FPS reference frame.
+    int substeps = std::max(1, (preset_.substepsPerFrame + 3) / 4);
     float subDt = activeDt / float(substeps);
     uint32_t groupsFluid = (preset_.primaryParticles + 127u) / 128u;
     uint32_t groupsSplash = (preset_.splashParticles + 127u) / 128u;
@@ -259,7 +281,13 @@ void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameD
         for (int i = 0; i < nStones; ++i) {
             ubo.stoneColliders[i] = glm::vec4(cfg.stones[i].center, cfg.stones[i].radius);
         }
-        ubo.colliderCounts = glm::ivec4(nStones, 0, localFrameIndex * substeps + s, 0);
+        if (emitActive && flowScale > 0.0f) {
+            emissionRemainder_ += double(cfg.emitRate) * double(flowScale) * double(subDt);
+        }
+        const double wholeParticles = std::floor(emissionRemainder_ + 1e-7);
+        emissionRemainder_ = std::max(0.0, emissionRemainder_ - wholeParticles);
+        const int emissionBudget = int(std::min(wholeParticles, double(preset_.primaryParticles)));
+        ubo.colliderCounts = glm::ivec4(nStones, 0, localFrameIndex * substeps + s, emissionBudget);
 
         // 1. Emit & recycle
         uploadUbo(ubo);
@@ -312,9 +340,7 @@ void FluidEngine::stepFrame(const ProjectConfig& cfg, int frameIdx, float frameD
         wetnessUbo = ubo;
     }
 
-    // 5. Persistent GPU soil wetness & shallow-water runoff pass (once per rendered frame)
-    // This shader runs once per output frame, so deposition and runoff need the full
-    // active frame duration rather than the last PBF substep (V7 consumes dt directly).
+    // Wetness advances once per fixed tick, independently of output FPS.
     wetnessUbo.dt = activeDt;
     uploadUbo(wetnessUbo);
     int writeIdx = 1 - wetnessReadIdx_;

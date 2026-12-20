@@ -63,11 +63,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var telemetryMonitor: TelemetryMonitor
     private lateinit var checkpointManager: RenderCheckpointManager
 
+    private var nextPreviewTickNs = 0L
     private val previewTick = object : Runnable {
         override fun run() {
             if (previewPlaying.get() && !isExporting.get() && !isImporting.get() && !destroyed.get()) {
                 glView.requestRender()
-                handler.postDelayed(this, (1000L / previewFps.coerceAtLeast(1)).coerceAtLeast(1))
+                val now = System.nanoTime()
+                val periodNs = 1_000_000_000L / previewFps.coerceAtLeast(1)
+                nextPreviewTickNs = if (nextPreviewTickNs == 0L) now + periodNs
+                    else maxOf(nextPreviewTickNs + periodNs, now + 1_000_000L)
+                val delayMs = ((nextPreviewTickNs - now + 999_999L) / 1_000_000L).coerceAtLeast(1)
+                handler.postDelayed(this, delayMs)
             }
         }
     }
@@ -190,6 +196,7 @@ class MainActivity : AppCompatActivity() {
                     val play = !previewPlaying.get()
                     previewPlaying.set(play)
                     handler.removeCallbacks(previewTick)
+                    nextPreviewTickNs = 0L
                     if (play) handler.post(previewTick)
                 }
             }
@@ -282,7 +289,7 @@ class MainActivity : AppCompatActivity() {
         val height = project?.defaultHeight ?: 1280
         val fps = project?.defaultFps ?: 30
         resSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $width × $height", "720 × 1280", "1080 × 1920"))
-        fpsSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $fps FPS", "30 FPS", "24 FPS"))
+        fpsSpinner.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, listOf("Project: $fps FPS", "30 FPS", "24 FPS", "60 FPS"))
         resSpinner.setSelection(0)
         fpsSpinner.setSelection(0)
     }
@@ -295,10 +302,12 @@ class MainActivity : AppCompatActivity() {
     private fun selectedFps(): Int = when (fpsSpinner.selectedItemPosition) {
         1 -> 30
         2 -> 24
+        3 -> 60
         else -> currentProject?.defaultFps ?: 30
     }
     private fun stopPreview() {
         previewPlaying.set(false)
+        nextPreviewTickNs = 0L
         handler.removeCallbacks(previewTick)
     }
     private fun setBusy(busy: Boolean) {
@@ -397,7 +406,7 @@ class MainActivity : AppCompatActivity() {
         val fps = selectedFps()
         val look = lookSpinner.selectedItemPosition.coerceIn(0, 2)
         val quality = presetSpinner.selectedItemPosition.coerceIn(0, 2)
-        val frames = project.frameCount(fps) // preserve duration when switching 30 ↔ 24 fps
+        val frames = project.frameCount(fps) // Preserve duration at every output frame rate.
         stopPreview()
         previewEnabled.set(false)
         renderPaused.set(false)
@@ -416,7 +425,9 @@ class MainActivity : AppCompatActivity() {
             try {
                 check(released.await(30, TimeUnit.SECONDS)) { "Preview GPU release timed out" }
                 val descriptor = contentResolver.openFileDescriptor(outputUri, "rw") ?: error("Cannot open MP4 destination")
-                val activeEncoder = VideoEncoder(width, height, fps, if (width >= 1080) 14_000_000 else 8_000_000, descriptor)
+                val baseBitrate = if (width >= 1080) 14_000_000 else 8_000_000
+                val bitrate = (baseBitrate.toLong() * maxOf(30, fps) / 30).toInt()
+                val activeEncoder = VideoEncoder(width, height, fps, bitrate, descriptor)
                 encoder = activeEncoder
                 check(NativeFluidRenderer.nativeStartExport(activeEncoder.inputSurface, project.rootDir.absolutePath, width, height, quality, look)) {
                     NativeFluidRenderer.nativeLastError(true).ifBlank { "Cannot initialize GPU export" }

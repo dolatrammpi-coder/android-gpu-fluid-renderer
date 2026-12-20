@@ -119,6 +119,35 @@ int main(int argc, char** argv) {
     if (!close(primary, readBuffer(fluid.getParticleSSBO(), 16), 1e-5f) ||
         !close(splashes, readBuffer(fluid.getSplashSSBO(), 32 * 8), 1e-5f) ||
         !close(wetness, readWetness(fluid.getWetnessTexture(), cfg.wetnessRes), 1e-4f)) return 10;
+    // Same elapsed time at 24, 30 and 60 FPS must run the identical GPU ticks,
+    // including emission RNG, splash state and the persistent wetness atlas.
+    auto runHalfSecond = [&](int fps) {
+        fluid.reset();
+        for (int frame = 0; frame < fps / 2; ++frame)
+            fluid.stepFrame(cfg, frame, 1.0f / float(fps));
+        glFinish();
+        return std::vector<std::vector<float>>{
+            readBuffer(fluid.getParticleSSBO(), 16),
+            readBuffer(fluid.getSplashSSBO(), 32 * 8),
+            readWetness(fluid.getWetnessTexture(), cfg.wetnessRes)
+        };
+    };
+    const auto state30 = runHalfSecond(30);
+    for (int fps : {24, 60}) {
+        const auto state = runHalfSecond(fps);
+        for (size_t channel = 0; channel < state30.size(); ++channel) {
+            if (!close(state30[channel], state[channel], 1e-5f)) {
+                std::cerr << "FPS-dependent water state at " << fps << " FPS\n";
+                return 14;
+            }
+        }
+    }
+    // A zero authored flow must not force one new particle per solver substep.
+    fluid.reset();
+    cfg.emitRate = 0;
+    for (int frame = 0; frame < 30; ++frame) fluid.stepFrame(cfg, frame, 1.0f / 60);
+    if (!allZero(readBuffer(fluid.getParticleSSBO(), 16))) return 15;
+    cfg.emitRate = 30;
     fluid.reset();
     cfg.fluidStartSec = cfg.fluidTimeOffsetSec = 1.0f;
     for (int f = 0; f < 30; ++f) fluid.stepFrame(cfg, f, dt);
@@ -134,6 +163,6 @@ int main(int argc, char** argv) {
     fluid.release();
     eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroySurface(display, surface); eglDestroyContext(display, context); eglTerminate(display);
-    std::cout << "PASS: GPU reset, replay, splash counters, wetness and late-start clock\n";
+    std::cout << "PASS: GPU reset, replay, splash counters, wetness, zero emission and 24/30/60 FPS clock\n";
     return 0;
 }

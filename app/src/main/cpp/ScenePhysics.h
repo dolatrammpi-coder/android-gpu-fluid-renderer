@@ -2,6 +2,7 @@
 
 #include "GltfRuntime.h"
 #include "ProjectConfig.h"
+#include "WaterBodyPhysics.h"
 #include <GLES3/gl32.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -11,6 +12,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -42,6 +44,8 @@ struct SpringState {
     glm::vec3 tipPos{0.0f};
     glm::vec3 velocity{0.0f};
     bool initialized = false;
+    glm::vec3 previousTarget{0};
+    float sampleTime = 0;
 };
 
 struct RigidState {
@@ -50,7 +54,6 @@ struct RigidState {
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
     glm::vec3 angularVelocity{0.0f};
     glm::vec3 scale{1.0f};
-    glm::mat4 detachWorld{1.0f};
     bool detached = false;
 };
 
@@ -74,21 +77,27 @@ public:
     void resetSimulation() {
         springs_.clear();
         rigids_.clear();
-        lastSimTime_ = -1.0f;
+        clocks_.clear();
+        lastFrameTime_ = -1.0f;
     }
+
+    // Called once before any asset is stepped. A rewind resets the whole scene
+    // once; another asset at the same timestamp must never consume/reset its dt.
+    void beginFrame(float seconds) {
+        if (lastFrameTime_ >= 0 && seconds < lastFrameTime_) resetSimulation();
+        lastFrameTime_ = seconds;
+    }
+
+    using WaterSampler = std::function<WaterBodySample(const glm::vec3&)>;
 
     // Apply deterministic Rigid-Body Drop/Bounce & Spring-Bone Secondary Physics
     // right after glTF keyframe sampling.
-    void stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline, float timeSec) {
+    void stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline,
+                   float timeSec, const WaterSampler& sampleWater = {}) {
         if (cfg.springBones.empty() && cfg.rigidBodies.empty()) return;
-
-        if (lastSimTime_ < 0.0f || timeSec < lastSimTime_ - 1e-4f) {
-            springs_.clear();
-            rigids_.clear();
-            lastSimTime_ = timeSec;
-        }
-        const float dtRaw = std::clamp(timeSec - lastSimTime_, 0.0f, 0.1f);
-        lastSimTime_ = timeSec;
+        const float visibleFrom = modelIndex < cfg.models.size() ? cfg.models[modelIndex].visibleFrom : 0;
+        const float animationStart = modelIndex < cfg.models.size() ? cfg.models[modelIndex].animationStart : 0;
+        const auto ticks = clocks_[modelIndex].advance(timeSec, visibleFrom);
 
         bool anyNodeModified = false;
 
@@ -98,18 +107,22 @@ public:
             if (rbCfg.nodeName.empty()) continue;
             for (int nodeIdx : timeline.order) {
                 auto& node = timeline.nodes[size_t(nodeIdx)];
-                if (node.name != rbCfg.nodeName) continue;
+                if (!node.active || node.name != rbCfg.nodeName) continue;
                 const uint64_t key = (uint64_t(modelIndex) << 32) | (uint64_t(nodeIdx) << 16) | uint64_t(rbIdx & 0xFFFFu);
                 auto& st = rigids_[key];
 
                 if (timeSec < rbCfg.detachAt) {
                     st.detached = false;
-                    st.detachWorld = node.world;
                     continue;
                 }
                 if (!st.detached) {
                     st.detached = true;
-                    const glm::mat4 m = st.detachWorld[3][3] > 0.5f ? st.detachWorld : node.world;
+                    // Sample the actual handoff instant once. Taking the last
+                    // render frame's pose makes a moving body's release position
+                    // depend on whether it was exported at 24, 30, 60 or 120 FPS.
+                    auto authored = timeline;
+                    authored.sample(std::max(0.0f, std::max(rbCfg.detachAt, visibleFrom) - animationStart));
+                    const glm::mat4 m = authored.nodes[size_t(nodeIdx)].world;
                     st.position = glm::vec3(m[3]);
                     glm::vec3 sx(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])));
                     st.scale = glm::max(sx, glm::vec3(1e-4f));
@@ -120,10 +133,13 @@ public:
                 }
 
                 // Fixed substep integration for stable bounce & settling
-                const int substeps = std::max(1, int(std::ceil(dtRaw / (1.0f / 120.0f))));
-                const float h = dtRaw / float(substeps);
-                for (int s = 0; s < substeps; ++s) {
-                    st.velocity.y += rbCfg.gravity * h;
+                for (int s = 0; s < ticks.count; ++s) {
+                    const double end = ticks.first + s * PhysicsTicks::step;
+                    const float h = float(end - std::max(end - PhysicsTicks::step, double(rbCfg.detachAt)));
+                    if (h <= 0) continue;
+                    const auto water = rbCfg.buoyancyEnabled && sampleWater
+                        ? sampleWater(st.position) : WaterBodySample{};
+                    integrateWaterVelocity(rbCfg, water, st.position.y, h, st.velocity, st.angularVelocity);
                     st.position += st.velocity * h;
 
                     // Optional container floor (e.g., tub/bucket catching falling honeycomb)
@@ -187,26 +203,36 @@ public:
             if (spCfg.nodeName.empty()) continue;
             for (int nodeIdx : timeline.order) {
                 auto& node = timeline.nodes[size_t(nodeIdx)];
-                if (node.name != spCfg.nodeName) continue;
+                if (!node.active || node.name != spCfg.nodeName) continue;
                 const uint64_t key = (uint64_t(modelIndex) << 32) | (uint64_t(nodeIdx) << 16) | uint64_t(spIdx & 0xFFFFu);
                 auto& st = springs_[key];
                 const glm::vec3 targetPos = glm::vec3(node.world[3]);
 
-                if (!st.initialized || dtRaw <= 0.0f) {
+                if (!st.initialized) {
                     st.tipPos = targetPos;
                     st.velocity = glm::vec3(0.0f);
                     st.initialized = true;
-                    continue;
+                    st.previousTarget = targetPos;
+                    st.sampleTime = timeSec;
                 }
 
-                const int substeps = std::max(1, int(std::ceil(dtRaw / (1.0f / 60.0f))));
-                const float h = dtRaw / float(substeps);
-                for (int s = 0; s < substeps; ++s) {
-                    const glm::vec3 disp = targetPos - st.tipPos;
+                const float h = float(PhysicsTicks::step);
+                for (int s = 0; s < ticks.count; ++s) {
+                    const double end = ticks.first + s * PhysicsTicks::step;
+                    const float alpha = timeSec > st.sampleTime
+                        ? glm::clamp(float((end - st.sampleTime) / (timeSec - st.sampleTime)), 0.0f, 1.0f) : 1.0f;
+                    const glm::vec3 target = glm::mix(st.previousTarget, targetPos, alpha);
+                    const glm::vec3 disp = target - st.tipPos;
                     const glm::vec3 force = disp * spCfg.stiffness - st.velocity * spCfg.damping + glm::vec3(0.0f, -spCfg.gravity, 0.0f);
                     st.velocity += force * h;
                     st.tipPos += st.velocity * h;
+                    const auto delta = st.tipPos - target;
+                    const float length = glm::length(delta);
+                    if (length > spCfg.maxOffset && length > 1e-5f)
+                        st.tipPos = target + delta * (spCfg.maxOffset / length);
                 }
+                st.previousTarget = targetPos;
+                st.sampleTime = timeSec;
 
                 glm::vec3 offset = st.tipPos - targetPos;
                 const float len = glm::length(offset);
@@ -441,7 +467,8 @@ private:
         }
     }
 
-    float lastSimTime_ = -1.0f;
+    float lastFrameTime_ = -1.0f;
+    std::unordered_map<size_t, AssetPhysicsClock> clocks_;
     std::unordered_map<uint64_t, SpringState> springs_;
     std::unordered_map<uint64_t, RigidState> rigids_;
     GLuint particleProg_ = 0, particleVao_ = 0, particleVbo_ = 0;

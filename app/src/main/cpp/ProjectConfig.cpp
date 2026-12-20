@@ -278,6 +278,21 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
             c.radius = r.number(item, "radius", c.radius);
             c.initialVelocity = r.vec3(item, "initial_velocity", c.initialVelocity);
             c.angularVelocity = r.vec3(item, "angular_velocity", c.angularVelocity);
+            const auto buoyancy = member(item, "buoyancy");
+            if (r.object(buoyancy, "rigid body buoyancy")) {
+                c.buoyancyEnabled = r.boolean(buoyancy, "enabled", false);
+                c.densityKgM3 = r.number(buoyancy, "density_kg_m3", c.densityKgM3);
+                c.waterDensityKgM3 = r.number(buoyancy, "water_density_kg_m3", c.waterDensityKgM3);
+                c.waterLinearDrag = r.number(buoyancy, "linear_drag", c.waterLinearDrag);
+                c.waterDragCoefficient = r.number(buoyancy, "drag_coefficient", c.waterDragCoefficient);
+                c.waterAngularDrag = r.number(buoyancy, "angular_drag", c.waterAngularDrag);
+                if (c.radius <= 0 || c.densityKgM3 < 1 || c.densityKgM3 > 100000 ||
+                    c.waterDensityKgM3 < 1 || c.waterDensityKgM3 > 10000 ||
+                    c.waterLinearDrag < 0 || c.waterLinearDrag > 100 ||
+                    c.waterDragCoefficient < 0 || c.waterDragCoefficient > 100 ||
+                    c.waterAngularDrag < 0 || c.waterAngularDrag > 100)
+                    r.fail("Invalid rigid body buoyancy density, radius or drag");
+            }
             const auto cmin = member(item, "container_min");
             const auto cmax = member(item, "container_max");
             if (cmin.is_array() && cmax.is_array()) {

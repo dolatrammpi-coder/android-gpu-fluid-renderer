@@ -896,21 +896,13 @@ struct GltfSceneRenderer::Impl {
         return shorelineDepth[size_t(cell.y) * size_t(shorelineSize.x) + size_t(cell.x)] > 0.0f;
     }
 
-    void updateWaterImpacts(float seconds, float previousTime) {
-        const float dt = seconds - previousTime;
-        if (dt < 0.0f) {
-            previousContactPositions.clear();
-            waterImpacts.clear();
-        }
-        if (dt == 0.0f && !previousContactPositions.empty()) return;
-        waterImpacts.erase(std::remove_if(waterImpacts.begin(), waterImpacts.end(),
-            [seconds](const WaterImpact& hit) { return seconds - hit.time >= 2.8f; }), waterImpacts.end());
+    struct Surface {
+        size_t model, node;
+        float level;
+        glm::vec2 lower, upper;
+    };
 
-        struct Surface {
-            size_t model, node;
-            float level;
-            glm::vec2 lower, upper;
-        };
+    std::vector<Surface> waterSurfaces() const {
         std::vector<Surface> surfaces;
         for (const auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
             const auto& node = asset.timeline.nodes[i];
@@ -934,11 +926,42 @@ struct GltfSceneRenderer::Impl {
             }
             surfaces.push_back({asset.modelIndex, i, level, lower, upper});
         }
+        return surfaces;
+    }
+
+    scenephysics::WaterBodySample sampleBodyWater(const std::vector<Surface>& surfaces,
+                                                 const glm::vec3& position) const {
+        scenephysics::WaterBodySample result;
+        const glm::vec2 point(position.x, position.z);
+        for (const auto& water : surfaces) {
+            if (glm::any(glm::lessThan(point, water.lower)) || glm::any(glm::greaterThan(point, water.upper)) ||
+                !wetAt(water.model, water.node, point)) continue;
+            if (!result.wet || water.level > result.level) {
+                result.wet = true;
+                result.level = water.level;
+            }
+        }
+        return result;
+    }
+
+    void updateWaterImpacts(const ProjectConfig& cfg, float seconds, float previousTime) {
+        const float dt = seconds - previousTime;
+        if (dt < 0.0f) {
+            previousContactPositions.clear();
+            waterImpacts.clear();
+        }
+        if (dt == 0.0f && !previousContactPositions.empty()) return;
+        waterImpacts.erase(std::remove_if(waterImpacts.begin(), waterImpacts.end(),
+            [seconds](const WaterImpact& hit) { return seconds - hit.time >= 2.8f; }), waterImpacts.end());
+        const auto surfaces = waterSurfaces();
 
         std::unordered_map<uint64_t, glm::vec3> nextPositions;
         for (const auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
             const auto& node = asset.timeline.nodes[i];
-            if (!node.active || node.name.find("[water_interactor]") == std::string::npos) continue;
+            if (!node.active) continue;
+            const auto body = std::find_if(cfg.rigidBodies.begin(), cfg.rigidBodies.end(),
+                [&](const RigidBodyConfig& rb) { return rb.buoyancyEnabled && rb.nodeName == node.name; });
+            if (node.name.find("[water_interactor]") == std::string::npos && body == cfg.rigidBodies.end()) continue;
             const uint64_t key = (uint64_t(asset.modelIndex) << 32) | uint64_t(i);
             glm::vec3 center(node.world[3]);
             float radius = 0.35f;
@@ -949,6 +972,10 @@ struct GltfSceneRenderer::Impl {
                                               glm::length(glm::vec3(node.world[2]))});
                 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
                 radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * scale * 0.25f);
+            }
+            if (body != cfg.rigidBodies.end()) {
+                center = glm::vec3(node.world[3]);
+                radius = body->radius;
             }
             nextPositions.emplace(key, center);
             const auto previous = previousContactPositions.find(key);
@@ -1593,10 +1620,16 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     if(!impl_->syncAssets(cfg,seconds))return false;
     for(auto& asset:impl_->assets) {
         asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
-        impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds);
     }
     if (!impl_->updateShoreline()) return false;
-    impl_->updateWaterImpacts(seconds, previousTime);
+    // Sample all animated water/terrain before stepping any body, independent
+    // of model order. The same wet mask gates buoyancy and contact splashes.
+    const auto surfaces = impl_->waterSurfaces();
+    impl_->physics.beginFrame(seconds);
+    for (auto& asset : impl_->assets)
+        impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds,
+            [&](const glm::vec3& point) { return impl_->sampleBodyWater(surfaces, point); });
+    impl_->updateWaterImpacts(cfg, seconds, previousTime);
     return true;
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {

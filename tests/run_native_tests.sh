@@ -16,6 +16,8 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_splash_motion_test.cpp -o "$RENDE
 "$RENDERER_TEST_BUILD/water_splash_motion_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/gltf_runtime_test.cpp -o "$RENDERER_TEST_BUILD/gltf_runtime_test"
 "$RENDERER_TEST_BUILD/gltf_runtime_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/scene_physics_test.cpp -o "$RENDERER_TEST_BUILD/scene_physics_test"
+"$RENDERER_TEST_BUILD/scene_physics_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_state_gles" "$RENDERER_REPO_ROOT/app/src/main/assets"
 
@@ -28,6 +30,24 @@ LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
 PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/scene_only"
 PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" "$RENDERER_TEST_BUILD/projects/with_water"
+python3 tests/generate_buoyancy_test.py "$RENDERER_TEST_BUILD/buoyancy" --suite
+for variant in enabled disabled; do
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/buoyancy/$variant" "$RENDERER_TEST_BUILD/buoyancy/$variant" 0 1.25 4
+done
+python3 - "$RENDERER_TEST_BUILD/buoyancy" <<'PYBUOYANCY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+def image(variant, frame):
+    return (root / f"{variant}_{frame}.ppm").read_bytes().split(b"\n", 3)[3]
+assert image("enabled", 0) == image("disabled", 0), "Initial-pose control mismatch"
+for frame in (1, 2):
+    a, b = image("enabled", frame), image("disabled", frame)
+    changed = sum(a[i:i+3] != b[i:i+3] for i in range(0, len(a), 3))
+    assert changed > 30, ("Water forces must visibly move bodies", frame, changed)
+print("PASS: water-body integration changes rendered body positions")
+PYBUOYANCY
 python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/layers" --layers
 for style in 0 1; do
   export PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1

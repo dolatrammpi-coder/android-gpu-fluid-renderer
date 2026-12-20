@@ -64,6 +64,13 @@ struct RigidBodyConfig {
     bool hasContainer = false;
     glm::vec3 containerMin{0.0f};
     glm::vec3 containerMax{0.0f};
+    // Opt in: the existing world-space radius defines a spherical displaced volume.
+    bool buoyancyEnabled = false;
+    float densityKgM3 = 650.0f;
+    float waterDensityKgM3 = 1000.0f;
+    float waterLinearDrag = 1.5f; // s^-1, weighted by submerged volume
+    float waterDragCoefficient = 0.8f; // dimensionless quadratic drag
+    float waterAngularDrag = 2.0f; // s^-1
 };
 
 struct ParticleEmitterConfig {

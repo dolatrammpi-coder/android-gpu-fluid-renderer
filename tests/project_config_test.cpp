@@ -59,6 +59,16 @@ int main(int argc, char** argv) {
     assert(near(transformed.x, 2) && near(transformed.y, 2) && near(transformed.z, 3));
     write(dir, "fluid/simulation.json", R"({"grid_cell_size_m":0})");
     assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "fluid/simulation.json", "{}");
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"rigid_bodies":[{"node":"Wood","radius":0.4,"buoyancy":{"enabled":true,"density_kg_m3":450,"water_density_kg_m3":1000,"linear_drag":2,"drag_coefficient":0.9,"angular_drag":3}}]}})");
+    assert(cfg.loadFromDirectory(dir.string()));
+    assert(cfg.rigidBodies.size() == 1 && cfg.rigidBodies[0].buoyancyEnabled);
+    assert(near(cfg.rigidBodies[0].densityKgM3, 450));
+    assert(near(cfg.rigidBodies[0].waterLinearDrag, 2) && near(cfg.rigidBodies[0].waterDragCoefficient, .9f));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"rigid_bodies":[{"node":"Wood","buoyancy":{"enabled":true,"density_kg_m3":0}}]}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
+    write(dir, "scene.json", R"({"models":[{"path":"assets/scene.glb"}],"physics":{"rigid_bodies":[{"node":"Wood","buoyancy":{"enabled":true,"linear_drag":-1}}]}})");
+    assert(!cfg.loadFromDirectory(dir.string()));
     fs::remove_all(dir);
     for (int i = 1; i < argc; ++i) {
         if (!cfg.loadFromDirectory(argv[i])) { std::cerr << argv[i] << ": " << cfg.getLastError() << '\n'; return 1; }

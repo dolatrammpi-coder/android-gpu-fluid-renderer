@@ -342,6 +342,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
                 c.waterDragCoefficient = r.number(buoyancy, "drag_coefficient", c.waterDragCoefficient);
                 c.waterAngularDrag = r.number(buoyancy, "angular_drag", c.waterAngularDrag);
                 c.waveFollow = r.boolean(buoyancy, "wave_follow", c.waveFollow);
+                c.waterEffects = r.boolean(buoyancy, "surface_effects", c.waterEffects);
                 c.waveTiltStrength = r.number(buoyancy, "wave_tilt_strength", c.waveTiltStrength);
                 if (c.radius <= 0 || c.densityKgM3 < 1 || c.densityKgM3 > 100000 ||
                     c.waterDensityKgM3 < 1 || c.waterDensityKgM3 > 10000 ||

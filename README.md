@@ -195,3 +195,6 @@ water-relative rigid-body drag from a shared direction/speed setting.
 
 [Static bank/rock collision](docs/static_collision.md) adds swept sphere/capsule
 contacts, friction/rotation and manual or GLB-node-derived obstacle proxies.
+
+[Wood wakes and collision spray](docs/rigid_water_effects.md) now connect buoyant
+rigid-body motion and wet bank/rock impacts to visible water waves, foam and 3D droplets.

@@ -3,7 +3,7 @@
 #include "GltfRuntime.h"
 #include "ProjectConfig.h"
 #include "WaterBodyPhysics.h"
-#include "StaticCollision.h"
+#include "RigidWaterEffects.h"
 #include <GLES3/gl32.h>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -57,6 +57,7 @@ struct RigidState {
     glm::vec3 angularVelocity{0.0f};
     glm::vec3 scale{1.0f};
     bool detached = false;
+    RigidWaterEffectState waterEffects;
 };
 
 struct ParticleVertex {
@@ -80,6 +81,7 @@ public:
         springs_.clear();
         rigids_.clear();
         clocks_.clear();
+        waterEvents_.clear();
         lastFrameTime_ = -1.0f;
     }
 
@@ -88,7 +90,11 @@ public:
     void beginFrame(float seconds) {
         if (lastFrameTime_ >= 0 && seconds < lastFrameTime_) resetSimulation();
         lastFrameTime_ = seconds;
+        waterEvents_.erase(std::remove_if(waterEvents_.begin(), waterEvents_.end(),
+            [seconds](const WaterDisturbance& e) { return seconds - e.time >= 2.8f; }), waterEvents_.end());
     }
+
+    const std::vector<WaterDisturbance>& waterEvents() const { return waterEvents_; }
 
     using WaterSampler = std::function<WaterBodySample(const glm::vec3&, float)>;
 
@@ -120,6 +126,7 @@ public:
                 }
                 if (!st.detached) {
                     st.detached = true;
+                    st.waterEffects = {};
                     // Sample the actual handoff instant once. Taking the last
                     // render frame's pose makes a moving body's release position
                     // depend on whether it was exported at 24, 30, 60 or 120 FPS.
@@ -143,14 +150,18 @@ public:
                     if (h <= 0) continue;
                     auto water = rbCfg.buoyancyEnabled && sampleWater
                         ? sampleWater(st.position, float(end)) : WaterBodySample{};
+                    const auto surfaceBefore = water;
                     if (!rbCfg.waveFollow) {
                         water.level -= water.displacement;
                         water.normal = glm::vec3(0, 1, 0);
                         water.velocity.y = 0;
                     }
+                    const auto previousPosition = st.position;
+                    const auto incomingVelocity = st.velocity;
+                    StaticImpact collision;
                     integrateWaterVelocity(rbCfg, water, st.position.y, h, st.velocity, st.angularVelocity);
                     integrateWaveTilt(rbCfg, water, st.position.y, h, st.rotation, st.restRotation, st.angularVelocity);
-                    moveAgainstStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,h,obstacles);
+                    moveAgainstStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,h,obstacles,&collision);
 
                     // Optional container floor (e.g., tub/bucket catching falling honeycomb)
                     const auto support = proxyExtent(rbCfg,st.rotation);
@@ -198,8 +209,13 @@ public:
                     }
                     // Rotation may bring a capsule tip into contact after the
                     // translation sweep; correct that overlap before rendering.
-                    separateStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,obstacles);
+                    separateStatics(rbCfg,st.rotation,st.position,st.velocity,st.angularVelocity,obstacles,&collision);
                     st.position.y = std::max(st.position.y,rbCfg.floorY+proxyExtent(rbCfg,st.rotation).y);
+                    const auto afterWater = rbCfg.buoyancyEnabled && sampleWater
+                        ? sampleWater(st.position, float(end)) : WaterBodySample{};
+                    emitRigidWaterEffects(rbCfg, key, st.waterEffects, float(end), previousPosition,
+                        st.position, st.rotation, st.velocity, st.angularVelocity, incomingVelocity,
+                        surfaceBefore, afterWater, collision, [&](const WaterDisturbance& event) { recordWaterEvent(event); });
                 }
 
                 const glm::mat4 newWorld =
@@ -470,6 +486,19 @@ void main() {
     }
 
 private:
+    void recordWaterEvent(const WaterDisturbance& event) {
+        if (lastFrameTime_ - event.time >= 2.8f) return;
+        // Sort by tick, body and kind so model stepping order cannot starve a
+        // source or change the packet selection. Bounded even during seeking.
+        const auto less = [](const WaterDisturbance& a, const WaterDisturbance& b) {
+            if (a.time != b.time) return a.time < b.time;
+            if (a.body != b.body) return a.body < b.body;
+            return int(a.kind) < int(b.kind);
+        };
+        waterEvents_.insert(std::upper_bound(waterEvents_.begin(), waterEvents_.end(), event, less), event);
+        if (waterEvents_.size() > 128) waterEvents_.erase(waterEvents_.begin());
+    }
+    std::vector<WaterDisturbance> waterEvents_;
     static void propagateSubtree(gltfruntime::SceneAnimation& timeline, int rootIdx, const glm::mat4& delta) {
         std::vector<bool> affected(timeline.nodes.size(), false);
         affected[size_t(rootIdx)] = true;

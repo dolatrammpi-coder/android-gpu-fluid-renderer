@@ -20,6 +20,8 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/scene_physics_test.cpp -o "$RENDERER_TE
 "$RENDERER_TEST_BUILD/scene_physics_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/static_collision_test.cpp -o "$RENDERER_TEST_BUILD/static_collision_test"
 "$RENDERER_TEST_BUILD/static_collision_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/rigid_water_effects_test.cpp -o "$RENDERER_TEST_BUILD/rigid_water_effects_test"
+"$RENDERER_TEST_BUILD/rigid_water_effects_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_wave_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_wave_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_wave_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
@@ -119,6 +121,36 @@ for frame in (2,3,4):
     assert count>30,("Bank/rock collision must change the rendered motion",frame,count)
 print("PASS: bank/rock collision changes render versus no-collision control")
 PYSTATIC
+python3 tests/generate_static_collision_test.py "$RENDERER_TEST_BUILD/water_response" --water-response --suite
+python3 - "$RENDERER_TEST_BUILD/water_response" <<'PYRESPONSESETUP'
+import json, shutil, sys
+from pathlib import Path
+root=Path(sys.argv[1])
+shutil.copytree(root/"enabled",root/"effects_off",dirs_exist_ok=True)
+p=root/"effects_off/project.json"
+cfg=json.loads(p.read_text())
+for body in cfg["physics"]["rigid_bodies"]:
+    body["buoyancy"]["surface_effects"]=False
+p.write_text(json.dumps(cfg))
+PYRESPONSESETUP
+for variant in enabled effects_off; do
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/water_response/$variant" "$RENDERER_TEST_BUILD/water_response/$variant" 0 .4 .75 1.2 7 8 12
+done
+python3 - "$RENDERER_TEST_BUILD/water_response" <<'PYRESPONSE'
+import sys
+from pathlib import Path
+root=Path(sys.argv[1])
+def image(variant,frame):
+    return (root/f"{variant}_{frame}.ppm").read_bytes().split(b"\n",3)[3]
+assert image("enabled",0)==image("effects_off",0)
+# These controls share all body/collider settings. Only surface effects differ.
+for frame in range(1,7):
+    a,b=image("enabled",frame),image("effects_off",frame)
+    visible=sum(max(abs(a[i+j]-b[i+j]) for j in range(3))>=8 for i in range(0,len(a),3))
+    assert visible>=30,("Rigid-body water response must survive 8-bit output",frame,visible)
+print("PASS: motion-driven wake/impact response visibly changes GLES output")
+PYRESPONSE
 python3 tests/generate_smoke_projects.py "$RENDERER_TEST_BUILD/layers" --layers
 for style in 0 1; do
   export PRISM_STYLE="$style" LIBGL_ALWAYS_SOFTWARE=1

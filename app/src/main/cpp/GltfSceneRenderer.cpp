@@ -251,6 +251,12 @@ struct GltfSceneRenderer::Impl {
         prism::SplashImpact splash;
     };
     std::vector<WaterImpact> waterImpacts;
+    struct BodyWaterImpact {
+        size_t model, node;
+        scenephysics::WaterDisturbance event;
+        prism::SplashImpact splash;
+    };
+    std::vector<BodyWaterImpact> bodyWaterImpacts;
     GLuint splashProgram = 0, splashVao = 0, splashMeshVbo = 0, splashInstanceVbo = 0;
     GLsizei splashVertexCount = 0;
     std::vector<prism::SplashDroplet> splashDroplets;
@@ -1040,6 +1046,9 @@ struct GltfSceneRenderer::Impl {
             if (!node.active) continue;
             const auto body = std::find_if(cfg.rigidBodies.begin(), cfg.rigidBodies.end(),
                 [&](const RigidBodyConfig& rb) { return rb.buoyancyEnabled && rb.nodeName == node.name; });
+            // Buoyant rigid bodies use fixed-tick entry/wake/collision events below.
+            // Do not also create a render-FPS-dependent entry event for them.
+            if (body != cfg.rigidBodies.end()) continue;
             if (node.name.find("[water_interactor]") == std::string::npos && body == cfg.rigidBodies.end()) continue;
             const uint64_t key = (uint64_t(asset.modelIndex) << 32) | uint64_t(i);
             glm::vec3 center(node.world[3]);
@@ -1051,10 +1060,6 @@ struct GltfSceneRenderer::Impl {
                                               glm::length(glm::vec3(node.world[2]))});
                 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
                 radius = std::max(0.05f, glm::length(primitive.maxBounds - primitive.minBounds) * scale * 0.25f);
-            }
-            if (body != cfg.rigidBodies.end()) {
-                center = glm::vec3(node.world[3]);
-                radius = body->radius;
             }
             nextPositions.emplace(key, center);
             const auto previous = previousContactPositions.find(key);
@@ -1092,6 +1097,35 @@ struct GltfSceneRenderer::Impl {
             }
         }
         previousContactPositions.swap(nextPositions);
+    }
+
+    void updateRigidWaterEffects(const std::vector<Surface>& surfaces) {
+        bodyWaterImpacts.clear();
+        for (const auto& event : physics.waterEvents()) {
+            const auto source = std::find_if(assets.begin(), assets.end(),
+                [&](const Asset& a) { return a.modelIndex == size_t(event.body >> 32); });
+            if (source == assets.end()) continue;
+            const glm::vec2 point(event.origin.x,event.origin.z);
+            const Surface* selected = nullptr;
+            for (const auto& water : surfaces) {
+                if (glm::any(glm::lessThan(point,water.lower)) || glm::any(glm::greaterThan(point,water.upper)) ||
+                    !wetAt(water.model,water.node,point)) continue;
+                if (!selected || std::fabs(water.level-event.origin.y) < std::fabs(selected->level-event.origin.y))
+                    selected = &water;
+            }
+            if (!selected || std::fabs(selected->level-event.origin.y) > event.radius + .3f) continue;
+            const auto seed = uint32_t(event.body) ^ uint32_t(event.body >> 32) * 1664525u ^
+                uint32_t(std::lround(event.time * 120)) * 747796405u;
+            prism::SplashImpact splash{{event.origin.x,event.origin.y,event.origin.z},
+                {event.velocity.x,event.velocity.y,event.velocity.z},event.radius,event.time,seed};
+            if (event.kind == scenephysics::WaterDisturbanceKind::Collision) {
+                splash.surfaceImpulse = event.impulseSpeed;
+                splash.velocity[1] = 0; // horizontal hit, not a fictitious downward entry
+            } else if (event.kind == scenephysics::WaterDisturbanceKind::Wake) {
+                splash.velocity = {0,0,0}; // smooth wakes never throw droplets
+            }
+            bodyWaterImpacts.push_back({selected->model,selected->node,event,splash});
+        }
     }
 
     bool initWaterSplashes() {
@@ -1194,19 +1228,22 @@ void main() {
 
     void renderWaterSplashes(const ProjectConfig& cfg, const glm::mat4& view,
                              const glm::mat4& projection, const glm::vec3& camera) {
-        if (!splashProgram || waterImpacts.empty()) return;
+        if (!splashProgram || (waterImpacts.empty() && bodyWaterImpacts.empty())) return;
         splashDroplets.clear();
-        for (const auto& hit : waterImpacts) {
+        auto append = [&](const auto& hit) {
             const auto water = std::find_if(assets.begin(), assets.end(),
                 [&](const Asset& asset) { return asset.modelIndex == hit.model; });
             if (water == assets.end() || hit.node >= water->timeline.nodes.size() ||
-                !water->timeline.nodes[hit.node].active) continue;
-            for (int i = 0; i < prism::splashDropletCount(hit.splash); ++i) {
+                !water->timeline.nodes[hit.node].active) return;
+            for (int i = 0; i < prism::splashDropletCount(hit.splash) && splashDroplets.size() < 8 * 96; ++i) {
                 prism::SplashDroplet drop;
                 if (prism::sampleSplashDroplet(hit.splash, i, lastTimeSec, drop))
                     splashDroplets.push_back(drop);
             }
-        }
+        };
+        // Authored water entries and physical collisions share the same bounded draw.
+        for (const auto& hit : waterImpacts) append(hit);
+        for (auto hit = bodyWaterImpacts.rbegin(); hit != bodyWaterImpacts.rend(); ++hit) append(*hit);
         if (splashDroplets.empty()) return;
         std::sort(splashDroplets.begin(), splashDroplets.end(),
             [&](const prism::SplashDroplet& a, const prism::SplashDroplet& b) {
@@ -1267,6 +1304,27 @@ void main() {
         if (count > 0) {
             glUniform4fv(uniform("uWaterContacts[0]"), count, glm::value_ptr(waves[0]));
             glUniform1fv(uniform("uWaterContactAges[0]"), count, ages.data());
+        }
+
+        std::array<glm::vec4,16> packets{}, motion{};
+        GLsizei bodyCount = 0, wakeCount = 0, hitCount = 0;
+        std::unordered_map<uint64_t,int> perBody;
+        for (auto hit = bodyWaterImpacts.rbegin(); hit != bodyWaterImpacts.rend() && bodyCount < 16; ++hit) {
+            if (hit->model != model || hit->node != node) continue;
+            const auto& e = hit->event;
+            const bool wake = e.kind == scenephysics::WaterDisturbanceKind::Wake;
+            const float age = lastTimeSec - e.time;
+            if (age < 0 || age >= (wake ? .8f : 2.8f)) continue;
+            if (wake && (wakeCount >= 12 || perBody[e.body] >= 4)) continue;
+            if (!wake && hitCount >= 4) continue;
+            if (wake) { ++wakeCount; ++perBody[e.body]; } else ++hitCount;
+            packets[bodyCount] = {e.origin.x,e.origin.z,e.radius,e.strength};
+            motion[bodyCount++] = {e.direction.x,e.direction.y,age,wake ? 0.f : 1.f};
+        }
+        glUniform1i(uniform("uBodyWaterCount"),bodyCount);
+        if (bodyCount) {
+            glUniform4fv(uniform("uBodyWaterPackets[0]"),bodyCount,glm::value_ptr(packets[0]));
+            glUniform4fv(uniform("uBodyWaterMotion[0]"),bodyCount,glm::value_ptr(motion[0]));
         }
     }
 
@@ -1719,6 +1777,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
         impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds,
             [&](const glm::vec3& point, float tick) { return impl_->sampleBodyWater(cfg, surfaces, point, tick); },colliders);
     impl_->updateWaterImpacts(cfg, seconds, previousTime);
+    impl_->updateRigidWaterEffects(surfaces);
     return true;
 }
 bool GltfSceneRenderer::getCamera(float aspect, glm::mat4& view, glm::mat4& projection, glm::vec3& position) const {
@@ -1777,6 +1836,7 @@ void GltfSceneRenderer::release() {
     for(auto& asset:state.assets)asset.release();
     state.assets.clear();
     state.waterImpacts.clear();
+    state.bodyWaterImpacts.clear();
     state.releaseWaterSplashes();
     state.previousContactPositions.clear();
     state.lastTimeSec = 0.0f;

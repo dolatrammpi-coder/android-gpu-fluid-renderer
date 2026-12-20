@@ -41,6 +41,9 @@ uniform vec4 uShorelineBounds; // world min x,z and size x,z
 uniform int uWaterImpactCount;
 uniform vec4 uWaterContacts[4]; // world XZ origin, collision radius, impact strength
 uniform float uWaterContactAges[4];
+uniform int uBodyWaterCount;
+uniform vec4 uBodyWaterPackets[16]; // origin XZ, radius, strength
+uniform vec4 uBodyWaterMotion[16]; // relative motion direction XZ, age, collision/entry flag
 uniform vec4 uWaterWaveParams; // amplitude, wavelength, speed scale, unused
 uniform vec2 uWaterWaveDirection;
 uniform vec2 uWaterCurrentVelocity; // world XZ m/s, shared with buoyancy drag
@@ -529,6 +532,28 @@ void main() {
             float foam = smoothstep(0.28, 0.84, hit.w) * exp(-age * 6.0);
             foam *= exp(-r * r / max(hit.z * hit.z * 0.6, 0.04));
             contactFoam = max(contactFoam, foam * 0.16);
+        }
+        // Fixed-tick rigid-body disturbances. Trailing wavelets follow actual
+        // water-relative motion; wet collisions add a short foam crown and rings.
+        for (int i = 0; i < uBodyWaterCount; ++i) {
+            vec4 hit = uBodyWaterPackets[i];
+            vec4 motion = uBodyWaterMotion[i];
+            vec2 offset = wp - hit.xy - uWaterCurrentVelocity * motion.z;
+            float r = length(offset);
+            float reach = motion.w > 0.5 ? 3.0 : 1.6;
+            if (r > reach + hit.z * 2.0) continue;
+            vec3 wave = prismImpactWave(hit,motion.z,wp);
+            float fade = motion.w > 0.5 ? 1.0 : 1.0-smoothstep(0.4,0.8,motion.z);
+            float behind = dot(offset,-motion.xy) / max(r,0.03);
+            float trail = length(motion.xy) < 0.1 ? 1.0 : smoothstep(-0.35,0.30,behind);
+            float gain = fade * (motion.w > 0.5 ? 1.0 : 0.70 * trail);
+            impactHeight += wave.x * gain;
+            impactSlope += wave.yz * gain;
+            float front = hit.z * 0.55 + motion.z * 1.90;
+            float band = (r-front)/max(0.06,hit.z*0.28);
+            float crest = exp(-band*band);
+            float foam = hit.w * fade * exp(-motion.z * (motion.w > 0.5 ? 2.5 : 1.2));
+            contactFoam = max(contactFoam,foam * crest * (motion.w > 0.5 ? 0.50 : 0.22 * trail));
         }
         float waveCoverage = uFitShoreline != 0 ? smoothstep(0.015, 0.20, shoreDepth) : 1.0;
         vec4 swell = prismAmbientWave(wp, t);

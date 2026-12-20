@@ -115,13 +115,21 @@ inline glm::vec3 inverseCollisionInertia(const RigidBodyConfig& body, const glm:
     const auto axis=rotation*body.collisionAxis;
     return v*perpendicular+axis*glm::dot(v,axis)*(parallel-perpendicular);
 }
+// Strongest actual incoming contact in a tick; resting constraint impulses
+// remain below the surface-spray threshold and cannot emit every frame.
+struct StaticImpact {
+    float speed = 0;
+    glm::vec3 point{0}, normal{0}, velocity{0};
+};
 inline void staticImpulse(const RigidBodyConfig& body, const StaticCollider& obstacle,
                           const StaticContact& hit, glm::vec3 center, const glm::quat& rotation,
-                          glm::vec3& velocity, glm::vec3& angular) {
+                          glm::vec3& velocity, glm::vec3& angular, StaticImpact* impact = nullptr) {
     const auto arm=hit.point-center;
     const auto contactVelocity=velocity+glm::cross(angular,arm);
     const float incoming=glm::dot(contactVelocity,hit.normal);
     if(incoming>=0) return;
+    if(impact && -incoming > impact->speed)
+        *impact = {-incoming, hit.point, hit.normal, contactVelocity};
     auto invI=[&](glm::vec3 v){return inverseCollisionInertia(body,rotation,v);};
     auto denominator=[&](glm::vec3 n){return 1+glm::dot(n,glm::cross(invI(glm::cross(arm,n)),arm));};
     auto apply=[&](glm::vec3 impulse){velocity+=impulse;angular+=invI(glm::cross(arm,impulse));};
@@ -139,7 +147,7 @@ inline void staticImpulse(const RigidBodyConfig& body, const StaticCollider& obs
 }
 
 inline void separateStatics(const RigidBodyConfig& body, const glm::quat& rotation, glm::vec3& position,
-                            glm::vec3& velocity, glm::vec3& angular, const std::vector<StaticCollider>& obstacles) {
+                            glm::vec3& velocity, glm::vec3& angular, const std::vector<StaticCollider>& obstacles, StaticImpact* impact = nullptr) {
     for(int iteration=0;iteration<8;++iteration) {
         bool changed=false;
         for(const auto& obstacle:obstacles) {
@@ -147,7 +155,7 @@ inline void separateStatics(const RigidBodyConfig& body, const glm::quat& rotati
             if(!collisionBroadphase(proxy,glm::vec3(0),obstacle)) continue;
             const auto hit=staticContact(proxy,obstacle);
             if(hit.gap>=.001f) continue;
-            staticImpulse(body,obstacle,hit,position,rotation,velocity,angular);
+            staticImpulse(body,obstacle,hit,position,rotation,velocity,angular,impact);
             position+=hit.normal*(.001f-hit.gap);changed=true;
         }
         if(!changed) break;
@@ -156,9 +164,9 @@ inline void separateStatics(const RigidBodyConfig& body, const glm::quat& rotati
 
 inline void moveAgainstStatics(const RigidBodyConfig& body, const glm::quat& rotation,
                               glm::vec3& position, glm::vec3& velocity, glm::vec3& angular,
-                              float dt, const std::vector<StaticCollider>& obstacles) {
+                              float dt, const std::vector<StaticCollider>& obstacles, StaticImpact* impact = nullptr) {
     if(obstacles.empty()) {position+=velocity*dt;return;}
-    separateStatics(body,rotation,position,velocity,angular,obstacles);
+    separateStatics(body,rotation,position,velocity,angular,obstacles,impact);
     float remaining=dt;
     for(int contact=0;contact<8 && remaining>1e-8f;++contact) {
         const auto delta=velocity*remaining;
@@ -190,7 +198,7 @@ inline void moveAgainstStatics(const RigidBodyConfig& body, const glm::quat& rot
         }
         if(!first) {position+=delta;return;}
         position+=delta*earliest;
-        staticImpulse(body,*first,firstHit,position,rotation,velocity,angular);
+        staticImpulse(body,*first,firstHit,position,rotation,velocity,angular,impact);
         position+=firstHit.normal*std::max(0.f,.001f-firstHit.gap);
         remaining*=1-earliest;
     }

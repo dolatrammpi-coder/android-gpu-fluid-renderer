@@ -115,3 +115,6 @@ Tests cover capsule tips, bank/rock sweeps, high-speed thin walls, initial overl
 friction/energy loss, sliding, angular response, replay and 24/30/60/120 FPS.
 Native GLES controls exercise manual/node proxies and collision-disabled motion.
 These are correctness checks; phone rendering and performance remain separate.
+
+See [motion-driven water effects](rigid_water_effects.md) for wakes and wet-contact
+spray, including the fast purple-log phone comparison.

@@ -72,6 +72,7 @@ struct RigidBodyConfig {
     float waterDragCoefficient = 0.8f; // dimensionless quadratic drag
     float waterAngularDrag = 2.0f; // s^-1
     bool waveFollow = true;
+    bool waterEffects = true; // motion-driven wake, surface entry and collision spray
     float waveTiltStrength = 1.0f;
     std::string collisionShape = "sphere";
     float collisionRadius = -1; // negative means use the existing buoyancy/floor radius

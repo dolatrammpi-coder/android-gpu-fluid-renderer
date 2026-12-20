@@ -13,6 +13,7 @@ struct SplashImpact {
     float radius = 0.0f;
     float time = 0.0f;
     uint32_t seed = 0;
+    float surfaceImpulse = 0; // m/s incoming normal speed from a wet static collision
 };
 
 // Two vec4 instance attributes. World-space positions also provide real depth
@@ -35,10 +36,11 @@ inline float splashRandom(uint32_t seed) {
 }
 
 inline int splashDropletCount(const SplashImpact& hit) {
+    if (!std::isfinite(hit.surfaceImpulse) || hit.surfaceImpulse < 0) return 0;
     if (!std::isfinite(hit.radius) || !std::isfinite(hit.time) || hit.radius <= 0) return 0;
     for (float value : hit.origin) if (!std::isfinite(value)) return 0;
     for (float value : hit.velocity) if (!std::isfinite(value)) return 0;
-    const float speed = -hit.velocity[1];
+    const float speed = std::hypot(std::max(0.f,-hit.velocity[1]), hit.surfaceImpulse);
     if (speed < 0.2f) return 0;
     const float size = std::clamp(std::sqrt(hit.radius / 0.4f), 0.5f, 1.5f);
     const float strength = std::clamp(speed / 6.0f, 0.0f, 1.0f);
@@ -53,11 +55,11 @@ inline bool sampleSplashDroplet(const SplashImpact& hit, int index, float second
     const float age = seconds - hit.time - splashRandom(seed + 1u) * 0.035f;
     if (age <= 0.0f || age > 2.4f) return false;
 
-    const float speed = std::clamp(-hit.velocity[1], 0.0f, 14.0f);
+    const float speed = std::clamp(std::hypot(std::max(0.f,-hit.velocity[1]), hit.surfaceImpulse), 0.0f, 14.0f);
     const float azimuth = splashRandom(seed + 11u) * 6.283185307f;
     const float cosine = std::cos(azimuth), sine = std::sin(azimuth);
     const float radialSpeed = speed * (0.20f + 0.30f * splashRandom(seed + 23u));
-    const float upSpeed = speed * (0.35f + 0.25f * splashRandom(seed + 37u));
+    const float upSpeed = speed * ((hit.surfaceImpulse > 0 ? .65f : .35f) + 0.25f * splashRandom(seed + 37u));
     const float offset = hit.radius * (0.80f + 0.30f * splashRandom(seed + 41u));
     const float sizeScale = std::clamp(std::sqrt(hit.radius / 0.4f), 0.5f, 1.8f);
     out.radius = sizeScale * (0.012f + 0.022f * splashRandom(seed + 53u));

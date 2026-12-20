@@ -12,6 +12,8 @@ LIBS=(-l:libEGL.so.1 -l:libGLESv2.so.2)
 
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/project_config_test.cpp "$CPP/ProjectConfig.cpp" -o "$RENDERER_TEST_BUILD/project_config_test"
 "$RENDERER_TEST_BUILD/project_config_test" "$@"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_splash_motion_test.cpp -o "$RENDERER_TEST_BUILD/water_splash_motion_test"
+"$RENDERER_TEST_BUILD/water_splash_motion_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/gltf_runtime_test.cpp -o "$RENDERER_TEST_BUILD/gltf_runtime_test"
 "$RENDERER_TEST_BUILD/gltf_runtime_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"

@@ -12,6 +12,7 @@
 #include "ScenePhysics.h"
 #include "ShaderUtils.h"
 #include "ShorelineGrid.h"
+#include "WaterSplashMotion.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
@@ -189,16 +190,16 @@ GLuint compileInlineShader(GLenum type, const char* source) {
     if (!ok) {
         char log[1024]{};
         glGetShaderInfoLog(shader, sizeof(log), nullptr, log);
-        LOGE("Shadow shader compile error: %s", log);
+        LOGE("Inline shader compile error: %s", log);
         glDeleteShader(shader);
         return 0;
     }
     return shader;
 }
 
-GLuint linkShadowProgram() {
-    GLuint vs = compileInlineShader(GL_VERTEX_SHADER, kShadowVertSrc);
-    GLuint fs = compileInlineShader(GL_FRAGMENT_SHADER, kShadowFragSrc);
+GLuint linkInlineProgram(const char* vertexSource, const char* fragmentSource) {
+    GLuint vs = compileInlineShader(GL_VERTEX_SHADER, vertexSource);
+    GLuint fs = compileInlineShader(GL_FRAGMENT_SHADER, fragmentSource);
     if (!vs || !fs) {
         if (vs) glDeleteShader(vs);
         if (fs) glDeleteShader(fs);
@@ -215,7 +216,7 @@ GLuint linkShadowProgram() {
     if (!ok) {
         char log[1024]{};
         glGetProgramInfoLog(prog, sizeof(log), nullptr, log);
-        LOGE("Shadow program link error: %s", log);
+        LOGE("Inline program link error: %s", log);
         glDeleteProgram(prog);
         return 0;
     }
@@ -246,8 +247,12 @@ struct GltfSceneRenderer::Impl {
         size_t model, node;
         glm::vec4 wave; // world XZ origin, radius, strength
         float time;
+        prism::SplashImpact splash;
     };
     std::vector<WaterImpact> waterImpacts;
+    GLuint splashProgram = 0, splashVao = 0, splashMeshVbo = 0, splashInstanceVbo = 0;
+    GLsizei splashVertexCount = 0;
+    std::vector<prism::SplashDroplet> splashDroplets;
     std::unordered_map<uint64_t, glm::vec3> previousContactPositions;
     GLint shadowModelLoc = -1, shadowLightMatLoc = -1, shadowVertLoc = -1, shadowMorphLoc = -1, shadowInfLoc = -1;
     GLint shadowWindParamsLoc = -1, shadowWindTimeLoc = -1;
@@ -970,11 +975,177 @@ struct GltfSceneRenderer::Impl {
             if (first) {
                 const float strength = glm::clamp(speed / 6.0f, 0.12f, 1.0f);
                 if (waterImpacts.size() == 8) waterImpacts.erase(waterImpacts.begin());
+                const float impactTime = previousTime + contact * dt;
+                const prism::SplashImpact splash{
+                    {origin.x, first->level, origin.y},
+                    {travel.x / dt, travel.y / dt, travel.z / dt},
+                    radius, impactTime, uint32_t(key) ^ uint32_t(key >> 32) * 1664525u
+                };
                 waterImpacts.push_back({first->model, first->node,
-                    glm::vec4(origin, radius, strength), previousTime + contact * dt});
+                    glm::vec4(origin, radius, strength), impactTime, splash});
             }
         }
         previousContactPositions.swap(nextPositions);
+    }
+
+    bool initWaterSplashes() {
+        static constexpr const char* vertexSource = R"GLSL(#version 310 es
+precision highp float;
+layout(location = 0) in vec3 aSphere;
+layout(location = 1) in vec4 aPositionRadius;
+layout(location = 2) in vec4 aVelocityOpacity;
+uniform mat4 uView;
+uniform mat4 uProjection;
+out vec3 vPosition;
+out vec3 vNormal;
+out float vOpacity;
+void main() {
+    float speed = length(aVelocityOpacity.xyz);
+    vec3 axis = speed > 0.001 ? aVelocityOpacity.xyz / speed : vec3(0.0, 1.0, 0.0);
+    vec3 reference = abs(axis.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(axis, reference));
+    vec3 bitangent = cross(axis, tangent);
+    float stretch = 1.0 + min(speed * 0.08, 0.65);
+    vec3 shape = tangent * aSphere.x + axis * aSphere.y * stretch + bitangent * aSphere.z;
+    vPosition = aPositionRadius.xyz + shape * aPositionRadius.w;
+    vNormal = normalize(tangent * aSphere.x + axis * aSphere.y / stretch + bitangent * aSphere.z);
+    vOpacity = aVelocityOpacity.w;
+    gl_Position = uProjection * uView * vec4(vPosition, 1.0);
+}
+)GLSL";
+        static constexpr const char* fragmentSource = R"GLSL(#version 310 es
+precision highp float;
+uniform sampler2D uSky;
+uniform vec3 uCamera;
+uniform vec3 uSunDirection;
+uniform vec3 uSunColor;
+in vec3 vPosition;
+in vec3 vNormal;
+in float vOpacity;
+layout(location = 0) out vec4 outColor;
+void main() {
+    vec3 normal = normalize(vNormal);
+    vec3 viewDirection = normalize(uCamera - vPosition);
+    vec3 reflected = reflect(-viewDirection, normal);
+    vec2 uv = vec2(atan(reflected.z, reflected.x) * 0.159154943 + 0.5,
+                   0.5 - asin(clamp(reflected.y, -1.0, 1.0)) * 0.318309886);
+    vec3 sky = textureLod(uSky, uv, 0.0).rgb;
+    float fresnel = 0.0204 + 0.9796 * pow(1.0 - max(dot(normal, viewDirection), 0.0), 5.0);
+    float light = max(dot(normal, uSunDirection), 0.0);
+    float glint = pow(max(dot(reflect(-uSunDirection, normal), viewDirection), 0.0), 96.0);
+    vec3 body = vec3(0.025, 0.13, 0.16) * (0.45 + light * 0.55);
+    vec3 color = mix(body + sky * 0.32, sky, fresnel) + uSunColor * glint * 1.4;
+    outColor = vec4(color, vOpacity);
+}
+)GLSL";
+        splashProgram = linkInlineProgram(vertexSource, fragmentSource);
+        if (!splashProgram) return fail("3D water splash shader initialization failed");
+
+        // A subdivided octahedron gives smooth, rounded, actual 3D droplets.
+        const std::array<glm::vec3, 6> points = {
+            glm::vec3(0, 1, 0), glm::vec3(1, 0, 0), glm::vec3(0, 0, 1),
+            glm::vec3(-1, 0, 0), glm::vec3(0, 0, -1), glm::vec3(0, -1, 0)
+        };
+        const std::array<unsigned, 24> indices = {
+            0, 2, 1, 0, 3, 2, 0, 4, 3, 0, 1, 4,
+            5, 1, 2, 5, 2, 3, 5, 3, 4, 5, 4, 1
+        };
+        std::vector<glm::vec3> vertices;
+        auto triangle = [&](glm::vec3 a, glm::vec3 b, glm::vec3 c) {
+            vertices.insert(vertices.end(), {a, b, c});
+        };
+        for (size_t i = 0; i < indices.size(); i += 3) {
+            const auto a = points[indices[i]], b = points[indices[i + 1]], c = points[indices[i + 2]];
+            const auto ab = glm::normalize(a + b), bc = glm::normalize(b + c), ca = glm::normalize(c + a);
+            triangle(a, ab, ca);
+            triangle(ab, b, bc);
+            triangle(ca, bc, c);
+            triangle(ab, bc, ca);
+        }
+        splashVertexCount = GLsizei(vertices.size());
+        glGenVertexArrays(1, &splashVao);
+        glBindVertexArray(splashVao);
+        glGenBuffers(1, &splashMeshVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, splashMeshVbo);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(glm::vec3)), vertices.data(), GL_STATIC_DRAW);
+        glEnableVertexAttribArray(0);
+        glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(glm::vec3), nullptr);
+
+        glGenBuffers(1, &splashInstanceVbo);
+        glBindBuffer(GL_ARRAY_BUFFER, splashInstanceVbo);
+        glBufferData(GL_ARRAY_BUFFER, 8 * 96 * sizeof(prism::SplashDroplet), nullptr, GL_STREAM_DRAW);
+        glEnableVertexAttribArray(1);
+        glVertexAttribPointer(1, 4, GL_FLOAT, GL_FALSE, sizeof(prism::SplashDroplet), nullptr);
+        glVertexAttribDivisor(1, 1);
+        glEnableVertexAttribArray(2);
+        glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(prism::SplashDroplet),
+                              reinterpret_cast<const void*>(offsetof(prism::SplashDroplet, velocity)));
+        glVertexAttribDivisor(2, 1);
+        glBindVertexArray(0);
+        splashDroplets.reserve(8 * 96);
+        return checkGl("3D water splash initialization");
+    }
+
+    void renderWaterSplashes(const ProjectConfig& cfg, const glm::mat4& view,
+                             const glm::mat4& projection, const glm::vec3& camera) {
+        if (!splashProgram || waterImpacts.empty()) return;
+        splashDroplets.clear();
+        for (const auto& hit : waterImpacts) {
+            const auto water = std::find_if(assets.begin(), assets.end(),
+                [&](const Asset& asset) { return asset.modelIndex == hit.model; });
+            if (water == assets.end() || hit.node >= water->timeline.nodes.size() ||
+                !water->timeline.nodes[hit.node].active) continue;
+            for (int i = 0; i < prism::splashDropletCount(hit.splash); ++i) {
+                prism::SplashDroplet drop;
+                if (prism::sampleSplashDroplet(hit.splash, i, lastTimeSec, drop))
+                    splashDroplets.push_back(drop);
+            }
+        }
+        if (splashDroplets.empty()) return;
+        std::sort(splashDroplets.begin(), splashDroplets.end(),
+            [&](const prism::SplashDroplet& a, const prism::SplashDroplet& b) {
+                const auto da = glm::make_vec3(a.position.data()) - camera;
+                const auto db = glm::make_vec3(b.position.data()) - camera;
+                return glm::dot(da, da) > glm::dot(db, db);
+            });
+
+        glUseProgram(splashProgram);
+        glUniformMatrix4fv(glGetUniformLocation(splashProgram, "uView"), 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(glGetUniformLocation(splashProgram, "uProjection"), 1, GL_FALSE, glm::value_ptr(projection));
+        glUniform3fv(glGetUniformLocation(splashProgram, "uCamera"), 1, glm::value_ptr(camera));
+        const auto sunDirection = glm::dot(cfg.sunDir, cfg.sunDir) > 1e-8f
+            ? glm::normalize(cfg.sunDir) : glm::vec3(0, 1, 0);
+        const auto sunColor = cfg.sunColor * cfg.sunIntensity;
+        glUniform3fv(glGetUniformLocation(splashProgram, "uSunDirection"), 1, glm::value_ptr(sunDirection));
+        glUniform3fv(glGetUniformLocation(splashProgram, "uSunColor"), 1, glm::value_ptr(sunColor));
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, hdri);
+        glUniform1i(glGetUniformLocation(splashProgram, "uSky"), 0);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glDepthMask(GL_FALSE);
+        glDisable(GL_CULL_FACE);
+        glEnable(GL_BLEND);
+        glBlendEquation(GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        glBindVertexArray(splashVao);
+        glBindBuffer(GL_ARRAY_BUFFER, splashInstanceVbo);
+        glBufferSubData(GL_ARRAY_BUFFER, 0, GLsizeiptr(splashDroplets.size() * sizeof(prism::SplashDroplet)),
+                        splashDroplets.data());
+        glDrawArraysInstanced(GL_TRIANGLES, 0, splashVertexCount, GLsizei(splashDroplets.size()));
+        glBindVertexArray(0);
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+    }
+
+    void releaseWaterSplashes() {
+        if (splashProgram) glDeleteProgram(splashProgram);
+        if (splashVao) glDeleteVertexArrays(1, &splashVao);
+        const GLuint buffers[] = {splashMeshVbo, splashInstanceVbo};
+        glDeleteBuffers(2, buffers);
+        splashProgram = splashVao = splashMeshVbo = splashInstanceVbo = 0;
+        splashVertexCount = 0;
+        splashDroplets.clear();
     }
 
     void uploadWaterImpacts(size_t model, size_t node) {
@@ -1007,7 +1178,7 @@ struct GltfSceneRenderer::Impl {
         glUniform1i(uniform(uvSet), binding.uvSet);
     }
     bool initShadowMap() {
-        shadowProgram = linkShadowProgram();
+        shadowProgram = linkInlineProgram(kShadowVertSrc, kShadowFragSrc);
         if (!shadowProgram) return false;
         shadowModelLoc = glGetUniformLocation(shadowProgram, "uModel");
         shadowLightMatLoc = glGetUniformLocation(shadowProgram, "uLightSpaceMatrix");
@@ -1347,7 +1518,10 @@ struct GltfSceneRenderer::Impl {
         }
         glBindVertexArray(0);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
-        if (transparent) physics.renderParticles(cfg, lastTimeSec, view, projection, camera);
+        if (transparent) {
+            physics.renderParticles(cfg, lastTimeSec, view, projection, camera);
+            renderWaterSplashes(cfg, view, projection, camera);
+        }
     }
 };
 
@@ -1408,6 +1582,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     state.assets.reserve(cfg.models.size());
     if(!state.syncAssets(cfg,0.0f))return false;
     state.initShadowMap();
+    if (!state.initWaterSplashes()) return false;
     state.physics.initParticles();
     return state.checkGl("glTF scene initialization");
 }
@@ -1480,6 +1655,7 @@ void GltfSceneRenderer::release() {
     for(auto& asset:state.assets)asset.release();
     state.assets.clear();
     state.waterImpacts.clear();
+    state.releaseWaterSplashes();
     state.previousContactPositions.clear();
     state.lastTimeSec = 0.0f;
     state.releaseShoreline();

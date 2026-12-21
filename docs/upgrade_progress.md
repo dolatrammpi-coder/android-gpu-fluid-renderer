@@ -2,6 +2,34 @@
 
 ## Current release
 
+Prism 2.7.0, versionCode 20 adds a saved-transform value clipboard and selective
+Paste/Reset, starting from c0778a204ee73da19271569a543a1aabe8da2e12 (2.6.0).
+Objects can copy saved editor offsets, then paste All XYZ or just Position,
+Rotation or Scale onto a whole model or static mesh node. Reset uses the same
+component selector. Destination visibility, timing, source/copy/node identity,
+other components, camera and effect tracks are preserved. Every changed
+Paste/Reset is one persisted Undo/Redo step; equal values create no history or
+node override and preserve redo. Copy has no persistence/history side effects.
+
+The detached clipboard survives source removal, Undo and Discard within the
+in-memory imported-project editor session (including panel close/reopen), but is
+not serialized or retained by a new session after project reload/app restart. UI shows
+the copied source and separates Duplicate model from Copy saved transform.
+Unsaved transform fields or live drafts block Copy/Paste/Reset until Apply or
+Cancel draft / fields restore. Cancel restores saved fields/preview without
+changing edit history. These are numeric editor offsets, not world-space
+alignment between different model origins or parent hierarchies.
+
+Validation passes 45 editor JVM tests, including seven new clipboard/reset
+regressions for detached values, model/node transfer, all/partial operations,
+identity/visibility/timing/track preservation, save/reopen, Undo/Redo, no-op redo
+retention, failed-save rollback and clipboard lifetime. Editor Kotlin and Android
+UI wiring compile against Android API 35 framework classes; git diff --check
+passes. Native renderer/physics and sidecar schema are unchanged. Phone layout,
+keyboard/draft interactions, TalkBack and MediaCodec export remain device checks.
+
+## Previous release, 2.6.0
+
 Prism 2.6.0, versionCode 19 adds atomic camera-range Move/Copy on top of
 2.5.0 at e4ca011c3ccfe24e1bc0810a20bf2649e68bf391. Timeline accepts inclusive
 start/end times and a signed shift, with selected-key endpoint shortcuts. Move

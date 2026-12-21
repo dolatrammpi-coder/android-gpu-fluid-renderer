@@ -30,6 +30,26 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private lateinit var timeline: EditorTimelinePanel
     private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private val details=TextView(context)
+    private val transformPart=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,
+            listOf("All XYZ / पूरा transform","Position / जगह","Rotation / घुमाव","Scale / आकार"))
+        contentDescription="Transform part for Paste and Reset"
+    }
+    private val clipboardStatus=TextView(context)
+    private lateinit var pasteTransformButton: Button
+    private fun savedTransformOnly() {
+        val e=session.selectedEntry
+        require(!hasDraft && handleStart()==e.position+e.rotation+e.scale) {
+            "पहले Apply transform करें या Cancel draft / fields लौटाएँ दबाएँ।"
+        }
+    }
+    private fun transformAction(reset: Boolean) {
+        savedTransformOnly()
+        val part=SceneEditorSession.TransformPart.values()[transformPart.selectedItemPosition]
+        val modified=if(reset)session.resetTransform(part)else session.pasteTransform(part)
+        if(modified){changed();refresh()}
+        else Toast.makeText(context,"चुना transform हिस्सा पहले से समान है।",Toast.LENGTH_SHORT).show()
+    }
     private fun numberField(label: String) = EditText(context).apply {
         inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
         setSingleLine(true);textSize=13f;contentDescription=label
@@ -111,7 +131,11 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Slider खींचने पर number तुरंत बदलेगा। ये live draft values हैं; video में save करने के लिए Apply दबाएँ। Bar की range छोड़ने पर नई value के आसपास फिर बनेगी। बड़े या अधिक सटीक बदलाव के लिए number लिखें।
 
-            3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। Snap handles से Fine/Medium/Coarse step चुन सकते हैं। Reset selected transform से चुना model/node मूल offset पर लौटेगा। फिर Apply transform दबाएँ। Physics की world-space dimensions अलग रहती हैं।
+            3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। Snap handles से Fine/Medium/Coarse step चुन सकते हैं। Reset selected part में All चुनने से पूरा offset मूल होगा; Position/Rotation/Scale चुनकर सिर्फ वह हिस्सा लौटाएँ। Paste और Reset तुरंत एक saved Undo step हैं। Physics की world-space dimensions अलग रहती हैं।
+
+            Copy saved transform से पहले source के fields Apply करें। फिर destination model/static node चुनें, All या Position/Rotation/Scale चुनकर Paste transform दबाएँ। यह numeric editor offsets की नकल है; अलग GLB origins के कारण world placement अलग हो सकती है। Visibility, timing, camera और बाकी हिस्से सुरक्षित रहते हैं। Copy values और Duplicate model अलग controls हैं। Clipboard इसी खुले editor session तक है; Undo/Discard से clipboard नहीं मिटता, project reload या app restart पर खाली होगा।
+
+            Unapplied fields या live draft होने पर Copy/Paste/Reset रुकेंगे। Apply करें या Cancel draft / fields लौटाएँ से saved values लौटाएँ। Cancel history नहीं बदलता।
 
             Hide/Show छिपाता/दिखाता है। Duplicate उसी जगह copy बनाता है; उसे Position से खिसकाएँ। Undo/Redo पिछला बदलाव लौटाता/दोहराता है।
 
@@ -203,11 +227,20 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         modelControls.addView(LinearLayout(context).apply {
             visibilityButton=action("Hide") { session.toggleVisibility();changed();refresh() }
             addView(visibilityButton,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
-            addView(action("Copy / नकल") { session.duplicate();changed();refresh();Toast.makeText(context,"Copy उसी जगह बनी है। Position से खिसकाएँ।",Toast.LENGTH_LONG).show() },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(action("Duplicate model / model नकल") { session.duplicate();changed();refresh();Toast.makeText(context,"Copy उसी जगह बनी है। Position से खिसकाएँ।",Toast.LENGTH_LONG).show() },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
-        modelControls.addView(action("Reset selected transform / मूल transform") {
-            session.apply(listOf(0.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0));changed();refresh()
+        modelControls.addView(TextView(context).apply {text="Saved transform offsets • पहले Apply करें। Paste/Reset के लिए हिस्सा चुनें; ये world placement नहीं, editor offsets हैं।"})
+        modelControls.addView(clipboardStatus)
+        modelControls.addView(action("Copy saved transform / values लें") {
+            savedTransformOnly();session.copySelectedTransform();refreshClipboard()
         })
+        modelControls.addView(transformPart)
+        modelControls.addView(LinearLayout(context).apply {
+            pasteTransformButton=action("Paste transform / values लगाएँ") {transformAction(false)}
+            addView(pasteTransformButton,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(action("Reset selected part / मूल values") {transformAction(true)},LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+        })
+        modelControls.addView(action("Cancel draft / fields लौटाएँ") {cancelDraft();refresh()})
         cameraControls.addView(cameraStatus)
         modelControls.addView(action("Remove selected copy / नकल हटाएँ") {
             require(session.selectedNode<0 && session.selected>=session.sources.size) {"Whole-model editor copy चुनें। Original model के लिए Hide इस्तेमाल करें।"}
@@ -312,9 +345,15 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         objects.setSelection(session.selected)
         updating=false
         showEntry()
+        refreshClipboard()
         val camera=session.camera ?: snapshot.optJSONObject("camera")?.let {runCatching {SceneEditorSession.Camera.fromJson(it)}.getOrNull()} ?: SceneEditorSession.Camera()
         lens=camera;fillCamera(camera);timeline.refresh()
         cameraStatus.text=if(session.hasCameraTrack) "Editor camera track चालू" else if(session.camera==null) "Project camera • Use current view से fields भरें" else "Fixed camera • पूरे video में"
+    }
+    private fun refreshClipboard() {
+        clipboardStatus.text=session.transformClipboardSource?.let {"Copied saved values: $it"}
+            ?: "Transform clipboard खाली है। Copy saved transform से शुरू करें।"
+        pasteTransformButton.isEnabled=session.canPasteTransform
     }
     private fun showEntry() {
         val e=session.selectedEntry

@@ -13,6 +13,12 @@ class SceneEditorSession(val root: File) {
             JSONObject(text).put(if(legacy) "name" else "project_name",name).toString(2)
     }
     data class Source(val label: String, val path: String)
+    enum class TransformPart { ALL, POSITION, ROTATION, SCALE }
+    private data class TransformValues(val position: List<Double>,val rotation: List<Double>,val scale: List<Double>)
+    private var transformClipboard: TransformValues? = null
+    var transformClipboardSource: String? = null
+        private set
+    val canPasteTransform: Boolean get() = transformClipboard!=null
     data class Entry(val sourceIndex: Int, val copyId: String = "", val visible: Boolean = true,
                      val position: List<Double> = listOf(0.0,0.0,0.0),
                      val rotation: List<Double> = listOf(0.0,0.0,0.0),
@@ -168,6 +174,25 @@ class SceneEditorSession(val root: File) {
         }
         val e=state.entries[selected].copy(position=position,rotation=rotation,scale=scale)
         if(e!=state.entries[selected])change(state.copy(entries=state.entries.toMutableList().also { it[selected]=e }))
+    }
+    /** Value clipboard for saved offsets only; never stores object identity or draft state. */
+    fun copySelectedTransform() {
+        val entry=selectedEntry
+        transformClipboard=TransformValues(entry.position.toList(),entry.rotation.toList(),entry.scale.toList())
+        transformClipboardSource=label(selected)+if(selectedNode>=0) " • node $selectedNode: $selectedNodeName" else " • whole model"
+    }
+    fun pasteTransform(part: TransformPart): Boolean =
+        applyTransformPart(transformClipboard ?: error("Copy a saved transform first"),part)
+    fun resetTransform(part: TransformPart): Boolean =
+        applyTransformPart(TransformValues(listOf(0.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0)),part)
+    private fun applyTransformPart(value: TransformValues,part: TransformPart): Boolean {
+        val old=selectedEntry
+        val position=if(part==TransformPart.ALL || part==TransformPart.POSITION)value.position else old.position
+        val rotation=if(part==TransformPart.ALL || part==TransformPart.ROTATION)value.rotation else old.rotation
+        val scale=if(part==TransformPart.ALL || part==TransformPart.SCALE)value.scale else old.scale
+        if(position==old.position && rotation==old.rotation && scale==old.scale)return false
+        apply(position,rotation,scale)
+        return true
     }
     fun applyCamera(camera: Camera) {
         camera.validate()

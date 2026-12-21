@@ -1,4 +1,4 @@
-# Prism 2.6 integrated scene editor
+# Prism 2.7 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -33,8 +33,33 @@ Snap handles can quantize the active Move, Rotate or Scale values while a handle
 is dragged. Fine uses 0.1 m / 5 degrees / 0.05 scale, Medium uses 0.5 m /
 15 degrees / 0.1, and Coarse uses 1 m / 45 degrees / 0.25. Snap changes all
 dragged axis value to the selected grid, preserving the other axes; leave it off for free
-movement. Reset selected transform returns the selected whole model or static
-mesh node to zero translation, zero rotation and scale 1 as one undoable edit.
+movement. Reset selected part defaults to All XYZ: zero translation, zero
+rotation and scale 1. Choose Position, Rotation or Scale to reset only that part.
+Reset commits immediately as one undoable edit.
+
+Copy saved transform stores the selected whole model or static mesh-node editor
+offsets in an in-memory clipboard. Apply source fields first, then copy, choose
+the destination and choose All XYZ, Position, Rotation or Scale before Paste
+transform. Copy always captures all three saved components; the selector controls
+Paste and Reset. The source label/node is shown for reference. Duplicate model
+continues to create a model instance separately.
+
+Paste preserves the destination identity, visibility, timing and all other
+components/tracks. Each changed Paste/Reset is one saved Undo/Redo operation;
+an already-equal component is a no-op and preserves redo history, including for
+an untouched node. Copy adds no history and writes no edit layer. The clipboard
+is a detached value snapshot: source edits/removal, Undo and Discard do not change
+it. The clipboard survives panel close/reopen while the same imported-project
+session is retained; recreating that session (project reload/app restart) clears
+it. Save Copy does not store it.
+
+Copy/Paste/Reset require saved transform fields and no live draft. Apply first,
+or use Cancel draft / fields लौटाएँ to cancel preview drafts and reload saved
+fields without changing history. Pasting/resetting is immediate; no second Apply
+is needed. Values are numeric offsets in each selection's existing editor space,
+not a world-space alignment tool. Different authored origins/parents can produce
+different world placements. Visual transform edits keep the existing physics
+scope described below.
 
 Picking uses projected world bounding boxes and centre depth, not per-triangle
 or GPU pixel-ID picking. Overlapping/transparent objects and animated/deformed

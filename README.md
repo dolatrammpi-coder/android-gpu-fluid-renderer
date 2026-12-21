@@ -232,3 +232,8 @@ Prism 1.8.0 adds fixed-camera Orbit, Pan and Zoom step buttons in Scene Editor.
 Apply a fixed camera first. Navigation uses the entered fields and supports
 Undo/Redo. See [camera navigation](docs/scene_editor.md#camera-navigation-in-prism-180)
 for step sizes, limits and the distinction from future gesture/keyframe editing.
+
+
+Prism 1.8.1 adds Hindi editor help, persistent XYZ field labels and clearer
+camera/session confirmation messages. Use **कैसे इस्तेमाल करें? / Help** in
+Scene Editor for examples and explanations of the active tab.

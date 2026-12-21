@@ -131,3 +131,19 @@ the installed APK on the phone.
 
 CameraNavigationTest adds target/radius preservation, pole limits, view-relative
 pan, perspective/orthographic zoom, navigation bounds and saved-history checks.
+
+
+## Help and labels in Prism 1.8.1
+
+Open Scene Editor / बदलाव करें. The persistent कैसे इस्तेमाल करें? / Help
+button opens a scrollable Hindi explanation for the active Models or Camera
+tab. Guidance includes the Y=1 m move example, scale values, whole-GLB scope,
+copy overlap, preview replay and Save Copy before reimporting. XYZ labels remain
+above each populated field, so the axis is visible while editing numbers.
+
+The first Apply fixed camera asks whether to replace the authored view with a
+fixed shot for the entire video. Cancel keeps the existing camera and history.
+After a fixed camera is active, its adjustments apply normally. Restore authored
+camera remains available. Discard also asks before resetting the session and
+clearing its Undo/Redo history. Default camera fields still do not capture the
+imported camera. The UI is partially bilingual, not fully localized.

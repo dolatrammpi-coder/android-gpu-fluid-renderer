@@ -271,7 +271,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(editorContainer)
         root.addView(controls)
         editorButton=Button(this).apply {
-            text="Scene Editor"
+            text="Scene Editor / बदलाव करें"
             setOnClickListener {openSceneEditor()}
         }
         controls.addView(editorButton)

@@ -2,6 +2,29 @@
 
 ## Current release
 
+Prism 1.8.1, versionCode 10 improves editor usability following the user's report
+that controls and their purpose were unclear. Starting release was 1.8.0,
+versionCode 9 at 1703eb194e09a1bda9c6e0e31028cc95d56e1938.
+
+The Scene Editor entry and primary actions now have Hindi/English labels. A
+persistent Help button opens scrollable Hindi guidance for the active tab,
+including examples, source preservation, whole-model selection and save/reimport
+behaviour. XYZ labels remain visible above populated numeric fields. Camera
+status explains whether original or fixed camera is active. Applying a first
+fixed camera asks for confirmation of replacing the animated view for the whole
+video. Discard confirms both state reset and history removal. Duplicate gives
+feedback that the new copy overlaps its source until moved.
+
+Validation uses Android Kotlin compilation against framework/AndroidX classes,
+existing 11 JVM editor/navigation regressions and git diff --check. No native
+rendering, physics or sidecar format changes were made. Phone layout, large font,
+TalkBack and confirmation interactions still need device checks. Full app
+localization, current-view camera capture, picking/gizmos and timeline editing
+remain outstanding. This release does not address the water-render video report;
+that needs its actual scene configuration and separate renderer investigation.
+
+## Previous release, 1.8.0
+
 Prism 1.8.0, versionCode 9 adds step navigation to the fixed camera editor.
 Starting release was 1.7.0, versionCode 8, commit
 277efbf0de4470c76a318e6bf18fb5ff83394e7e. Repository and branch remain

@@ -13,6 +13,7 @@ struct CameraKeyframe {
     float fovDeg = 42.0f;
     float orthoHeight = 0.0f;
     bool cut = false;
+    bool linear = false;
     float focusDistance = 0.0f; // 0 = auto distance from camera to target
     float aperture = -1.0f;     // < 0 = inherit cinema.dof_aperture
 };

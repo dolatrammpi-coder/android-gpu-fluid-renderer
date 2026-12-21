@@ -14,7 +14,9 @@ import kotlin.math.*
 /** Preview-only world-axis handles. Picking uses projected mesh bounds, not GPU pixel IDs. */
 class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>,private val mode: ()->String,
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
-    private val drag: (List<Double>,Boolean)->Unit,private val cancel: ()->Unit) : View(context) {
+    private val drag: (List<Double>,Boolean)->Unit,private val cancel: ()->Unit,
+    private val cameraStart: ()->SceneEditorSession.Camera,
+    private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit) : View(context) {
     private var nodes=JSONArray()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private var origin=Pair(0f,0f)
@@ -36,10 +38,63 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     private var downX=0f;private var downY=0f
     private var gestureAxis=Pair(0f,0f);private var gestureUnits=1f
     private var before=emptyList<Double>();private var latest=emptyList<Double>()
+    private var cameraBase=SceneEditorSession.Camera();private var cameraLatest=cameraBase
+    private var cameraX=0f;private var cameraY=0f;private var cameraDistance=1f
+    private var cameraPointers=0;private var cameraMoved=false
     private val density=resources.displayMetrics.density
     fun update(snapshot: JSONObject) {nodes=snapshot.optJSONArray("nodes") ?: JSONArray();invalidate()}
     private fun x(n: Double)=((n+1)*width*.5).toFloat()
     private fun y(n: Double)=((1-n)*height*.5).toFloat()
+    private fun centroid(event: MotionEvent,count: Int=event.pointerCount): Pair<Float,Float> {
+        val usable=count.coerceAtLeast(1);var x=0f;var y=0f
+        for(i in 0 until usable){x+=event.getX(i);y+=event.getY(i)}
+        return Pair(x/usable,y/usable)
+    }
+    private fun pointerDistance(event: MotionEvent): Float = if(event.pointerCount<2)1f else
+        hypot(event.getX(0)-event.getX(1),event.getY(0)-event.getY(1)).coerceAtLeast(1f)
+    private fun cameraTouch(event: MotionEvent): Boolean {
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                cameraBase=try {cameraStart()}catch(_:Exception){return false};cameraLatest=cameraBase
+                cameraX=event.x;cameraY=event.y;cameraDistance=1f;cameraPointers=1;cameraMoved=false
+                parent?.requestDisallowInterceptTouchEvent(true);return true
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                cameraBase=cameraLatest;val c=centroid(event);cameraX=c.first;cameraY=c.second
+                cameraDistance=pointerDistance(event);cameraPointers=event.pointerCount;return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if(cameraPointers<=0)return false
+                if(event.pointerCount!=cameraPointers) {
+                    cameraBase=cameraLatest;val c=centroid(event);cameraX=c.first;cameraY=c.second
+                    cameraDistance=pointerDistance(event);cameraPointers=event.pointerCount;return true
+                }
+                val c=centroid(event);val dx=c.first-cameraX;val dy=c.second-cameraY
+                val next=runCatching {
+                    if(event.pointerCount>=2) {
+                        val zoom=(cameraDistance/pointerDistance(event)).toDouble().coerceIn(.5,2.0)
+                        CameraNavigation.gesture(cameraBase,0.0,0.0,
+                            (dx/width.coerceAtLeast(1)).toDouble(),(-dy/height.coerceAtLeast(1)).toDouble(),zoom)
+                    } else CameraNavigation.gesture(cameraBase,(dx*.2).toDouble().coerceIn(-180.0,180.0),
+                        (-dy*.2).toDouble().coerceIn(-180.0,180.0),0.0,0.0,1.0)
+                }.getOrElse {return true}
+                cameraLatest=next
+                cameraMoved=cameraMoved || hypot(dx,dy)>2*density || (event.pointerCount>=2 && abs(pointerDistance(event)-cameraDistance)>2*density)
+                if(cameraMoved)cameraDrag(cameraLatest,false);return true
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                cameraBase=cameraLatest;cameraPointers=(event.pointerCount-1).coerceAtLeast(1)
+                val remaining=(0 until event.pointerCount).firstOrNull {it!=event.actionIndex} ?: 0
+                cameraX=event.getX(remaining);cameraY=event.getY(remaining);cameraDistance=1f;return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if(cameraMoved)cameraDrag(cameraLatest,true);cameraPointers=0
+                parent?.requestDisallowInterceptTouchEvent(false);performClick();return true
+            }
+            MotionEvent.ACTION_CANCEL -> {cameraPointers=0;cancel();parent?.requestDisallowInterceptTouchEvent(false);return true}
+        }
+        return true
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         hasHandles=false
@@ -74,10 +129,11 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
         }
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if(mode()=="Camera")return cameraTouch(event)
+        if(mode()=="Disabled")return false
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX=event.x;downY=event.y;axis=-1
-                val tool=mode();if(tool=="Camera")return false
                 var best=22*density
                 if(hasHandles)for(i in 0..2) {
                     val a=axes[i];if(units[i]<2)continue

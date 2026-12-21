@@ -17,7 +17,12 @@ object EditorExtras {
         }
         doc.optJSONArray("camera_track")?.let {rows ->
             require(rows.length()<=512);var previous=-1.0
-            for(i in 0 until rows.length()){val k=rows.getJSONObject(i);SceneEditorSession.Camera.fromJson(k);val time=k.getDouble("time");require(time.isFinite() && time>previous && time<=7200);previous=time}
+            for(i in 0 until rows.length()) {
+                val k=rows.getJSONObject(i);SceneEditorSession.Camera.fromJson(k)
+                val easing=if(k.optBoolean("cut",false))"cut" else k.optString("easing","smooth")
+                require(easing in setOf("smooth","linear","cut"))
+                val time=k.getDouble("time");require(time.isFinite() && time>previous && time<=7200);previous=time
+            }
         }
         doc.optJSONObject("follow")?.let {model(it.getInt("model"));require(it.getInt("node")>= -1)}
         doc.optJSONArray("effects")?.let {rows ->

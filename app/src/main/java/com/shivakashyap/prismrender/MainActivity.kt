@@ -222,9 +222,11 @@ class MainActivity : AppCompatActivity() {
         previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         editorHandles=EditorHandlesView(this,
             selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
-            mode={if(activeEditorPanel?.handlesEnabled()==true)activeEditorPanel?.handleMode ?: "Move" else "Camera"},
+            mode={activeEditorPanel?.previewMode() ?: "Disabled"},
             pick={activeEditorPanel?.pick(it)},start={activeEditorPanel?.handleStart() ?: emptyList()},
-            drag={values,commit ->activeEditorPanel?.handleDrag(values,commit)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()})
+            drag={values,commit ->activeEditorPanel?.handleDrag(values,commit)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
+            cameraStart={activeEditorPanel?.cameraGestureStart() ?: error("Camera editor is closed")},
+            cameraDrag={camera,finished ->activeEditorPanel?.cameraGesture(camera,finished)})
         editorHandles.visibility=View.GONE
         previewArea.addView(editorHandles,FrameLayout.LayoutParams(1,1))
         glView.addOnLayoutChangeListener {_,left,top,right,bottom,_,_,_,_ ->

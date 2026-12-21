@@ -36,4 +36,13 @@ object CameraNavigation {
         val next=(radius*factor).coerceIn(.02,1000.0)
         return checked(c.copy(position=(0..2).map {c.target[it]+(c.position[it]-c.target[it])*next/radius}))
     }
+
+    /** Converts preview gesture deltas into one deterministic camera pose. */
+    fun gesture(c: SceneEditorSession.Camera,orbitX: Double,orbitY: Double,
+                panX: Double,panY: Double,zoomFactor: Double): SceneEditorSession.Camera {
+        require(listOf(orbitX,orbitY,panX,panY,zoomFactor).all {it.isFinite()})
+        require(kotlin.math.abs(orbitX)<=180 && kotlin.math.abs(orbitY)<=180)
+        require(kotlin.math.abs(panX)<=1 && kotlin.math.abs(panY)<=1 && zoomFactor in .5..2.0)
+        return pan(zoom(orbit(c,orbitX,orbitY),zoomFactor),panX,panY)
+    }
 }

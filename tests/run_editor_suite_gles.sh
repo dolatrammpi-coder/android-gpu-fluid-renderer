@@ -20,7 +20,7 @@ for variant in ('base','node_move','node_hide','model_move','hidden_time','track
  if variant=='hidden_time':layer['objects'][0]['timing']=dict(**{'from':.7},until=1.8,animation_start=0)
  if variant in ('track','follow'):layer['camera']=camera
  if variant=='follow':layer['follow']=dict(model=0,node=1)
- if variant=='track':layer['camera_track']=[dict(camera,time=0),dict(camera,time=2,position=[2,2,6],target=[2,.5,0])]
+ if variant=='track':layer['camera_track']=[dict(camera,time=0),dict(camera,time=2,position=[2,2,6],target=[2,.5,0],easing='linear')]
  if variant=='fx_off':layer['effects']=[dict(index=0,enabled=False,**{'from':0},until=1)]
  (dest/'scene_edits.json').write_text(json.dumps(layer))
 (root/'live_layer.json').write_text(json.dumps(dict(version=1,_live_geometry=True,objects=[dict(source_index=0,transform=dict(translation=[1,0,0]))])))
@@ -65,6 +65,6 @@ p,q=image('embedded'),image('captured')
 assert max(abs(x-y) for x,y in zip(p,q))<=2, 'Captured GLB view must preserve framing/lens'
 follow=data('follow');target=node('follow')['center']
 assert max(abs(x-y) for x,y in zip(follow['camera']['target'],target))<1e-4
-assert abs(data('track')['camera']['position'][0]-.3125)<1e-4
+assert abs(data('track')['camera']['position'][0]-.5)<1e-4
 print('PASS editor capture, bounds catalog, skin guard, node offset, effect mute, tracking and live-resource reuse')
 PY

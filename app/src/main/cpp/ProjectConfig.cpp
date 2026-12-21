@@ -518,7 +518,11 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
     if(!keys.is_null()) {
         if(!keys.is_array() || keys.size()>512)r.fail("Editor camera track needs up to 512 keys");
         else for(const auto& item:keys) {
-            auto c=readEditorCamera(r,item);c.time=r.number(item,"time",-1);c.cut=r.boolean(item,"cut",false);
+            auto c=readEditorCamera(r,item);c.time=r.number(item,"time",-1);
+            const bool legacyCut=r.boolean(item,"cut",false);
+            const auto easing=r.text(item,"easing",legacyCut?"cut":"smooth");
+            if(easing!="smooth" && easing!="linear" && easing!="cut")r.fail("Camera easing must be smooth, linear or cut");
+            c.cut=legacyCut || easing=="cut";c.linear=!c.cut && easing=="linear";
             if(c.time<0 || c.time>cfg.durationSec)r.fail("Camera key outside duration");
             if(!cfg.editorCameraKeys.empty() && c.time<=cfg.editorCameraKeys.back().time)r.fail("Camera keys must be unique and sorted");
             cfg.editorCameraKeys.push_back(c);
@@ -875,7 +879,7 @@ CameraKeyframe ProjectConfig::editorShot(float time) const {
     auto next=std::upper_bound(editorCameraKeys.begin(),editorCameraKeys.end(),time,[](float t,const CameraKeyframe& c){return t<c.time;});
     if(next==editorCameraKeys.begin())return *next;
     const auto& a=*(next-1);if(next==editorCameraKeys.end() || next->cut)return a;
-    const auto& b=*next;float t=(time-a.time)/(b.time-a.time);t=t*t*(3-2*t);
+    const auto& b=*next;float t=(time-a.time)/(b.time-a.time);if(!b.linear)t=t*t*(3-2*t);
     auto c=a;c.position=glm::mix(a.position,b.position,t);c.target=glm::mix(a.target,b.target,t);
     c.up=glm::mix(a.up,b.up,t);c.fovDeg=glm::mix(a.fovDeg,b.fovDeg,t);
     // Projection mode changes are cuts to avoid a singular transition through ortho height 0.

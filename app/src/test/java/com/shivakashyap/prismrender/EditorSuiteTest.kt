@@ -35,14 +35,25 @@ class EditorSuiteTest {
     }
     @Test fun cameraKeysSortedReplacedAndFixedCameraRestoresTrackByUndo() {
         val s=session();val c=SceneEditorSession.Camera()
-        s.setCameraKey(1.0,c,true);s.setCameraKey(0.0,c.copy(fovDeg=60.0),false)
-        s.setCameraKey(1.0,c.copy(fovDeg=80.0),false)
+        s.setCameraKey(1.0,c,"cut");s.setCameraKey(0.0,c.copy(fovDeg=60.0),"smooth")
+        s.setCameraKey(1.0,c.copy(fovDeg=80.0),"linear")
         var keys=s.extra.getJSONArray("camera_track")
         assertEquals(2,keys.length());assertEquals(0.0,keys.getJSONObject(0).getDouble("time"),0.0)
         assertEquals(80.0,keys.getJSONObject(1).getDouble("fov_deg"),0.0)
+        assertEquals("linear",keys.getJSONObject(1).getString("easing"))
         s.applyCamera(c);assertFalse(s.hasCameraTrack);s.undo();assertTrue(s.hasCameraTrack)
         s.removeCameraKey(0.0);assertEquals(1,s.extra.getJSONArray("camera_track").length())
         s.restoreAuthoredCamera();assertFalse(s.hasCameraTrack);s.undo();assertTrue(s.hasCameraTrack)
+    }
+    @Test fun precisionSnapAndPreviewGesturesAreDeterministic() {
+        val values=listOf(.26,-.24,1.01,7.0,14.0,-8.0,1.08,.97,2.02)
+        assertEquals(listOf(.5,0.0,1.0),EditorPrecision.snap(values,"Move",EditorPrecision.presets[1]).take(3))
+        assertEquals(listOf(5.0,15.0,-10.0),EditorPrecision.snap(values,"Rotate",EditorPrecision.presets[0]).slice(3..5))
+        assertEquals(listOf(1.1,1.0,2.0),EditorPrecision.snap(values,"Scale",EditorPrecision.presets[1]).takeLast(3))
+        val camera=SceneEditorSession.Camera(listOf(0.0,0.0,10.0),listOf(0.0,0.0,0.0))
+        val moved=CameraNavigation.gesture(camera,10.0,5.0,.1,-.05,.8)
+        assertNotEquals(camera.position,moved.position);assertNotEquals(camera.target,moved.target)
+        assertEquals(camera.fovDeg,moved.fovDeg,0.0);moved.validate()
     }
     @Test fun modelEffectsAndFollowShareSaveAndDiscard() {
         val s=session();val before=s.serialize()

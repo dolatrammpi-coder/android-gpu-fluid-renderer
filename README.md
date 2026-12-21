@@ -2,7 +2,7 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-The current Prism feature branch ships **2.0.0** with a separate
+The current Prism feature branch ships **2.1.0** with a separate
 `com.shivakashyap.prismrender` application package. The current editor workflow
 is in [scene_editor.md](docs/scene_editor.md).
 
@@ -253,3 +253,7 @@ editing, world-axis transform handles with rotation rings, live drafts, camera
 keys/tracking and basic model/VFX timeline tracks. All share history and Save
 Copy. Read the [current scene editor guide](docs/scene_editor.md), including its
 physics-draft, skinned-mesh, picking and device-validation limits.
+
+Prism 2.1.0 adds camera-tab preview gestures, transform-handle snap presets,
+an undoable reset transform and Smooth/Linear/Cut camera-key interpolation.
+Gestures remain live drafts until Apply fixed camera or Add/Update key.

@@ -37,6 +37,12 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private val values=Array(9) { numberField("Model transform value") }
     private val cameraValues=Array(8) { numberField("Camera value") }
     private val cameraStatus=TextView(context)
+    private val snap=CheckBox(context).apply {text="Snap handles / निश्चित step"}
+    private val snapPreset=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf(
+            "Fine • 0.1 m / 5° / 0.05","Medium • 0.5 m / 15° / 0.1","Coarse • 1 m / 45° / 0.25"))
+        contentDescription="Transform snap precision"
+    }
     private val modelControls=LinearLayout(context).apply {orientation=VERTICAL}
     private val cameraControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private lateinit var visibilityButton: Button
@@ -65,7 +71,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Bar से समय चुनें और छोड़ें। Play/Pause से shots देखें। Camera tab में Use current view और sliders से pose चुनें, फिर यहाँ समय भरकर Add/Update key दबाएँ।
 
-            Smooth keys के बीच smoothstep movement होता है। Cut चुना हो तो उस key पर shot बदलता है। Go to selected key उस key की pose fields में भी भरता है।
+            हर destination key पर Smooth, Linear या Cut चुनें। Smooth धीरे शुरू/खत्म होता है, Linear समान गति रखता है, Cut उसी key पर shot बदलता है। Go to selected key उस key की pose fields में भी भरता है।
 
             Follow selected mesh camera को चुने हुए node के centre के साथ चलाता है। Whole model चुना हो तो उसका पहला loaded mesh इस्तेमाल होता है। Stop follow इसे रोकता है।
 
@@ -81,6 +87,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Slider खींचें या number लिखें, फिर Apply fixed camera दबाएँ। Slider live draft preview बदलता है; Apply से save होगा। Range हर drag के बाद नई value के आसपास बनती है।
 
+            Preview पर एक उंगली drag = Orbit। दो उंगली drag = Pan और pinch = Zoom। Gesture भी live draft है; fixed shot के लिए Apply या Timeline में Add/Update key दबाएँ।
+
             FOV कम करने पर perspective दृश्य पास दिखता है। Ortho height 0 पर perspective है; उससे अधिक पर orthographic है, जैसे 5 का मतलब 5 m ऊँचा frame।
 
             पहले fixed camera लागू करें, फिर Orbit से target के चारों ओर घुमाएँ, Pan से framing खिसकाएँ और Zoom से पास/दूर करें। ये buttons भरे हुए numbers भी लागू करते हैं।
@@ -95,7 +103,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Slider खींचने पर number तुरंत बदलेगा। ये live draft values हैं; video में save करने के लिए Apply दबाएँ। Bar की range छोड़ने पर नई value के आसपास फिर बनेगी। बड़े या अधिक सटीक बदलाव के लिए number लिखें।
 
-            3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। फिर Apply transform दबाएँ। Physics की world-space dimensions अलग रहती हैं।
+            3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। Snap handles से Fine/Medium/Coarse step चुन सकते हैं। Reset selected transform से चुना model/node मूल offset पर लौटेगा। फिर Apply transform दबाएँ। Physics की world-space dimensions अलग रहती हैं।
 
             Hide/Show छिपाता/दिखाता है। Duplicate उसी जगह copy बनाता है; उसे Position से खिसकाएँ। Undo/Redo पिछला बदलाव लौटाता/दोहराता है।
 
@@ -172,6 +180,10 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
                 override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {handleMode=listOf("Move","Rotate","Scale")[position]}
             }
         })
+        modelControls.addView(LinearLayout(context).apply {
+            addView(snap,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(snapPreset,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+        })
         listOf("Position • मूल जगह से दूरी (m)","Rotation • घुमाव (degrees)","Scale • आकार (1 = मूल)").forEachIndexed { row,label ->
             fields(modelControls,label,values.slice(row*3..row*3+2))
         }
@@ -185,11 +197,14 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             addView(visibilityButton,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             addView(action("Copy / नकल") { session.duplicate();changed();refresh();Toast.makeText(context,"Copy उसी जगह बनी है। Position से खिसकाएँ।",Toast.LENGTH_LONG).show() },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
+        modelControls.addView(action("Reset selected transform / मूल transform") {
+            session.apply(listOf(0.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0));changed();refresh()
+        })
         cameraControls.addView(cameraStatus)
         cameraControls.addView(action("Use current view / मौजूदा camera लें") {
             lens=SceneEditorSession.Camera.fromJson(snapshot.getJSONObject("camera"));fillCamera(lens)
         })
-        cameraControls.addView(TextView(context).apply {text="Slider खींचने पर number बदलेगा। Preview live बदलेगा। Video में save करने के लिए Apply fixed camera दबाएँ।"})
+        cameraControls.addView(TextView(context).apply {text="Slider या preview gesture से camera live बदलेगा। 1 finger = Orbit, 2 fingers = Pan, pinch = Zoom. Save के लिए Apply fixed camera या Timeline key दबाएँ।"})
         fields(cameraControls,"Camera position (world metres)",cameraValues.slice(0..2))
         fields(cameraControls,"Look-at target (world metres)",cameraValues.slice(3..5))
         fields(cameraControls,"Vertical FOV (degrees)",listOf(cameraValues[6]),false)
@@ -333,11 +348,20 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         session.selectedNodeName=row.optString("name");nodeSignature="";refresh();updateScene(snapshot)
     }
     fun handlesEnabled()= !cameraMode && !timelineMode
+    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode)"Disabled" else handleMode
+    fun cameraGestureStart()=readCamera()
+    fun cameraGesture(camera: SceneEditorSession.Camera,finished: Boolean) {
+        perform {
+            lens=camera;fillCamera(camera);previewDraft()
+            if(finished)Toast.makeText(context,"Camera draft तैयार है—Apply fixed camera या Add/Update key दबाएँ।",Toast.LENGTH_SHORT).show()
+        }
+    }
     fun handleStart(): List<Double> = values.map {it.text.toString().toDoubleOrNull() ?: error("Enter valid transform")}
     fun handleDrag(v: List<Double>,commit: Boolean) {
         perform {
-            filling=true;v.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false
-            if(commit){session.apply(v.subList(0,3),v.subList(3,6),v.subList(6,9));changed();refresh()}
+            val adjusted=if(snap.isChecked)EditorPrecision.snap(v,handleMode,EditorPrecision.presets[snapPreset.selectedItemPosition])else v
+            filling=true;adjusted.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false
+            if(commit){session.apply(adjusted.subList(0,3),adjusted.subList(3,6),adjusted.subList(6,9));changed();refresh()}
             else previewDraft()
         }
     }

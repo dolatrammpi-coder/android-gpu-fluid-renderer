@@ -200,12 +200,13 @@ class SceneEditorSession(val root: File) {
         camera.validate();val doc=extra;doc.remove("camera_track");doc.put("follow",JSONObject().put("model",model).put("node",node))
         change(state.copy(camera=camera,extras=doc.toString()))
     }
-    fun setCameraKey(time: Double,camera: Camera,cut: Boolean) {
+    fun setCameraKey(time: Double,camera: Camera,easing: String) {
         camera.validate();require(time.isFinite() && time in 0.0..7200.0)
+        require(easing in setOf("smooth","linear","cut"))
         editExtra {doc ->
             val rows=doc.optJSONArray("camera_track") ?: JSONArray()
             val keys=(0 until rows.length()).map {rows.getJSONObject(it)}.filter {kotlin.math.abs(it.getDouble("time")-time)>.0001}.toMutableList()
-            keys.add(camera.json().put("time",time).put("cut",cut));keys.sortBy {it.getDouble("time")}
+            keys.add(camera.json().put("time",time).put("easing",easing));keys.sortBy {it.getDouble("time")}
             require(keys.size<=512);doc.put("camera_track",JSONArray(keys));doc.remove("follow")
         }
     }

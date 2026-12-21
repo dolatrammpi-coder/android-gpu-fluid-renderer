@@ -18,7 +18,10 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private val until=number("Until seconds")
     private val animation=number("Animation start seconds")
     private val time=number("Camera key seconds")
-    private val cut=CheckBox(context).apply {text="Cut at this camera key"}
+    private val easing=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Smooth","Linear","Cut"))
+        contentDescription="Camera key interpolation"
+    }
     private val enabled=CheckBox(context).apply {text="Effect enabled";isChecked=true}
     private val effectFrom=number("Effect from seconds")
     private val effectUntil=number("Effect until seconds")
@@ -44,13 +47,15 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
             override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek((bar.progress*duration/10000).coerceAtMost((duration-.0001).coerceAtLeast(0.0)))}
         })
         addView(TextView(context).apply {text="Camera keys • pose को Camera tab में बदलकर यहाँ add/update करें"})
-        addView(keys);row(time,cut)
-        row(action("Add / Update key") {session.setCameraKey(seconds(time),camera(),cut.isChecked);changed();refresh()},
+        addView(keys);row(time,easing)
+        row(action("Add / Update key") {session.setCameraKey(seconds(time),camera(),listOf("smooth","linear","cut")[easing.selectedItemPosition]);changed();refresh()},
             action("Delete key") {session.removeCameraKey(seconds(time));changed();refresh()})
         addView(action("Go to selected key") {
             val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
             require(keys.selectedItemPosition in 0 until rows.length()) {"No camera keys"}
-            val key=rows.getJSONObject(keys.selectedItemPosition);loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString());cut.isChecked=key.optBoolean("cut");seek(key.getDouble("time").coerceAtMost(duration-.0001))
+            val key=rows.getJSONObject(keys.selectedItemPosition);loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString())
+            val curve=if(key.optBoolean("cut",false))"cut" else key.optString("easing","smooth")
+            easing.setSelection(listOf("smooth","linear","cut").indexOf(curve).coerceAtLeast(0));seek(key.getDouble("time").coerceAtMost(duration-.0001))
         })
         addView(action("Follow selected mesh (model = first mesh)") {
             val c=SceneEditorSession.Camera.fromJson(snapshot().getJSONObject("camera"))
@@ -91,7 +96,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         val signature=rows.toString()
         if(signature!=keySignature) {
             keySignature=signature;val previous=keys.selectedItemPosition
-            keys.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until rows.length()).map {val k=rows.getJSONObject(it);"${k.getDouble("time")}s ${if(k.optBoolean("cut"))"cut" else "smooth"}"})
+            keys.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until rows.length()).map {val k=rows.getJSONObject(it);val curve=if(k.optBoolean("cut"))"cut" else k.optString("easing","smooth");"${k.getDouble("time")}s $curve"})
             if(rows.length()>0)keys.setSelection(previous.coerceIn(0,rows.length()-1))
         }
         val fx=snapshot().optJSONArray("effects") ?: JSONArray()

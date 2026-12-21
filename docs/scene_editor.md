@@ -1,4 +1,4 @@
-# Prism 2.0 integrated scene editor
+# Prism 2.1 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -19,6 +19,13 @@ angle drag. Scale drags an axis handle to resize that dimension. Handles use the
 imported model/node origin as pivot, which can be outside its visible geometry.
 They do not use a user-defined or always-centred pivot. If a projected axis is
 too short to manipulate, use its numeric field/slider or another camera angle.
+
+Snap handles can quantize the active Move, Rotate or Scale values while a handle
+is dragged. Fine uses 0.1 m / 5 degrees / 0.05 scale, Medium uses 0.5 m /
+15 degrees / 0.1, and Coarse uses 1 m / 45 degrees / 0.25. Snap changes all
+three values in the active group to the selected grid; leave it off for free
+movement. Reset selected transform returns the selected whole model or static
+mesh node to zero translation, zero rotation and scale 1 as one undoable edit.
 
 Picking uses projected world bounding boxes and centre depth, not per-triangle
 or GPU pixel-ID picking. Overlapping/transparent objects and animated/deformed
@@ -75,13 +82,21 @@ retains the existing bounded step sizes and supported camera ranges. Restore
 authored camera clears the editor fixed shot, track and follow, returning to the
 original project camera. Original focus/aperture/cinema keys remain intact.
 
+While the Camera tab is open, drag one finger over the preview to orbit. Drag
+two fingers to pan and pinch them to zoom. These gestures update the camera
+fields and a live draft; they do not silently replace the project camera. Press
+Apply fixed camera for one fixed shot, or use Add/Update key in Timeline to save
+the pose at a time. Undo before Apply cancels the draft. Gesture deltas are
+bounded to the same camera validation ranges as numeric/button navigation.
+
 In Timeline, enter key seconds and press Add/Update key to store Camera-tab
 fields. Keys are sorted, with up to 512 unique times. Updating the same time
 replaces its key. Go to selected key seeks and fills that pose into camera fields
-for editing. Delete key removes it. Smooth transitions use smoothstep; Cut holds
-the previous shot until the destination key. Switching perspective/orthographic
+for editing. Delete key removes it. Each destination key offers Smooth, Linear
+or Cut. Smooth uses smoothstep, Linear moves at constant interpolation speed,
+and Cut holds the previous shot until the destination key. Switching perspective/orthographic
 projection is a cut. Clip/aspect changes use the previous key until the next
-key. This is not a spline/path editor or arbitrary easing-curve UI.
+key. This is not a spline/path editor or custom Bezier easing-curve UI.
 
 Follow selected mesh replaces the editor camera track with a fixed camera offset
 following the selected node's world bounds centre. With a whole model selected,
@@ -125,7 +140,9 @@ follow, effects and per-object timing require Prism 2.0 for their behaviour.
 Older app versions can ignore these additions and produce a different video.
 Camera capture adds optional up/near/far/aspect to camera/key objects. Objects
 continue to store source_index/copy_id/visible/transform, with optional timing.
-No arbitrary asset paths are added by the editor.
+Prism 2.1 adds optional `easing` values `smooth`, `linear` and `cut` to camera
+keys; missing values and older `cut` booleans remain compatible. No arbitrary
+asset paths are added by the editor.
 
 Node-derived colliders use edited node transforms. Existing manual world-space
 colliders, physics radii, floors, lights and emitter positions remain independent
@@ -139,16 +156,17 @@ using embedded-camera rendering. Static mesh-node edits do not edit bones.
 
 EditorSuiteTest covers captured roll/lens serialization, node history, pure
 (non-persistent) drafts, model/effect/follow history, key ordering/replacement and
-invalid-state rollback, alongside the existing editor/navigation/slider tests.
-Native configuration tests cover tracks/cuts, lens/up, node identity inputs,
+invalid-state rollback, touch camera math and transform snapping, alongside the
+existing editor/navigation/slider tests. Native configuration tests cover
+smooth/linear/cut tracks, lens/up, node identity inputs,
 model/effect timing, muting and draft isolation. The native/GLES suite exercises
 captured-view image preservation, node transforms/hiding, cached live transforms,
 tracking, camera interpolation and VFX mute through the actual renderer.
 
-Android Kotlin compilation and JNI C++ syntax are checked locally. Device touch
+Android Kotlin compilation and JNI C++ syntax are checked locally. Device multi-touch
 accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
 MediaCodec export still require the installed phone APK. Mesa image checks are
 correctness checks, not Adreno performance claims. This is an integrated basic
 editor, not a production DCC editor. Exact mesh picking, editable skin/bones,
-multi-selection, node duplication, pivot editing, arbitrary easing, camera path
+multi-selection, node duplication, pivot editing, custom Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.

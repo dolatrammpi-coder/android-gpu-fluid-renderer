@@ -27,6 +27,7 @@ int main(){
     assert(cfg.particleEmitters.size()==1 && cfg.particleEmitters[0].count==0);
     assert(cfg.editorFollowModel==0 && cfg.editorFollowNode==1 && !cfg.useEmbeddedCamera);
     const auto shot=cfg.editorShot(1);assert(std::fabs(shot.position.x-1)<1e-6 && shot.fovDeg==60 && shot.up==glm::vec3(1,0,0));
+    layer["camera_track"][1]["easing"]="linear";assert(cfg.loadFromDirectory(root.string(),0,layer.dump()));assert(std::fabs(cfg.editorShot(.5).position.x-.5)<1e-6);
     layer["camera_track"][1]["cut"]=true;assert(cfg.loadFromDirectory(root.string(),0,layer.dump()));assert(cfg.editorShot(1).position.x==0);
     layer["_live_geometry"]=true;assert(cfg.loadFromDirectory(root.string(),0,layer.dump()) && cfg.editorLive);
     std::ofstream(root/"scene_edits.json")<<layer;assert(cfg.loadFromDirectory(root.string()) && !cfg.editorLive);
@@ -39,5 +40,6 @@ int main(){
         if(std::string(field)=="duplicate")bad["nodes"].push_back(bad["nodes"][0]);
         assert(!cfg.loadFromDirectory(root.string(),0,bad.dump()));
     }
-    std::filesystem::remove_all(root);std::cout<<"PASS: editor camera tracks/cuts/roll, node and model edits, effect mute, draft isolation and malformed input\n";
+    auto badCurve=layer;badCurve["camera_track"][1]["cut"]=false;badCurve["camera_track"][1]["easing"]="bounce";assert(!cfg.loadFromDirectory(root.string(),0,badCurve.dump()));
+    std::filesystem::remove_all(root);std::cout<<"PASS: editor camera curves/roll, node and model edits, effect mute, draft isolation and malformed input\n";
 }

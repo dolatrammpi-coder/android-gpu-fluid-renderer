@@ -2,6 +2,27 @@
 
 ## Current release
 
+Prism 2.1.0, versionCode 13 adds one connected editor-precision bundle on top
+of 2.0.0 at b21e9f3eb049e9167645c607bfc4655401b72520.
+
+- Camera-tab preview gestures: one-finger orbit, two-finger pan and pinch zoom.
+  Gestures remain a protected live draft until Apply fixed camera or a timeline
+  Add/Update key, so they do not silently replace authored camera work.
+- Optional Fine/Medium/Coarse transform snap for Move/Rotate/Scale handles, plus
+  an undoable Reset selected transform for whole models and static mesh nodes.
+- Per-destination camera-key interpolation with Smooth, Linear and Cut choices.
+  Old keys default to Smooth and the legacy cut boolean remains readable.
+
+Validation includes 22 JVM tests, complete Android Kotlin compilation, the
+native configuration/physics/material/water suite, and GLES editor image controls.
+The real renderer path now checks Linear interpolation at 0.5 seconds. No scene,
+GLB, ZIP or phone folder was created. Phone multi-touch feel, narrow layouts and
+TalkBack still need testing on the installed APK. Gestures edit camera pose only;
+they do not add camera collision or a spline path. Snapping remains world-axis
+and does not resize independent manual physics/light/emitter coordinates.
+
+## Previous release, 2.0.0
+
 Prism 2.0.0, versionCode 12 combines six editor foundations requested together
 by the user. Starting release was 1.9.0, versionCode 11 at
 426fd52fa88aeed4cf6e7cd3fd8a0f53d1daf551.
@@ -139,7 +160,7 @@ have partial implementations. Rendering and diagnostics have targeted fixes.
 No whole area should be treated as finished.
 
 Next useful work is phone feedback on the integrated editor, then exact picking,
-physics-aware manipulation and richer tracks. Preserve the
+physics-aware manipulation, custom pivots/local axes and richer tracks. Preserve the
 source camera track and shared edit history. Continue editor reliability fixes
 when phone feedback or tests reveal issues. Other areas include lighting/shadows,
 animation clips and IK, VFX, performance, export recovery, audio and diagnostics.

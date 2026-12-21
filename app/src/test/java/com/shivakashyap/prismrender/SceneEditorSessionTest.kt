@@ -54,4 +54,44 @@ class SceneEditorSessionTest {
         File(root,"scene.json").writeText("""{"models":[{"id":"oak","path":"oak.glb"}]}""")
         assertEquals("oak",SceneEditorSession(root).sources[0].label)
     }
+    @Test fun cameraAndModelsShareHistoryAndReloadWithoutChangingSource() {
+        val root=project();val source=File(root,"project.json").readText()
+        val s=SceneEditorSession(root)
+        assertNull(s.camera)
+        val c=SceneEditorSession.Camera(listOf(0.0,2.0,6.0),listOf(0.0,.5,0.0),40.0,7.0)
+        s.applyCamera(c);s.duplicate();s.toggleVisibility()
+        assertEquals(c,SceneEditorSession(root).camera)
+        s.restoreAuthoredCamera();assertNull(s.camera)
+        s.undo();assertEquals(c,s.camera);assertFalse(s.entries.last().visible)
+        s.undo();assertTrue(s.entries.last().visible)
+        s.undo();assertEquals(2,s.entries.size);assertEquals(c,s.camera)
+        s.undo();assertNull(s.camera)
+        s.redo();assertEquals(c,s.camera)
+        s.applyCamera(c.copy(orthoHeight=0.0));assertFalse(s.canRedo)
+        s.discardSession();assertNull(s.camera);assertFalse(s.canUndo)
+        assertEquals(source,File(root,"project.json").readText())
+        val layer=JSONObject(s.serialize());layer.remove("camera")
+        File(root,"scene_edits.json").writeText(layer.toString())
+        assertNull(SceneEditorSession(root).camera) // Existing 1.6 sidecar
+    }
+    @Test fun invalidCameraAndFailedWritesPreserveCameraAndHistory() {
+        val root=project();val s=SceneEditorSession(root);val c=SceneEditorSession.Camera()
+        for(bad in listOf(c.copy(position=c.target),c.copy(target=listOf(.6,2.0,1.5)),
+            c.copy(fovDeg=Double.NaN),c.copy(fovDeg=179.0),c.copy(orthoHeight=-1.0),
+            c.copy(orthoHeight=.001),c.copy(position=listOf(0.0,0.0,10001.0)))) {
+            try {s.applyCamera(bad);fail("Accepted invalid camera")}catch(expected:IllegalArgumentException){}
+            assertNull(s.camera);assertFalse(s.canUndo)
+        }
+        s.applyCamera(c)
+        // A destination directory forces the atomic rename to fail on every platform.
+        File(root,"scene_edits.json").delete();File(root,"scene_edits.json").mkdir()
+        try {s.restoreAuthoredCamera();fail("Save should fail")}catch(expected:Exception){}
+        assertEquals(c,s.camera);assertTrue(s.canUndo);assertFalse(s.canRedo)
+        assertFalse(File(root,"scene_edits.json.tmp").exists())
+        File(root,"scene_edits.json").delete();s.persist()
+        val layer=JSONObject(s.serialize())
+        layer.getJSONObject("camera").put("fov_deg","42")
+        File(root,"scene_edits.json").writeText(layer.toString())
+        try {SceneEditorSession(root);fail("Accepted a string lens")}catch(expected:IllegalArgumentException){}
+    }
 }

@@ -1,4 +1,4 @@
-# Prism 1.6.0 basic model editor
+# Prism scene and camera editor
 
 Open a project, then tap Scene Editor. Each imported model entry is one object.
 The list includes the project renderAsset as Scene root, followed by models in
@@ -40,6 +40,28 @@ The saved project remains compatible with Open Folder and exports with the same
 edit layer. Selection highlight is preview-only. Export sessions start without
 any selection. Custom shaders can override the preview highlight.
 
+## Fixed camera controls in Prism 1.7.0
+
+Open Scene Editor, then Camera. Enter camera position and look-at target XYZ in
+world metres. Enter vertical FOV in degrees. Ortho height 0 uses perspective,
+and a positive height uses orthographic framing in metres. Tap Apply fixed
+camera to use that shot for the entire video, in both preview and MP4 export.
+Model highlights are cleared while the Camera tab is selected.
+
+The initial camera fields are a default pose. They do not capture the active
+GLB camera or sample an authored camera track. An existing saved editor camera
+does populate the fields. Use Restore authored camera to return to the original
+embedded camera or JSON camera track. Both actions share the model editor's
+50-step Undo/Redo and session discard. Save Copy includes the camera edit.
+
+Camera edits use world Y as up. Coincident and near-vertical views are rejected
+to avoid invalid view matrices. XYZ is limited to ±10000 m, target distance to
+at least 0.01 m, FOV to 2–178 degrees, and nonzero ortho height to 0.01–1000 m.
+The existing renderer clip range remains 0.05–200 m for perspective and
+0.0005–200 m for orthographic. Large scenes can still be clipped. Numeric camera
+placement does not add orbit gestures, roll, tracking or camera keyframe editing.
+Authored focus/aperture animation is retained even while the shot is overridden.
+
 ## Physics and camera scope
 
 Node-derived static colliders follow model transforms and editor visibility.
@@ -47,7 +69,9 @@ Duplicates also receive matching node-derived collider entries with a unique
 model ID. Named rigid-body configurations continue to apply to each matching
 node in each model instance. Existing manual world-space collision shapes,
 physics radii, floor heights, lights, emitters and authored camera tracks are
-kept in their original units and positions. Scaling a visual model does not
+kept in their original units and positions. The fixed editor camera temporarily
+takes priority over both embedded cameras and authored position/lens tracks.
+Scaling a visual model does not
 automatically resize those physical dimensions. A camera inside a GLB moves
 with that whole model when embedded-camera rendering is enabled.
 
@@ -60,13 +84,25 @@ Rows have visible and transform with translation, rotation_deg and scale arrays.
 The native loader validates the source indices, copy IDs, scale and collider
 budget. The layer adds no arbitrary asset paths.
 
+Prism 1.7 adds an optional camera object with position and target XYZ arrays,
+fov_deg and ortho_height. All four fields are required when enabled. A missing
+or null camera restores authored camera behaviour. Existing 1.6 model edit layers
+remain valid. Older app versions ignore the camera object, so use 1.7 or later
+to render a project with camera edits. Source camera and cinema keys are retained.
+
 ## Validation
 
 SceneEditorSessionTest exercises transform history, hide/copy, undo/redo,
 serialization, source preservation, malformed layers and copy naming.
+Camera checks include mixed model/camera history, reload, authored-camera
+restore, invalid lens/direction input and failed-save rollback.
 The Android Kotlin sources are type-checked locally against Android framework
 and AndroidX dependencies. Native config tests verify transform composition,
 visibility, collision binding copies and invalid inputs. GLES image controls
-check move/hide/copy and the preview highlight. Run the full native suite with
+check move/hide/copy and the preview highlight. Camera image controls exercise
+the export renderer,
+verify the fixed shot replaces a GLB camera, distinguish panning and perspective
+framing, and require an exact image match after restoring the authored camera.
+Run the full native suite with
 tests/run_native_tests.sh. Device interaction and SAF provider behaviour need
 the installed APK on the phone.

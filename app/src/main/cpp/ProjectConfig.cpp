@@ -477,6 +477,26 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg) {
         edited.push_back(std::move(m));
     }
     if(cfg.staticColliders.size()>256)r.fail("Editor duplicates exceed static collider limit");
+    const auto& camera=member(doc,"camera");
+    if(!camera.is_null() && r.object(camera,"Editor camera",true)) {
+        auto& c=cfg.editorCamera;
+        // All fields are required, matching the editor's serialized contract.
+        for(const char* field:{"position","target","fov_deg","ortho_height"})
+            if(member(camera,field).is_null())r.fail(std::string("Editor camera missing ")+field);
+        c.position=r.vec3(camera,"position",c.position);
+        c.target=r.vec3(camera,"target",c.target);
+        c.fovDeg=r.number(camera,"fov_deg",42);
+        c.orthoHeight=r.number(camera,"ortho_height",0);
+        const auto d=c.target-c.position;
+        const double length2=glm::dot(glm::dvec3(d),glm::dvec3(d));
+        if(glm::any(glm::greaterThan(glm::abs(c.position),glm::vec3(10000))) ||
+           glm::any(glm::greaterThan(glm::abs(c.target),glm::vec3(10000))) ||
+           c.fovDeg<2 || c.fovDeg>178 ||
+           (c.orthoHeight!=0 && (c.orthoHeight<.01f || c.orthoHeight>1000)) ||
+           length2<double(.01f)*.01f || double(d.x)*d.x+double(d.z)*d.z<length2*1e-8)
+            r.fail("Invalid editor camera coordinates, direction or lens");
+        if(r.ok()) { cfg.editorCameraEnabled=true;cfg.useEmbeddedCamera=false; }
+    }
     if(r.ok())cfg.models=std::move(edited);
 }
 
@@ -786,6 +806,11 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style) 
 
 void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight) const {
     if(orthoHeight)*orthoHeight=0.0f;
+    if(editorCameraEnabled) {
+        outPos=editorCamera.position;outTarget=editorCamera.target;outFov=editorCamera.fovDeg;
+        if(orthoHeight)*orthoHeight=editorCamera.orthoHeight;
+        return;
+    }
     if (cameraKeys.empty()) { outPos = {0.6f, 0.9f, 1.5f}; outTarget = {0.3f, 0.4f, 0}; outFov = 42; return; }
     auto next = std::upper_bound(cameraKeys.begin(), cameraKeys.end(), timeSec, [](float t, const CameraKeyframe& k) { return t < k.time; });
     if (next == cameraKeys.begin()) { outPos = next->position; outTarget = next->target; outFov = next->fovDeg; if(orthoHeight)*orthoHeight=next->orthoHeight; return; }

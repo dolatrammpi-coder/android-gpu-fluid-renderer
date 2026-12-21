@@ -38,3 +38,37 @@ for v in ("move","hide","copy","highlight"):
     assert count>30,(v,count)
     print("PASS: model editor image control",v,count)
 PYEDITOR
+
+# A fixed editor camera overrides an embedded camera in the actual export renderer.
+python3 - "$RENDERER_TEST_BUILD" <<'PYCAMSETUP'
+from pathlib import Path
+import json,shutil,sys
+root=Path(sys.argv[1])
+for variant in ("authored","fixed","pan","perspective","restored"):
+    dest=root/("camera_"+variant)
+    shutil.copytree(root/"editor_base",dest,dirs_exist_ok=True)
+    p=dest/"project.json";doc=json.loads(p.read_text());doc["use_embedded_camera"]=True;p.write_text(json.dumps(doc))
+    camera=dict(position=[0,2,6],target=[0,.5,0],fov_deg=40,ortho_height=7)
+    if variant=="pan":camera.update(position=[1,2,6],target=[1,.5,0])
+    if variant=="perspective":camera["ortho_height"]=0
+    if variant!="authored":
+        (dest/"scene_edits.json").write_text(json.dumps(dict(version=1,
+            objects=[dict(source_index=0)],camera=None if variant=="restored" else camera)))
+PYCAMSETUP
+for variant in authored fixed pan perspective restored; do
+  PRISM_STYLE=0 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/camera_$variant" "$RENDERER_TEST_BUILD/camera_$variant" .5
+done
+python3 - "$RENDERER_TEST_BUILD" <<'PYCAMCHECK'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+def image(v):return (root/(v+"_0.ppm")).read_bytes().split(b"\n",3)[3]
+assert image("camera_fixed")==image("editor_base"), "Editor camera must replace the GLB view"
+assert image("camera_authored")==image("camera_restored"), "Restore must recover the exact GLB view"
+for v in ("authored","pan","perspective"):
+    a,b=image("camera_fixed"),image("camera_"+v)
+    count=sum(max(abs(a[i+j]-b[i+j]) for j in range(3))>=4 for i in range(0,len(a),3))
+    assert count>30,(v,count)
+    print("PASS: camera editor export image control",v,count)
+PYCAMCHECK

@@ -151,6 +151,8 @@ struct ProjectConfig {
     int totalFrames = 150;
     bool fluidEnabled = true;
     bool useEmbeddedCamera = false;
+    bool editorCameraEnabled = false;
+    CameraKeyframe editorCamera; // Fixed shot override, authored camera/DoF keys remain intact.
     int animationIndex = 0;
     bool loopAnimation = false;
     // Scene animation uses absolute seconds. Fluid timeline keys/shader time use

@@ -219,3 +219,10 @@ incoming and reflected ripples.
 [Basic model editor](docs/scene_editor.md) is available in Prism 1.6.0. Select
 imported models, apply numeric transforms, hide/show, duplicate, undo/redo and
 save a complete new project folder. Source assets remain intact.
+
+
+[Fixed camera editing](docs/scene_editor.md#fixed-camera-controls-in-prism-170)
+is available in Prism 1.7.0. Scene Editor → Camera sets world position, look-at
+target and perspective/orthographic framing for the whole video. Restore authored
+camera recovers the original camera. Camera/model edits share Undo/Redo and Save
+Copy. Gesture navigation, tracking and keyframe editing remain future work.

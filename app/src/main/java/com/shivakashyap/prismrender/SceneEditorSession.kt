@@ -195,6 +195,28 @@ class SceneEditorSession(val root: File) {
         selected=state.entries.lastIndex
     }
     fun editExtra(block: (JSONObject)->Unit) {val doc=extra;block(doc);change(state.copy(extras=doc.toString()))}
+    fun removeSelectedCopy() {
+        require(selectedNode<0) {"Switch to whole model to remove a copy"}
+        require(selected in sources.size until entries.size && entries[selected].copyId.isNotBlank()) {"Only editor copies can be removed; use Hide for source models"}
+        val removed=selected;val doc=extra
+        doc.optJSONArray("nodes")?.let {rows ->
+            val kept=JSONArray()
+            for(i in 0 until rows.length()) {
+                val row=rows.getJSONObject(i);val model=row.getInt("model")
+                if(model==removed)continue
+                if(model>removed)row.put("model",model-1)
+                kept.put(row)
+            }
+            if(kept.length()==0)doc.remove("nodes")else doc.put("nodes",kept)
+        }
+        doc.optJSONObject("follow")?.let {follow ->
+            val model=follow.getInt("model")
+            if(model==removed)doc.remove("follow")else if(model>removed)follow.put("model",model-1)
+            Unit
+        }
+        change(state.copy(entries=entries.filterIndexed {index,_->index!=removed},extras=doc.toString()))
+        selected=removed.coerceAtMost(entries.lastIndex)
+    }
     fun setTiming(timing: Timing) {timing.validate();change(state.copy(entries=entries.toMutableList().also {it[selected]=it[selected].copy(timing=timing)}))}
     fun restoreModelTiming(): Boolean {
         if(entries[selected].timing==null)return false

@@ -9,6 +9,42 @@ import org.json.JSONArray
 import java.io.File
 
 class EditorSuiteTest {
+    @Test fun removeCopyRemapsNodesAndFollowAndRetainsHistory() {
+        val s=session();s.duplicate();val removedId=s.entries[1].copyId
+        s.selectedNode=2;s.selectedNodeName="removed";s.toggleVisibility();s.selectedNode=-1
+        s.duplicate();val retainedId=s.entries[2].copyId
+        s.selectedNode=3;s.selectedNodeName="retained"
+        s.apply(listOf(2.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0));s.selectedNode=-1
+        s.follow(SceneEditorSession.Camera(),2,3)
+        s.editExtra {it.put("effects",JSONArray().put(JSONObject().put("index",0).put("from",0.0).put("until",1.0).put("enabled",false)))}
+        val before=s.serialize();s.selected=1;s.removeSelectedCopy()
+        assertEquals(2,s.entries.size);assertEquals(retainedId,s.entries[1].copyId)
+        val node=s.extra.getJSONArray("nodes");assertEquals(1,node.length())
+        assertEquals(1,node.getJSONObject(0).getInt("model"));assertEquals("retained",node.getJSONObject(0).getString("name"))
+        assertEquals(1,s.extra.getJSONObject("follow").getInt("model"));assertTrue(s.extra.has("effects"))
+        assertEquals(s.serialize(),SceneEditorSession(s.root).serialize())
+        s.undo();assertEquals(before,s.serialize());assertEquals(removedId,s.entries[1].copyId)
+        s.redo();assertEquals(retainedId,s.entries[1].copyId)
+        s.selected=1;s.removeSelectedCopy();assertEquals(1,s.entries.size)
+        assertFalse(s.extra.has("nodes"));assertFalse(s.extra.has("follow"));assertNotNull(s.camera)
+        assertEquals(0,s.selected);s.undo();assertTrue(s.extra.has("follow"))
+    }
+    @Test fun removeCopyGuardsSourceAndNodesAndRollsBackOnWriteFailure() {
+        val s=session();val initial=s.serialize()
+        try{s.removeSelectedCopy();fail("Source removed")}catch(expected:IllegalArgumentException){}
+        assertEquals(initial,s.serialize());assertFalse(s.canUndo)
+        s.duplicate();s.selectedNode=0
+        try{s.removeSelectedCopy();fail("Node removed")}catch(expected:IllegalArgumentException){}
+        s.selectedNode=-1;val before=s.serialize()
+        // A blocked temp path forces atomic persistence to fail before the saved layer changes.
+        val blocked=File(s.root,"scene_edits.json.tmp");assertTrue(blocked.mkdir())
+        File(blocked,"block").writeText("private test")
+        try{s.removeSelectedCopy();fail("Write failure ignored")}catch(expected:java.io.IOException){}
+        assertEquals(before,s.serialize());assertEquals(1,s.selected)
+        assertEquals(before,File(s.root,"scene_edits.json").readText())
+        assertTrue(File(blocked,"block").delete());assertTrue(blocked.delete())
+        s.undo();assertEquals(initial,s.serialize())
+    }
     @Test fun restoreTrackOverridesIsSelectivePersistentAndUndoable() {
         val s=session();val timing=SceneEditorSession.Timing(.2,1.5,.4)
         s.apply(listOf(1.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0))

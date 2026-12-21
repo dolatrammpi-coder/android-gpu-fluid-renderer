@@ -1,4 +1,4 @@
-# Prism 2.4 integrated scene editor
+# Prism 2.5 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -11,6 +11,15 @@ inside that GLB from the second list, or tap its bounds in the preview. Skinned
 meshes select their whole model; joint/bone and skinned-mesh node editing are
 not exposed. No-mesh grouping nodes are not in the picker. Whole-model duplicate
 continues to reference the original asset. Node duplication is not supported.
+
+Remove selected copy deletes a whole-model editor duplicate after confirmation.
+Original model rows cannot be removed; use Hide instead. Removal drops that
+copy's node edits and remaps later node/follow model indices, preserving their
+object identities. Follow targeting the removed copy stops and returns to its
+stored base camera (not a capture of the last followed frame). Other camera,
+particle-effect and model edits remain intact. Undo restores the copy and all
+references in one operation; Save Copy/reimport retains removal. No GLB/texture
+file is deleted, and the original phone folder stays unchanged.
 
 Choose Move, Rotate or Scale above the numeric controls. Preview-only red X,
 green Y and blue Z handles use world axes. Move drags along an axis. Rotate has

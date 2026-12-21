@@ -207,6 +207,12 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             session.apply(listOf(0.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0));changed();refresh()
         })
         cameraControls.addView(cameraStatus)
+        modelControls.addView(action("Remove selected copy / नकल हटाएँ") {
+            require(session.selectedNode<0 && session.selected>=session.sources.size) {"Whole-model editor copy चुनें। Original model के लिए Hide इस्तेमाल करें।"}
+            confirm("Selected copy हटाएँ?","इस editor copy और उसके node edits हटेंगे। Source GLB सुरक्षित रहेगा। उस copy पर Follow हो तो stored base camera लौटेगा। Undo से copy वापस ला सकते हैं।") {
+                session.removeSelectedCopy();nodeSignature="";changed();refresh()
+            }
+        })
         cameraControls.addView(action("Use current view / मौजूदा camera लें") {
             lens=SceneEditorSession.Camera.fromJson(snapshot.getJSONObject("camera"));fillCamera(lens)
         })

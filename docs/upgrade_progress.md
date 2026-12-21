@@ -2,6 +2,23 @@
 
 ## Current release
 
+Prism 2.5.0, versionCode 18 adds confirmed removal of editor-created whole-model
+copies, starting at c69754909da8822cac8d1b9e5dd006d46f526d31 (2.4.0).
+Source models and individual nodes cannot be deleted. Removing a copy atomically
+removes its node overrides, shifts later node/follow indices, and preserves
+remaining copy IDs/transforms/timing plus camera/effect tracks. Follow targeting
+the removed copy stops at its stored base camera. One-step Undo/Redo and saved
+sidecar reload preserve these references. No source asset or phone file is
+deleted. The UI confirms removal and explains source preservation and Follow.
+
+Validation passes 32 editor JVM tests, including removal/reference/history and
+failed-save rollback checks, plus Android Kotlin
+compilation. Native/schema behavior is unchanged: source rows remain ordered and
+only duplicate sidecar rows disappear. Phone layout, selection highlight after
+reload and export remain device checks. No new scene, GLB, ZIP or test folder.
+
+## Previous release, 2.4.0
+
 Prism 2.4.0, versionCode 17 adds selective authored-track restoration to the
 Timeline, starting from 2.3.0 at a2faa73ac08b04d526fc9039f88a8ade837d2fe3.
 Restore model times removes only the selected model's timing override, returning

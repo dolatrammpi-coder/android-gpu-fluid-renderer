@@ -53,8 +53,16 @@ int main(int argc, char** argv) {
     if (times.empty()) times = {0.0f, 0.5f, 1.0f};
     int simulatedFrame = -1;
     int imageNumber = 0;
+    const char* preRoll=std::getenv("PRISM_SCENE_PREROLL_FPS");
+    const int sampleFps=preRoll?std::atoi(preRoll):0;
+    int sceneSample=-1;
     for (float seconds : times) {
         const int frame = int(std::lround(seconds * cfg.defaultFps));
+        if(sampleFps>0) {
+            for(int i=sceneSample+1;i<=int(seconds*sampleFps+1e-4);++i)
+                if(!scene.updateAnimation(cfg,float(i)/sampleFps))return 15;
+            sceneSample=int(seconds*sampleFps+1e-4);
+        }
         if (cfg.fluidEnabled) {
             // Pre-roll is deterministic. No simulation time is skipped in this validation.
             for (int f = simulatedFrame + 1; f <= frame; ++f) fluid.stepFrame(cfg, f, 1.0f / cfg.defaultFps);

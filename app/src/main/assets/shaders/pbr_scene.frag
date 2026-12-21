@@ -171,6 +171,19 @@ vec3 specLight(vec3 r, float rough) {
     }
     return sum/max(weight,1e-4);
 }
+// Smooth non-periodic variation for foam density. Advection uses the same
+// world-space current coordinates as the water simulation.
+float foamHash(vec2 p) {
+    vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);
+    return fract((q.x+q.y)*q.z);
+}
+float foamNoise(vec2 p) {
+    vec2 i=floor(p), f=fract(p);
+    f=f*f*(3.0-2.0*f);
+    return mix(mix(foamHash(i),foamHash(i+vec2(1,0)),f.x),
+               mix(foamHash(i+vec2(0,1)),foamHash(i+vec2(1,1)),f.x),f.y);
+}
 float bankDepth(vec2 uv) {
     float z=textureLod(uBankDepth,uv,0.0).r;
     vec4 p=uInvProj*vec4(uv*2.0-1.0,z*2.0-1.0,1);
@@ -362,7 +375,9 @@ void main() {
         albedo *= mix(vec3(0.88, 0.90, 0.84), vec3(1.08, 1.04, 0.92), clamp(0.5 + 0.35 * g1 + 0.15 * g2, 0.0, 1.0));
     }
 
-    vec3 V = safeNormalize(uCameraPos - vWorldPos, N);
+    vec3 V = abs(uProjection[3][3]-1.0)<0.01
+        ? safeNormalize(vec3(uView[0][2],uView[1][2],uView[2][2]),N)
+        : safeNormalize(uCameraPos - vWorldPos, N);
     vec3 L = safeNormalize(uSunDir, vec3(0.0, 1.0, 0.0));
     vec3 H = safeNormalize(V + L, N);
     float nv = max(dot(N, V), 1e-4), nl = max(dot(N, L), 0.0);
@@ -571,9 +586,13 @@ void main() {
             impactSlope += field.yz;
             // Break up fast whitewater into advected patches, keeping calm
             // swells and the signed interference pattern free of white bands.
-            float lace = sin(flowUV.x*43.0+w3)*cos(flowUV.y*37.0+w4);
+            vec2 drift=flowUV*vec2(3.8,2.4);
+            vec2 warp=vec2(foamNoise(drift*.7),foamNoise(drift*.7+vec2(12.8,5.3)));
+            float lace=foamNoise(drift+warp*1.7);
+            float fine=foamNoise(drift*2.31+warp);
+            float broken=smoothstep(.22,.72,lace*.72+fine*.28);
             float steep = smoothstep(0.27,0.8,length(field.yz));
-            contactFoam = clamp(pow(max(field.w,0.0),0.80)*(0.53+0.23*lace)+steep*0.09,0.0,0.68);
+            contactFoam = clamp(pow(max(field.w,0.0),0.85)*(0.18+0.65*broken)+steep*0.055*broken,0.0,0.68);
         }
         float waveCoverage = uFitShoreline != 0 ? smoothstep(0.015, 0.20, shoreDepth) : 1.0;
         vec4 swell = prismAmbientWave(wp, t);

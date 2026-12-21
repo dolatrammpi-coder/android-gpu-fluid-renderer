@@ -15,6 +15,7 @@
 #include "WaterSplashMotion.h"
 #include "WaterWaves.h"
 #include "SurfaceWaveGrid.h"
+#include "CoupledWaterClock.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
@@ -239,6 +240,7 @@ struct GltfSceneRenderer::Impl {
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
+    scenephysics::CoupledWaterClock coupledClock;
     bool shorelineDirty = true;
     GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
     size_t shorelineModel = 0, shorelineNode = 0;
@@ -1010,8 +1012,17 @@ struct GltfSceneRenderer::Impl {
         const glm::vec2 current(velocity.x, velocity.z);
         auto wave = scenephysics::ambientWaterWave(cfg.waterWaves, point, seconds, current);
         glm::vec2 impactSlope(0);
+        const WavePatch* patch=nullptr;
+        for(const auto& p:patches)if(p.surface.model==selected->model && p.surface.node==selected->node)patch=&p;
+        if(patch) {
+            if(!patch->field.contains(point))return {};
+            const auto field=patch->field.sample(point);
+            wave.height+=field.x;
+            impactSlope+=glm::vec2(field.y,field.z);
+            wave.verticalVelocity+=patch->field.verticalVelocity(point);
+        }
         int count = 0;
-        for (auto hit = waterImpacts.rbegin(); hit != waterImpacts.rend() && count < 4; ++hit) {
+        for (auto hit = waterImpacts.rbegin(); hit != waterImpacts.rend() && count < 4 && !patch; ++hit) {
             if (hit->model != selected->model || hit->node != selected->node || seconds < hit->time) continue;
             ++count;
             const float age = seconds - hit->time;
@@ -1046,7 +1057,7 @@ struct GltfSceneRenderer::Impl {
         std::unordered_map<uint64_t, glm::vec3> nextPositions;
         for (const auto& asset : assets) for (size_t i = 0; i < asset.timeline.nodes.size(); ++i) {
             const auto& node = asset.timeline.nodes[i];
-            if (!node.active) continue;
+            if (!node.active || node.name.find("[water_interactor]")==std::string::npos) continue;
             const auto body = std::find_if(cfg.rigidBodies.begin(), cfg.rigidBodies.end(),
                 [&](const RigidBodyConfig& rb) { return rb.buoyancyEnabled && rb.nodeName == node.name; });
             // Buoyant rigid bodies use fixed-tick entry/wake/collision events below.
@@ -1138,6 +1149,7 @@ struct GltfSceneRenderer::Impl {
     };
     std::vector<WavePatch> patches;
     std::vector<glm::vec4> wavePixels;
+    std::vector<scenephysics::SurfaceWaveGrid::Source> waveSources;
     std::vector<scenephysics::StaticCollider> waveObstacles;
     std::unordered_map<uint64_t,glm::vec2> materialWaterlines;
 
@@ -1184,8 +1196,8 @@ struct GltfSceneRenderer::Impl {
     }
 
     bool updateWaveFields(const ProjectConfig& cfg,const std::vector<Surface>& surfaces,
-                          const std::vector<scenephysics::StaticCollider>& obstacles,bool reset) {
-        updateWaterlines(cfg,surfaces);
+                          const std::vector<scenephysics::StaticCollider>& obstacles,bool reset,bool upload=true,bool simulate=true) {
+        if(upload)updateWaterlines(cfg,surfaces);
         if(!natural || (cfg.rigidBodies.empty() && cfg.staticColliders.empty() && !shorelineTexture))return true;
         // Water draws reuse texture unit 7. Other materials keep their own maps.
         const size_t count=std::min<size_t>(4,surfaces.size());
@@ -1208,7 +1220,7 @@ struct GltfSceneRenderer::Impl {
                 auto& patch=patches.back();
                 if(glm::any(glm::lessThanEqual(water.upper-water.lower,glm::vec2(.001f))))continue;
                 patch.field.initialize(water.lower,water.upper,water.level,{flow.x,flow.z},obstacles,
-                    cfg.offline?224:144,[&](glm::vec2 point) {
+                    160,[&](glm::vec2 point) {
                         if(!shorelineTexture || water.model!=shorelineModel || water.node!=shorelineNode)return 2.f;
                         if(!wetAt(water.model,water.node,point))return 0.f;
                         const auto uv=(point-water.lower)/(water.upper-water.lower);
@@ -1224,7 +1236,8 @@ struct GltfSceneRenderer::Impl {
                 glTexStorage2D(GL_TEXTURE_2D,1,GL_RGBA16F,patch.field.size.x,patch.field.size.y);
             }
         }
-        std::vector<scenephysics::SurfaceWaveGrid::Source> sources;
+        if(!simulate)return true;
+        auto& sources=waveSources;
         for(auto& p:patches) {
             if(!p.texture)continue;
             sources.clear();
@@ -1237,7 +1250,8 @@ struct GltfSceneRenderer::Impl {
             for(const auto& hit:waterImpacts)if(hit.model==s.model && hit.node==s.node)
                 sources.push_back({glm::vec2(hit.wave),{},hit.wave.z,hit.wave.w,hit.time,false});
             std::stable_sort(sources.begin(),sources.end(),[](const auto& a,const auto& b){return a.time<b.time;});
-            if(!p.field.advance(lastTimeSec,sources) && !reset)continue;
+            p.field.advance(lastTimeSec,sources);
+            if(!upload)continue;
             const auto dim=p.field.size;
             wavePixels.resize(dim.x*dim.y);
             for(int i=0;i<dim.x*dim.y;++i)wavePixels[i]=p.field.sample(i);
@@ -1890,28 +1904,58 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
 }
 
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
-    const float previousTime = impl_->lastTimeSec;
-    if (seconds < previousTime) {
+    if(seconds<impl_->lastTimeSec) {
         impl_->waterImpacts.clear();
+        impl_->bodyWaterImpacts.clear();
         impl_->previousContactPositions.clear();
+        impl_->physics.resetSimulation();
+        impl_->clearWaves();
+        impl_->coupledClock.reset();
     }
-    impl_->lastTimeSec = seconds;
+    // Animated authored contacts also use this fixed clock, so a short entry
+    // between export frames cannot be missed or have its impact speed changed.
+    const bool coupled=impl_->natural && (!cfg.rigidBodies.empty() || !cfg.staticColliders.empty());
+    if(coupled) {
+        if(!impl_->coupledClock.advance(seconds,[&](float time,float previous) {
+            impl_->lastTimeSec=time;
+            if(!impl_->syncAssets(cfg,time))return false;
+            for(auto& asset:impl_->assets)
+                asset.timeline.sample(std::max(0.f,time-cfg.models[asset.modelIndex].animationStart));
+            if(!impl_->updateShoreline())return false;
+            const auto surfaces=impl_->waterSurfaces();
+            std::vector<scenephysics::StaticCollider> colliders;
+            if(!impl_->collectStaticColliders(cfg,time,colliders))return false;
+            // Configure the previous field before integrating any body.
+            if(!impl_->updateWaveFields(cfg,surfaces,colliders,false,false,false))return false;
+            impl_->physics.beginFrame(time);
+            for(auto& asset:impl_->assets)
+                impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,time,
+                    [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders);
+            impl_->updateWaterImpacts(cfg,time,previous);
+            impl_->updateRigidWaterEffects(surfaces);
+            return impl_->updateWaveFields(cfg,surfaces,colliders,false,false);
+        }))return false;
+        // Reapply cached body poses on sub-tick/duplicate samples. Animation
+        // and the camera can still sample their exact output timestamp.
+    }
+    const float previousTime=impl_->lastTimeSec;
+    impl_->lastTimeSec=seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
-    for(auto& asset:impl_->assets) {
-        asset.timeline.sample(std::max(0.0f,seconds-cfg.models[asset.modelIndex].animationStart));
-    }
-    const bool rebuildWaves=seconds<previousTime || impl_->shorelineDirty;
-    if (!impl_->updateShoreline()) return false;
-    // Sample all animated water/terrain before stepping any body, independent
-    // of model order. The same wet mask gates buoyancy and contact splashes.
-    const auto surfaces = impl_->waterSurfaces();
+    for(auto& asset:impl_->assets)
+        asset.timeline.sample(std::max(0.f,seconds-cfg.models[asset.modelIndex].animationStart));
+    const bool rebuildWaves=impl_->shorelineDirty;
+    if(!impl_->updateShoreline())return false;
+    const auto surfaces=impl_->waterSurfaces();
     std::vector<scenephysics::StaticCollider> colliders;
-    if(!impl_->collectStaticColliders(cfg,seconds,colliders)) return false;
-    impl_->physics.beginFrame(seconds);
-    for (auto& asset : impl_->assets)
-        impl_->physics.stepAsset(cfg, asset.modelIndex, asset.timeline, seconds,
-            [&](const glm::vec3& point, float tick) { return impl_->sampleBodyWater(cfg, surfaces, point, tick); },colliders);
-    impl_->updateWaterImpacts(cfg, seconds, previousTime);
+    if(!impl_->collectStaticColliders(cfg,seconds,colliders))return false;
+    // With a coupled scene a fractional frame must not advance an asset's
+    // local clock ahead of the common water clock.
+    const float physicsTime=coupled?scenephysics::SurfaceWaveGrid::ticks(seconds)/120.f:seconds;
+    impl_->physics.beginFrame(physicsTime);
+    for(auto& asset:impl_->assets)
+        impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,physicsTime,
+            [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders);
+    if(!coupled)impl_->updateWaterImpacts(cfg,seconds,previousTime);
     impl_->updateRigidWaterEffects(surfaces);
     return impl_->updateWaveFields(cfg,surfaces,colliders,rebuildWaves);
 }
@@ -1976,6 +2020,7 @@ void GltfSceneRenderer::release() {
     state.previousContactPositions.clear();
     state.lastTimeSec = 0.0f;
     state.clearWaves();
+    state.coupledClock.reset();
     state.releaseShoreline();
     state.shorelineDirty = true;
     state.uniformLocations.clear();

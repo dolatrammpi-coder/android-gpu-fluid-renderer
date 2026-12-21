@@ -24,6 +24,8 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/rigid_water_effects_test.cpp -o "$RENDE
 "$RENDERER_TEST_BUILD/rigid_water_effects_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/surface_wave_grid_test.cpp -o "$RENDERER_TEST_BUILD/surface_wave_grid_test"
 "$RENDERER_TEST_BUILD/surface_wave_grid_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/coupled_water_test.cpp -o "$RENDERER_TEST_BUILD/coupled_water_test"
+"$RENDERER_TEST_BUILD/coupled_water_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_wave_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_wave_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_wave_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
@@ -151,7 +153,7 @@ root=Path(sys.argv[1])
 def image(variant,frame):
     return (root/f"{variant}_{frame}.ppm").read_bytes().split(b"\n",3)[3]
 assert image("enabled",0)==image("effects_off",0)
-# These controls share all body/collider settings. Only surface effects differ.
+# Body/collider inputs match. Disabling emitted waves also removes their later feedback.
 for frame in range(1,7):
     a,b=image("enabled",frame),image("effects_off",frame)
     visible=sum(max(abs(a[i+j]-b[i+j]) for j in range(3))>=8 for i in range(0,len(a),3))
@@ -299,4 +301,18 @@ for style in (0,1):
     print(f"Style {style} reflected pixels={returned}, shielded pixels={blocked}")
     assert returned>=30 and blocked>=30, "Wall must affect both sides after travel time"
 PYWALL
+# Exercise the actual renderer at different preview/video sample schedules.
+for style in 0 1; do
+  for fps in 30 60 120; do
+    PRISM_STYLE="$style" PRISM_SCENE_PREROLL_FPS="$fps" LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+      "$RENDERER_TEST_BUILD/water_response/enabled" "$RENDERER_TEST_BUILD/replay$style-$fps" \
+      .75 1.2 7 12
+  done
+  for fps in 60 120; do
+    for i in 0 1 2 3; do
+      cmp "$RENDERER_TEST_BUILD/replay${style}-30_$i.ppm" "$RENDERER_TEST_BUILD/replay${style}-${fps}_$i.ppm"
+    done
+  done
+done
+echo 'PASS: coupled renderer output matches at 30/60/120 FPS sampling'
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

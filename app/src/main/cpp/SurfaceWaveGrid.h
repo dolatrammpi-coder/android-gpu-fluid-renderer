@@ -116,7 +116,7 @@ public:
             // Absorb at the truncated outer domain. Interior banks reflect.
             const int edge=std::min({x,y,size.x-1-x,size.y-1-y});
             const float sponge=std::max(0.f,1-edge/6.f);
-            f.loss=.989f-.22f*sponge*sponge;
+            f.loss=.996f-.22f*sponge*sponge;
         }
     }
 
@@ -170,7 +170,7 @@ public:
         if(mass<=0)return;
         for(const auto& tap:footprint) {
             auto& c=cells[tap.i];
-            const float delta=(s.wake?.049f:.15f)*k*(tap.shape-sum/mass)*tap.weight;
+            const float delta=(s.wake?.021f:.15f)*k*(tap.shape-sum/mass)*tap.weight;
             c.h=std::clamp(c.h+delta,-.20f,.20f);
         }
     }
@@ -193,8 +193,12 @@ public:
                 inject(*it++);lastSource=tick;sleeping=false;
             }
             if(!sleeping)propagate();
-            if(tick-lastSource>720 && !sleeping) {
-                std::fill(cells.begin(),cells.end(),Cell{});sleeping=true;
+            if(tick-lastSource>720 && tick%120==0 && !sleeping) {
+                float energy=0;
+                for(int i:open)energy=std::max(energy,std::fabs(cells[i].h)+std::fabs(cells[i].v)*120+cells[i].foam);
+                if(energy<.0001f) {
+                    std::fill(cells.begin(),cells.end(),Cell{});sleeping=true;
+                }
             }
         }
         return true;
@@ -206,7 +210,26 @@ public:
         return {a.h,(cells[f.right].h-cells[f.left].h)/spacing.x*.5f,
                     (cells[f.up].h-cells[f.down].h)/spacing.y*.5f,a.foam};
     }
-    glm::vec4 sample(glm::vec2 p) const {return sample(index(coord(p)));}
+    bool contains(glm::vec2 p) const {
+        return !cells.empty() && glm::all(glm::greaterThanEqual(p,lower)) &&
+            glm::all(glm::lessThanEqual(p,upper)) && faces[index(coord(p))].speed2>0;
+    }
+    template<class Sample> auto interpolate(glm::vec2 p,Sample sample) const {
+        const auto q=(p-lower)/spacing-.5f;
+        const auto base=glm::ivec2(glm::floor(q));
+        const auto w=glm::fract(q);
+        auto at=[&](int x,int y) {return sample(index(glm::clamp(base+glm::ivec2(x,y),glm::ivec2(0),size-1)));};
+        return glm::mix(glm::mix(at(0,0),at(1,0),w.x),glm::mix(at(0,1),at(1,1),w.x),w.y);
+    }
+    glm::vec4 sample(glm::vec2 p) const {
+        if(!contains(p))return glm::vec4(0);
+        return interpolate(p,[&](int i){return sample(i);});
+    }
+    float verticalVelocity(glm::vec2 p) const {
+        if(!contains(p))return 0;
+        // v is the material displacement increment before grid advection.
+        return glm::clamp(interpolate(p,[&](int i){return cells[i].v/dt;}),-1.5f,1.5f);
+    }
 private:
     int lastSource=0;
     bool sleeping=true;

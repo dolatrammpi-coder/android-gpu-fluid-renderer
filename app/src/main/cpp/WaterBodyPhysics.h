@@ -60,6 +60,15 @@ inline void integrateWaterVelocity(const RigidBodyConfig& body, const WaterBodyS
     if (submerged <= 0) return;
     // Archimedes: rho_water * V_submerged * |g| / (rho_body * V_sphere).
     velocity.y += std::fabs(body.gravity) * body.waterDensityKgM3 / body.densityKgM3 * submerged * dt;
+    // The horizontal component of buoyant pressure follows the resolved
+    // surface gradient. Bound it for under-resolved impact cells near a wall.
+    const glm::vec2 grade=-glm::vec2(water.normal.x,water.normal.z)/std::max(water.normal.y,.35f);
+    const auto force=-grade*(std::fabs(body.gravity)*submerged*.35f);
+    const float limit=std::max(1.f,glm::length(force)/2.f);
+    if(body.waveFollow) {
+        velocity.x+=force.x/limit*dt;
+        velocity.z+=force.y/limit*dt;
+    }
     glm::vec3 relative = velocity - water.velocity;
     const float speed = glm::length(relative);
     if (speed > 1e-8f) {

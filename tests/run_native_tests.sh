@@ -12,6 +12,8 @@ LIBS=(-l:libEGL.so.1 -l:libGLESv2.so.2)
 
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/project_config_test.cpp "$CPP/ProjectConfig.cpp" -o "$RENDERER_TEST_BUILD/project_config_test"
 "$RENDERER_TEST_BUILD/project_config_test" "$@"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/scene_editor_config_test.cpp "$CPP/ProjectConfig.cpp" -o "$RENDERER_TEST_BUILD/scene_editor_config_test"
+"$RENDERER_TEST_BUILD/scene_editor_config_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_splash_motion_test.cpp -o "$RENDERER_TEST_BUILD/water_splash_motion_test"
 "$RENDERER_TEST_BUILD/water_splash_motion_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/gltf_runtime_test.cpp -o "$RENDERER_TEST_BUILD/gltf_runtime_test"
@@ -371,4 +373,5 @@ for frame in (1,2):
     assert flicker<100,("Calm water wall-reflection instability",frame,flicker)
 print("PASS: calm-water reflection stability near the wall")
 PYCALMWALL
+RENDERER_TEST_BUILD="$RENDERER_TEST_BUILD" bash tests/run_scene_editor_gles.sh
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

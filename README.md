@@ -214,3 +214,8 @@ wall, open proxy, receiver response and flat geometry controls.
 describes Prism 1.5.0. Depth-validated reflection and refraction reduce wall-edge
 artifacts. Floating bodies sample wave velocity and a two-axis footprint for
 incoming and reflected ripples.
+
+
+[Basic model editor](docs/scene_editor.md) is available in Prism 1.6.0. Select
+imported models, apply numeric transforms, hide/show, duplicate, undo/redo and
+save a complete new project folder. Source assets remain intact.

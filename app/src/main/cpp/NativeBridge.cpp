@@ -138,6 +138,13 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStepPreviewFrame(
     return drawFrame(*gPreview, frameIdx, fps, gPreviewError) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT void JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeSelectPreviewModel(
+        JNIEnv*,jobject,jint index) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if(gPreview)gPreview->scene.selectEditorModel(index);
+}
+
 JNIEXPORT jstring JNICALL
 Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeLastError(JNIEnv* env, jobject, jboolean isExport) {
     std::lock_guard<std::mutex> lock(isExport ? gExportMutex : gPreviewMutex);

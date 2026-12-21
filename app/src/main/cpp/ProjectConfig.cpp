@@ -1,3 +1,4 @@
+#include <unordered_set>
 #include "ProjectConfig.h"
 #include "json.hpp"
 #include <glm/gtc/matrix_transform.hpp>
@@ -437,6 +438,48 @@ void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
     }
 }
 
+// Optional editor layer. Source files and their authored animation stay intact.
+void readSceneEdits(Reader& r,ProjectConfig& cfg) {
+    if(!exists(cfg.rootDir+"/scene_edits.json"))return;
+    json doc;if(!r.load("scene_edits.json",doc,true))return;
+    if(r.integer(doc,"version",0)!=1){r.fail("Unsupported scene editor version");return;}
+    const auto& rows=member(doc,"objects");
+    const auto original=cfg.models;const auto colliders=cfg.staticColliders;
+    if(!rows.is_array() || rows.size()<original.size() || rows.size()>1024) {
+        r.fail("Invalid scene editor object list");return;
+    }
+    std::unordered_set<std::string> ids;
+    for(const auto& m:original)if(!m.id.empty())ids.insert(m.id);
+    std::vector<ModelEntry> edited;
+    for(size_t i=0;i<rows.size();++i) {
+        const auto& row=rows[i];if(!r.object(row,"editor object",true))continue;
+        const int source=r.integer(row,"source_index",-1);
+        const auto copy=r.text(row,"copy_id","");
+        if(source<0 || size_t(source)>=original.size() ||
+           (i<original.size() && (size_t(source)!=i || !copy.empty())) ||
+           (i>=original.size() && (copy.empty() || copy.size()>120 || !ids.insert(copy).second))) {
+            r.fail("Invalid editor source or duplicate model id");continue;
+        }
+        auto m=original[size_t(source)];
+        m.editorHidden=!r.boolean(row,"visible",true);
+        const auto& transform=member(row,"transform");
+        if(!transform.is_null() && !transform.is_object())r.fail("Editor transform must be an object");
+        const auto scale=r.vec3(transform,"scale",glm::vec3(1));
+        if(glm::any(glm::lessThan(scale,glm::vec3(.001f))) || glm::any(glm::greaterThan(scale,glm::vec3(1000))))
+            r.fail("Editor scale must be from 0.001 to 1000");
+        const glm::vec3 pivot(m.modelTransform[3]);
+        m.modelTransform=glm::translate(glm::mat4(1),pivot)*r.transform(row)*
+            glm::translate(glm::mat4(1),-pivot)*m.modelTransform;
+        if(!copy.empty()) {
+            const auto old=m.id;m.id=copy;
+            if(!old.empty())for(auto c:colliders)if(c.modelId==old){c.modelId=copy;cfg.staticColliders.push_back(c);}
+        }
+        edited.push_back(std::move(m));
+    }
+    if(cfg.staticColliders.size()>256)r.fail("Editor duplicates exceed static collider limit");
+    if(r.ok())cfg.models=std::move(edited);
+}
+
 void readKeys(Reader& r, const json& timeline, ProjectConfig& cfg, bool cameras) {
     const auto& camera = member(timeline, "camera_keyframes");
     if (cameras && !camera.is_null()) {
@@ -736,6 +779,7 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style) 
             if (cells * maxParticlesPerCell * sizeof(uint32_t) > 512.0 * 1024 * 1024) r.fail("Fluid grid requires over 512 MiB; increase grid_cell_size_m or reduce domain bounds");
         }
     }
+    if(r.ok())readSceneEdits(r,*this);
     lastError_ = r.error;
     return r.ok();
 }

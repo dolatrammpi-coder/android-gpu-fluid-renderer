@@ -41,6 +41,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var reloadFolderButton: Button
     private lateinit var renderButton: Button
     private lateinit var previewButton: Button
+    private lateinit var editorButton: Button
+    private lateinit var mainControls: View
+    private lateinit var editorContainer: FrameLayout
+    private var editorSession: SceneEditorSession? = null
+    private var pendingEditorSave: Pair<ImportedProject,String>? = null
+    @Volatile private var editorSelection = -1
+    @Volatile private var editorActive=false
+    @Volatile private var editorPreviewFrame=0
+    @Volatile private var previewRevision = 0
     @Volatile private var currentProject: ImportedProject? = null
     @Volatile private var lastFolderUri: Uri? = null
     @Volatile private var previewFrame = 0
@@ -98,6 +107,13 @@ class MainActivity : AppCompatActivity() {
         if (uri != null && !isImporting.get()) startOfflineRender(uri)
     }
 
+    private val pickEditedCopy = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val request=pendingEditorSave
+        pendingEditorSave=null
+        if(uri!=null && request!=null && currentProject===request.first && !isExporting.get() && !isImporting.get())
+            saveEditorCopy(uri,request.first,request.second)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -148,9 +164,11 @@ class MainActivity : AppCompatActivity() {
                         return
                     }
                     if (previewReloadRequested) {
+                        val revision=previewRevision
                         previewReady = NativeFluidRenderer.nativeLoadPreview(project.rootDir.absolutePath, previewWidth, previewHeight, previewQuality, previewLook)
-                        previewReloadRequested = false
-                        previewFrame = 0
+                        previewReloadRequested = revision!=previewRevision
+                        if(previewReloadRequested)glView.requestRender()
+                        previewFrame = if(editorActive)editorPreviewFrame else 0
                         if (!previewReady) {
                             showPreviewError(NativeFluidRenderer.nativeLastError(false))
                             return
@@ -161,6 +179,7 @@ class MainActivity : AppCompatActivity() {
                         announcePreviewReady = false
                     }
                     if (!previewReady) return
+                    NativeFluidRenderer.nativeSelectPreviewModel(editorSelection)
                     if (!NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, previewFps.toFloat())) {
                         previewReady = false
                         showPreviewError(NativeFluidRenderer.nativeLastError(false))
@@ -246,24 +265,34 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(telemetryText)
         root.addView(previewArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(resSpinner)
-        root.addView(fpsSpinner)
-        root.addView(LinearLayout(this).apply {
+        val controls=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
+        mainControls=controls
+        editorContainer=FrameLayout(this).apply {visibility=View.GONE}
+        root.addView(editorContainer)
+        root.addView(controls)
+        editorButton=Button(this).apply {
+            text="Scene Editor"
+            setOnClickListener {openSceneEditor()}
+        }
+        controls.addView(editorButton)
+        controls.addView(resSpinner)
+        controls.addView(fpsSpinner)
+        controls.addView(LinearLayout(this).apply {
             addView(lookSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(presetSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
-        root.addView(progressBar)
+        controls.addView(progressBar)
         val sourceControls = LinearLayout(this)
         sourceControls.addView(folderButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         sourceControls.addView(importButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(sourceControls)
-        root.addView(reloadFolderButton)
-        root.addView(previewButton)
-        root.addView(renderButton)
+        controls.addView(sourceControls)
+        controls.addView(reloadFolderButton)
+        controls.addView(previewButton)
+        controls.addView(renderButton)
         val renderControls = LinearLayout(this)
         renderControls.addView(pauseResume, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         renderControls.addView(cancel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(renderControls)
+        controls.addView(renderControls)
         setContentView(root)
         val listener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -283,6 +312,100 @@ class MainActivity : AppCompatActivity() {
         fpsSpinner.onItemSelectedListener = listener
         lookSpinner.onItemSelectedListener = listener
         presetSpinner.onItemSelectedListener = listener
+    }
+
+    private fun openSceneEditor() {
+        val project=currentProject ?: return
+        if(isExporting.get() || isImporting.get() || checkingEncoder.get())return
+        try {
+            stopPreview()
+            if(!editorActive)editorPreviewFrame=previewFrame
+            editorActive=true
+            val session=editorSession ?: SceneEditorSession(project.rootDir).also {editorSession=it}
+            val panel=SceneEditorPanel(this,session,
+                changed={
+                    previewRevision++
+                    previewFrame=editorPreviewFrame
+                    previewEnabled.set(true)
+                    previewReloadRequested=true
+                    statusText.text="Applying scene edits to preview…"
+                    glView.requestRender()
+                },
+                selection={ index -> editorSelection=index;glView.requestRender() },
+                save={chooseEditorCopyName()},
+                done={closeSceneEditor()},
+                previewSeconds=editorPreviewFrame.toDouble()/previewFps,
+                seek={seconds ->
+                    require(seconds.isFinite() && seconds>=0 && seconds<project.durationSeconds) {"Time must be inside the project duration"}
+                    editorPreviewFrame=(seconds*previewFps).toInt()
+                    previewFrame=editorPreviewFrame
+                    glView.requestRender()
+                })
+            editorContainer.removeAllViews()
+            editorContainer.addView(panel)
+            mainControls.visibility=View.GONE
+            editorContainer.visibility=View.VISIBLE
+            previewEnabled.set(true)
+            previewFrame=editorPreviewFrame
+            statusText.text="Editor • source files stay unchanged • Save Copy creates a new folder"
+            glView.requestRender()
+        } catch(error:Exception) {
+            statusText.text="Cannot open editor: ${error.message}"
+        }
+    }
+
+    private fun closeSceneEditor() {
+        editorActive=false
+        editorSelection=-1
+        if(::editorContainer.isInitialized) {
+            editorContainer.visibility=View.GONE
+            editorContainer.removeAllViews()
+            mainControls.visibility=View.VISIBLE
+            glView.requestRender()
+        }
+    }
+
+    private fun chooseEditorCopyName() {
+        val project=currentProject ?: return
+        val input=EditText(this).apply {
+            setSingleLine(true)
+            setText(project.name.replace(Regex("[^\\p{L}\\p{N}_ -]+"),"_").take(60)+"_Edited")
+            contentDescription="New project folder name"
+        }
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Save a new project copy")
+            .setMessage("Choose a new folder name, then select its parent folder.")
+            .setView(input)
+            .setNegativeButton("Cancel",null)
+            .setPositiveButton("Choose parent") { _,_ ->
+                pendingEditorSave=project to input.text.toString().trim()
+                pickEditedCopy.launch(null)
+            }.show()
+    }
+
+    private fun saveEditorCopy(uri:Uri,project:ImportedProject,name:String) {
+        if(!isImporting.compareAndSet(false,true))return
+        stopPreview()
+        setBusy(true)
+        editorContainer.visibility=View.GONE
+        statusText.text="Saving project copy…"
+        lifecycleScope.launch {
+            try {
+                val saved=withContext(Dispatchers.IO) {
+                    SceneEditorStorage.saveCopy(this@MainActivity,uri,name,project.rootDir)
+                }
+                statusText.text="Saved new project folder: $name"
+                Toast.makeText(this@MainActivity,"Project copy saved: $saved",Toast.LENGTH_LONG).show()
+            } catch(error:CancellationException) {throw error}
+            catch(error:Exception) {statusText.text="Save failed: ${error.message}"}
+            finally {
+                isImporting.set(false)
+                setBusy(false)
+                val message=statusText.text
+                if(editorSession!=null)openSceneEditor()
+                statusText.text=message
+            }
+        }
     }
 
     private fun updateOutputChoices(project: ImportedProject?) {
@@ -313,6 +436,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(previewTick)
     }
     private fun setBusy(busy: Boolean) {
+        editorButton.isEnabled = !busy
         importButton.isEnabled = !busy
         folderButton.isEnabled = !busy
         reloadFolderButton.isEnabled = !busy
@@ -343,6 +467,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun onProjectLoaded(project: ImportedProject) {
+        closeSceneEditor()
+        editorSession=null
+        previewRevision++
         currentProject = project
         previewEnabled.set(true)
         announcePreviewReady = true

@@ -17,6 +17,7 @@ public:
 
     bool init(const ProjectConfig& cfg);
     bool updateAnimation(const ProjectConfig& cfg, float timeSec);
+    void selectEditorModel(int index);
     bool getCamera(float aspect, glm::mat4& view, glm::mat4& projection,
                    glm::vec3& cameraPosition) const;
     void renderOpaque(const ProjectConfig&, const glm::mat4& view,

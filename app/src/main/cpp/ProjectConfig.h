@@ -38,6 +38,7 @@ struct ModelEntry {
     bool fitShoreline = false;
     std::string wetMudAlbedo;
     glm::mat4 modelTransform{1.0f};
+    bool editorHidden=false;
     float visibleFrom = 0.0f, visibleUntil = 1e9f, animationStart = 0.0f;
     std::vector<std::string> disabledNodeNames;
     std::vector<std::string> wetTerrainNodeNames;

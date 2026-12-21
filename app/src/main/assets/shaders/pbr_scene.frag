@@ -11,6 +11,7 @@ in vec4 vColor;
 in vec4 vLightSpacePos;
 in float vLocalY;
 
+uniform int uEditorSelected;
 uniform int uDisplaceWater;
 uniform int uNatural, uPro, uFiltered, uDecoded, uSurface, uLightCount;
 uniform vec4 uLamp[4], uPower[4], uCone[4];
@@ -313,7 +314,7 @@ void main() {
     if (uAlphaMode == 2 && alpha <= 0.001) discard;
     if (uAlphaMode != 2) alpha = 1.0;
     vec3 albedo = ((uDecoded & 1)!=0 ? base.rgb : srgbToLinear(base.rgb)) * uBaseColorFactor.rgb * vColor.rgb;
-    if (uUnlit != 0) { outColor = vec4(albedo, alpha); return; }
+    if (uUnlit != 0) { outColor = vec4(uEditorSelected!=0 ? mix(albedo,vec3(1,.6,.02),.4) : albedo, alpha); return; }
     vec4 mr = texture(uMetallicRoughnessTex, textureUV(uMrUvTransform, uMrUvSet));
     float roughness = clamp(mr.g * uMaterialFactors.y, 0.045, 1.0);
     float metallic = clamp(mr.b * uMaterialFactors.x, 0.0, 1.0);
@@ -743,6 +744,10 @@ void main() {
         vec3 sunTint = clamp(uSunColor * 0.35, vec3(0.0), vec3(1.2));
         vec3 fogCol = mix(srgbToLinear(uFogParams.rgb), sunTint, clamp(sunScatter * 0.55, 0.0, 0.65));
         result = mix(result, fogCol, fogAmount);
+    }
+    if(uEditorSelected!=0) {
+        float rim=pow(1.0-max(dot(N,V),0.0),2.0);
+        result=mix(result,vec3(1,.62,.02),.22)+vec3(.35,.18,.01)*rim;
     }
     outColor = vec4(result, alpha);
 }

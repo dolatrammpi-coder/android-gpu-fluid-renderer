@@ -46,6 +46,7 @@ int main(int argc, char** argv) {
     SSFRRenderer renderer;
     if (cfg.fluidEnabled && !fluid.init(cfg, caps, 0)) { std::cerr << fluid.getLastError() << '\n'; return 7; }
     if (!scene.init(cfg)) { std::cerr << scene.getLastError() << '\n'; return 8; }
+    if(const char* selection=std::getenv("PRISM_EDITOR_SELECT"))scene.selectEditorModel(std::atoi(selection));
     if (!renderer.init(cfg, caps, width, height, cfg.presetLow.fluidBufferScale)) { std::cerr << renderer.getLastError() << '\n'; return 9; }
     if (glGetError() != GL_NO_ERROR) { std::cerr << "GL error after initialization\n"; return 10; }
     std::vector<float> times;

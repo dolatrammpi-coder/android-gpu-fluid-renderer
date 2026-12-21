@@ -241,6 +241,7 @@ struct GltfSceneRenderer::Impl {
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
+    int editorSelection=-1;
     scenephysics::CoupledWaterClock coupledClock;
     bool shorelineDirty = true;
     GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
@@ -752,7 +753,7 @@ struct GltfSceneRenderer::Impl {
     bool syncAssets(const ProjectConfig& cfg,float seconds) {
         const auto at=[&](size_t i){
             const auto& m=cfg.models[i];
-            return seconds+1e-5f>=m.visibleFrom && seconds+1e-5f<m.visibleUntil;
+            return !m.editorHidden && seconds+1e-5f>=m.visibleFrom && seconds+1e-5f<m.visibleUntil;
         };
         // Free ended shots before loading the next GLB so memory is bounded
         // by concurrent models, not the duration of the reel.
@@ -972,7 +973,7 @@ struct GltfSceneRenderer::Impl {
             }
             if(index==cfg.models.size()) return fail("Static collider model_id not found: "+source.modelId);
             const auto& entry=cfg.models[index];
-            if(seconds<entry.visibleFrom || seconds>=entry.visibleUntil) continue;
+            if(entry.editorHidden || seconds<entry.visibleFrom || seconds>=entry.visibleUntil) continue;
             const auto asset=std::find_if(assets.begin(),assets.end(),[index](const Asset& a){return a.modelIndex==index;});
             if(asset==assets.end()) return fail("Visible static collider model was not loaded");
             if(!asset->timeline.channels.empty()) return fail("Node-derived colliders need a static GLB: "+source.modelId);
@@ -1780,6 +1781,7 @@ void main() {
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
+            glUniform1i(uniform("uEditorSelected"),int(asset.modelIndex)==editorSelection);
             const GLuint waveTexture=isWater ? bindWaveField(asset.modelIndex,draw.node) : 0;
             const auto line=materialWaterlines.find(surfaceKey(asset.modelIndex,draw.node));
             const auto wetLine=line==materialWaterlines.end()?glm::vec2(0):line->second;
@@ -1868,6 +1870,7 @@ void main() {
 
 GltfSceneRenderer::GltfSceneRenderer() : impl_(new Impl) {}
 GltfSceneRenderer::~GltfSceneRenderer() = default;
+void GltfSceneRenderer::selectEditorModel(int index) {impl_->editorSelection=index;}
 
 bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     release();

@@ -2,6 +2,36 @@
 
 ## Current release
 
+Prism 2.8.0, versionCode 21 adds camera composition drafts, starting from
+b4cf2db0f47d2a0b363d33bbb37f7da9c2a8dfd7 (2.7.0). Aim at selected mesh turns
+from the entered camera position to the selection's catalog centre, transporting
+screen-up with the direction change. Recenter translates camera and target
+together, retaining orientation/distance. Relative numeric Roll and +/-5-degree
+shortcuts edit screen tilt, while Level horizon restores world-Y upright except
+at unstable vertical views. Lens/projection/clip/aspect stay intact. All actions
+first produce the existing camera-only live draft, saved by Apply fixed camera
+or Timeline Add/Update key. Cancel camera preview requests saved-preview reload
+and explains using Use current view afterward to recapture evaluated fields.
+
+Whole-model targets use the first catalog mesh, not aggregate bounds. Exact
+node selection checks model/node/name. Offscreen catalog rows are allowed; their
+visible flag also encodes clipping. Aim/Recenter use the displayed catalog centre
+and require preview reload after geometry/time changes. They are not exact
+skinned bounds, continuous Follow, automatic frame fitting or camera collision.
+Invalid inputs/out-of-range results and undefined vertical horizons are rejected.
+
+Validation passes 53 editor JVM tests, including eight composition regressions
+covering relative roll/projection/lens preservation, horizon/pole handling,
+opposite-view and 200 deterministic arbitrary-direction round trips, recenter
+translation, target snapshot detachment, catalog identity/offscreen/malformed
+input, camera limits, draft isolation and key/save/Undo round trips. Editor Kotlin
+and Android UI wiring compile against Android API 35 framework classes;
+git diff --check passes. Native renderer/physics and sidecar schema are unchanged.
+Phone touch/layout, target feel, roll appearance and MediaCodec export remain
+device checks.
+
+## Previous release, 2.7.0
+
 Prism 2.7.0, versionCode 20 adds a saved-transform value clipboard and selective
 Paste/Reset, starting from c0778a204ee73da19271569a543a1aabe8da2e12 (2.6.0).
 Objects can copy saved editor offsets, then paste All XYZ or just Position,

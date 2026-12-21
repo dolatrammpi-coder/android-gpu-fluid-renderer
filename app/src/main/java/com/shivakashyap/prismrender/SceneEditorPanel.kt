@@ -121,6 +121,10 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             पहले fixed camera लागू करें, फिर Orbit से target के चारों ओर घुमाएँ, Pan से framing खिसकाएँ और Zoom से पास/दूर करें। ये buttons भरे हुए numbers भी लागू करते हैं।
 
+            Composition actions भी live drafts हैं। Objects में mesh चुनें, Camera में Aim at selected mesh से camera की जगह रखकर उसकी ओर देखें। Recenter से camera और target साथ खिसकते हैं; angle और दूरी बनी रहती है। Whole model पर पहला catalog mesh इस्तेमाल होता है, पूरे model का संयुक्त centre नहीं। यह displayed frame के catalog bounds का centre है, exact skinned surface centre या लगातार Follow नहीं। Preview reload होने के बाद इस्तेमाल करें।
+
+            Roll delta में −180 से 180 degrees भरें या ±5° दबाएँ। यह मौजूदा view पर उतना अतिरिक्त roll लगाता है; absolute roll field नहीं है। Level horizon world Y के अनुसार tilt सीधा करता है। सीधा ऊपर/नीचे देखते समय horizon तय नहीं होता—पहले थोड़ा Orbit करें। Lens/projection वही रहते हैं। Apply fixed camera या Timeline Add/Update key से save करें; Undo या Cancel camera preview से saved preview लौटाएँ। Reload के बाद Use current view से fields भरें।
+
             Restore authored camera से project का original camera/animation लौटेगा। Undo से पिछला बदलाव लौटाएँ। Use current view मौजूदा view भरता है। Timeline में camera keys और Follow चुन सकते हैं।
         """.trimIndent() else """
             Model कैसे बदलें
@@ -153,6 +157,10 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val v=cameraValues.map {it.text.toString().trim().toDoubleOrNull() ?: error("Enter finite camera numbers")}
         return lens.copy(position=v.subList(0,3),target=v.subList(3,6),fovDeg=v[6],orthoHeight=v[7])
     }
+    private fun composeCamera(operation: (SceneEditorSession.Camera)->SceneEditorSession.Camera) {
+        cameraGesture(operation(readCamera()),true)
+    }
+    private fun compositionTarget()=CameraComposition.selectedTarget(snapshot,session.selected,session.selectedNode,session.selectedNodeName)
     private fun navigate(operation: (SceneEditorSession.Camera) -> SceneEditorSession.Camera) {
         require(session.camera!=null) { "Apply a fixed camera before navigating" }
         session.applyCamera(operation(readCamera()))
@@ -258,6 +266,29 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         fields(cameraControls,"Ortho height (m), 0 = perspective",listOf(cameraValues[7]),false)
         cameraControls.addView(TextView(context).apply {
             text="Use current view captures preview framing. Apply fixes this shot for the entire video; camera keys are edited in Timeline."
+        })
+        cameraControls.addView(TextView(context).apply {text="Composition • Objects की selection इस्तेमाल होगी (whole model = पहला catalog mesh)। Preview load होने दें। ये actions live draft हैं; Apply या Timeline key से save करें।"})
+        cameraControls.addView(action("Aim at selected mesh / उसकी ओर देखें") {
+            val target=compositionTarget();composeCamera {CameraComposition.aim(it,target)}
+        })
+        cameraControls.addView(action("Recenter on selected mesh / view खिसकाएँ") {
+            val target=compositionTarget();composeCamera {CameraComposition.recenter(it,target)}
+        })
+        val rollDelta=numberField("Roll delta (degrees, −180 to 180)").apply {setText("5.0")}
+        cameraControls.addView(TextView(context).apply {text="Roll delta • degrees (−180…180), + camera-up को screen-right की ओर घुमाता है"})
+        cameraControls.addView(rollDelta)
+        cameraControls.addView(action("Roll draft by degrees / झुकाएँ") {
+            val degrees=rollDelta.text.toString().toDoubleOrNull() ?: error("Enter roll degrees")
+            composeCamera {CameraComposition.roll(it,degrees)}
+        })
+        cameraControls.addView(LinearLayout(context).apply {
+            addView(action("Roll −5°") {composeCamera {CameraComposition.roll(it,-5.0)}},LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(action("Roll +5°") {composeCamera {CameraComposition.roll(it,5.0)}},LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+        })
+        cameraControls.addView(action("Level horizon / सीधा करें") {composeCamera {CameraComposition.level(it)}})
+        cameraControls.addView(action("Cancel camera preview / preview लौटाएँ") {
+            cancelDraft();refresh()
+            Toast.makeText(context,"Preview reload होने दें, फिर Use current view से camera fields भरें।",Toast.LENGTH_LONG).show()
         })
         cameraControls.addView(action("Apply fixed camera") {
             val camera=readCamera().also {it.validate()}

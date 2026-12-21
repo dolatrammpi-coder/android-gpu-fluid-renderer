@@ -1,4 +1,4 @@
-# Prism 2.7 integrated scene editor
+# Prism 2.8 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -122,6 +122,36 @@ fields and a live draft; they do not silently replace the project camera. Press
 Apply fixed camera for one fixed shot, or use Add/Update key in Timeline to save
 the pose at a time. Undo before Apply cancels the draft. Gesture deltas are
 bounded to the same camera validation ranges as numeric/button navigation.
+
+Camera composition actions use the current Camera-tab fields and create a live
+draft. Aim at selected mesh keeps camera position and turns toward the Objects
+selection's catalog bounds centre; its screen-up is transported with the view
+turn rather than forcing a world-Y horizon. Exactly opposite turns use the old
+screen-up as their deterministic half-turn axis. Recenter on selected mesh moves
+camera and target together, preserving orientation, viewing distance and lens.
+These actions preserve FOV, projection, clip range and aspect.
+
+A whole-model selection uses its first catalog mesh, matching the existing Follow
+target convention; it does not compute a combined whole-model centre. Static
+node selection checks model/node/name identity. Offscreen catalog entries remain
+usable, since the catalog's visible flag also reflects camera clipping. This
+centre is evaluated at the displayed frame and is approximate for skinned/morph
+geometry. Wait for preview reload after editing/seeking; an absent target reports
+an error. Aim/Recenter are one-shot composition, not continuous tracking, fitting
+the object's size to the frame, or exact surface picking.
+
+Roll draft by degrees applies a relative signed delta from -180 to 180 degrees;
+Roll -5/+5 are shortcuts. Positive roll turns camera-up toward the original
+screen-right. Level horizon projects world Y into the image plane; vertical or
+nearly vertical views have no stable horizon and are rejected with an Orbit
+suggestion. Invalid/out-of-bounds results are rejected rather than clamped.
+Apply fixed camera saves the draft as a fixed shot using the existing confirmation;
+Timeline Add/Update key stores it at a key time. Roll/up survives key move/copy,
+save/reopen and Undo/Redo. Undo before Apply or Cancel camera preview requests the saved-preview reload
+without changing persistent history. After reload, Use current view refills fields
+from the evaluated saved view (fields can still reflect the last draft snapshot
+until recapture). No authored camera/track is
+changed until explicit Apply or Add/Update key.
 
 In Timeline, enter key seconds and press Add/Update key to store Camera-tab
 fields. Keys are sorted, with up to 512 unique times. Updating the same time

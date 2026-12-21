@@ -1,0 +1,28 @@
+package com.shivakashyap.prismrender
+import org.json.JSONObject
+object EditorExtras {
+    fun validate(doc: JSONObject,models: Int) {
+        fun model(index: Int) {require(index in 0 until models)}
+        doc.optJSONArray("nodes")?.let { rows ->
+            require(rows.length()<=4096);val seen=mutableSetOf<String>()
+            for(i in 0 until rows.length()) {
+                val row=rows.getJSONObject(i);model(row.getInt("model"));require(row.getInt("node") in 0..1_000_000)
+                require(seen.add("${row.getInt("model")}:${row.getInt("node")}"));require(row.getString("name").length<=4096)
+                val t=row.getJSONObject("transform")
+                for(key in listOf("translation","rotation_deg","scale")) {
+                    val v=t.getJSONArray(key);require(v.length()==3)
+                    for(axis in 0..2){val n=v.getDouble(axis);require(n.isFinite() && if(key=="scale")n in .001..1000.0 else kotlin.math.abs(n)<=1e6)}
+                }
+            }
+        }
+        doc.optJSONArray("camera_track")?.let {rows ->
+            require(rows.length()<=512);var previous=-1.0
+            for(i in 0 until rows.length()){val k=rows.getJSONObject(i);SceneEditorSession.Camera.fromJson(k);val time=k.getDouble("time");require(time.isFinite() && time>previous && time<=7200);previous=time}
+        }
+        doc.optJSONObject("follow")?.let {model(it.getInt("model"));require(it.getInt("node")>= -1)}
+        doc.optJSONArray("effects")?.let {rows ->
+            require(rows.length()<=256);val seen=mutableSetOf<Int>()
+            for(i in 0 until rows.length()){val e=rows.getJSONObject(i);require(e.getInt("index")>=0 && seen.add(e.getInt("index")));val from=e.getDouble("from");val until=e.getDouble("until");require(from.isFinite() && until.isFinite() && from>=0 && until>from && until<=7200)}
+        }
+    }
+}

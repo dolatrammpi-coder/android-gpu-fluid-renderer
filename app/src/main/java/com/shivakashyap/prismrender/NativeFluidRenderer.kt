@@ -6,7 +6,9 @@ object NativeFluidRenderer {
     init { System.loadLibrary("fluid_engine") }
 
     external fun nativeLoadPreview(projectDir: String, width: Int, height: Int, qualityIdx: Int, look: Int): Boolean
-    external fun nativeSelectPreviewModel(modelIndex: Int)
+    external fun nativeSelectPreviewModel(modelIndex: Int,node: Int=-1,inspect: Boolean=false)
+    external fun nativeEditorSnapshot(): String
+    external fun nativePreviewLayer(layer: String): Boolean
     external fun nativeStepPreviewFrame(frameIdx: Int, fps: Float): Boolean
     external fun nativeGetTimings(isExport: Boolean): FloatArray
     external fun nativeLastError(isExport: Boolean): String

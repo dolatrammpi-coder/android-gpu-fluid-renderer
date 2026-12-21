@@ -140,9 +140,25 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStepPreviewFrame(
 
 JNIEXPORT void JNICALL
 Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeSelectPreviewModel(
-        JNIEnv*,jobject,jint index) {
+        JNIEnv*,jobject,jint index,jint node,jboolean inspect) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
-    if(gPreview)gPreview->scene.selectEditorModel(index);
+    if(gPreview){gPreview->scene.selectEditorModel(index,node);gPreview->cfg.editorInspect=inspect;}
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeEditorSnapshot(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    return env->NewStringUTF(gPreview?gPreview->ssfr.editorSnapshot().c_str():"{}");
+}
+JNIEXPORT jboolean JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePreviewLayer(JNIEnv* env,jobject,jstring layer) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if(!gPreview || !layer)return JNI_FALSE;
+    const char* bytes=env->GetStringUTFChars(layer,nullptr);if(!bytes)return JNI_FALSE;
+    ProjectConfig next;const bool ok=next.loadFromDirectory(gPreview->cfg.rootDir,gPreview->cfg.look,bytes);
+    env->ReleaseStringUTFChars(layer,bytes);
+    if(!ok){gPreviewError=next.getLastError();return JNI_FALSE;}
+    next.editorInspect=true;if(next.editorLive)gPreview->scene.editorGeometryChanged();gPreview->cfg=std::move(next);return JNI_TRUE;
 }
 
 JNIEXPORT jstring JNICALL

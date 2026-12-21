@@ -2,6 +2,10 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
+The current Prism feature branch ships **2.0.0** with a separate
+`com.shivakashyap.prismrender` application package. The current editor workflow
+is in [scene_editor.md](docs/scene_editor.md).
+
 Version **1.1.0** adds scene animation to the existing Real Water app. Previously the loader drew meshes without evaluating glTF nodes, animation or authored cameras. This made full engineering animations incompatible even when individual water scenes worked.
 
 ## Install and render
@@ -242,3 +246,10 @@ Scene Editor for examples and explanations of the active tab.
 Prism 1.9.0 adds drag bars to model transform and camera numeric fields. Drag to
 change a draft value, then Apply to save and refresh preview. Bars recenter on
 release; direct typing is retained. See [drag value bars](docs/scene_editor.md#drag-value-bars-in-prism-190).
+
+
+Prism 2.0.0 integrates preview-camera capture, bounds picking/static mesh-node
+editing, world-axis transform handles with rotation rings, live drafts, camera
+keys/tracking and basic model/VFX timeline tracks. All share history and Save
+Copy. Read the [current scene editor guide](docs/scene_editor.md), including its
+physics-draft, skinned-mesh, picking and device-validation limits.

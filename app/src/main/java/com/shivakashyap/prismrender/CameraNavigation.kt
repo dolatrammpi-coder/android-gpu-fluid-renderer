@@ -20,9 +20,11 @@ object CameraNavigation {
         c.validate()
         require(horizontal.isFinite() && abs(horizontal)<=1 && vertical.isFinite() && abs(vertical)<=1)
         val d=(0..2).map {c.position[it]-c.target[it]};val radius=distance(c)
-        val ground=hypot(d[0],d[2])
-        val right=listOf(d[2]/ground,0.0,-d[0]/ground)
-        val up=listOf(-d[1]*d[0]/(radius*ground),ground/radius,-d[1]*d[2]/(radius*ground))
+        val forward=d.map {-it/radius}
+        fun cross(a:List<Double>,b:List<Double>)=listOf(a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
+        fun normalized(a:List<Double>):List<Double>{val length=sqrt(a.sumOf {it*it});return a.map {it/length}}
+        val right=normalized(cross(forward,c.up))
+        val up=normalized(cross(right,forward))
         val step=if(c.orthoHeight>0)c.orthoHeight else radius
         val shift=(0..2).map {step*(horizontal*right[it]+vertical*up[it])}
         return checked(c.copy(position=(0..2).map {c.position[it]+shift[it]},target=(0..2).map {c.target[it]+shift[it]}))

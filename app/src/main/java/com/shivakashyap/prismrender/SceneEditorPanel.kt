@@ -5,13 +5,30 @@ import android.app.AlertDialog
 import android.text.InputType
 import android.view.View
 import android.widget.*
+import org.json.JSONObject
+import org.json.JSONArray
 
 /** Model offsets and a fixed world-space camera, with shared edit history. */
 class SceneEditorPanel(context: Context, private val session: SceneEditorSession,
     private val changed: () -> Unit, private val selection: (Int) -> Unit,
     private val save: () -> Unit, private val done: () -> Unit,
-    private val previewSeconds: Double, private val seek: (Double) -> Unit) : LinearLayout(context) {
+    private val previewSeconds: Double, private val seek: (Double) -> Unit,
+    private val duration: Double,private val now: ()->Double,private val play: ()->Unit,
+    private val live: (String)->Unit,private val cancelDraft: ()->Unit) : LinearLayout(context) {
     private val objects=Spinner(context)
+    private val nodes=Spinner(context)
+    private var nodeRows=emptyList<JSONObject>()
+    private var nodeSignature=""
+    private var snapshot=JSONObject()
+    private var lens=SceneEditorSession.Camera()
+    private var updatingNodes=false
+    private var filling=false
+    private var seededCamera=false
+    private var hasDraft=false
+    var handleMode="Move";private set
+    private var timelineMode=false
+    private lateinit var timeline: EditorTimelinePanel
+    private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private val details=TextView(context)
     private fun numberField(label: String) = EditText(context).apply {
         inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
@@ -43,28 +60,40 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             .setPositiveButton("लागू करें / Apply") { _,_ -> perform(block) }.show()
     }
     private fun showHelp() {
-        val message=if(cameraMode) """
+        val message=if(timelineMode) """
+            Timeline कैसे इस्तेमाल करें
+
+            Bar से समय चुनें और छोड़ें। Play/Pause से shots देखें। Camera tab में Use current view और sliders से pose चुनें, फिर यहाँ समय भरकर Add/Update key दबाएँ।
+
+            Smooth keys के बीच smoothstep movement होता है। Cut चुना हो तो उस key पर shot बदलता है। Go to selected key उस key की pose fields में भी भरता है।
+
+            Follow selected mesh camera को चुने हुए node के centre के साथ चलाता है। Whole model चुना हो तो उसका पहला loaded mesh इस्तेमाल होता है। Stop follow इसे रोकता है।
+
+            Model times में visibility का From/Until और animation का start time बदलें। Particle VFX में मौजूदा emitter का start/end और enable बदलें। Water physics events की timing इस track से नहीं बदलती।
+
+            Undo/Redo सभी इन बदलावों पर काम करता है। Apply/track action के बाद Save Copy करें।
+        """.trimIndent() else if(cameraMode) """
             Camera कैसे बदलें
 
             Position camera की जगह है। Target वह जगह है जहाँ camera देखता है। दोनों world metres में हैं।
 
-            पहली बार दिखने वाले numbers एक default pose हैं, आपके imported GLB camera की जगह नहीं। Apply fixed camera पूरे वीडियो के लिए यही स्थिर shot लगाएगा।
+            Use current view से preview वाला camera, उसका roll और lens fields में लें। पहला ready preview भी fields भरता है। Apply fixed camera पूरे वीडियो के लिए यही स्थिर shot लगाएगा और editor camera track हटेगा।
 
-            Slider खींचें या number लिखें, फिर Apply fixed camera दबाएँ। Slider अकेले preview नहीं बदलता। Range हर drag के बाद नई value के आसपास बनती है।
+            Slider खींचें या number लिखें, फिर Apply fixed camera दबाएँ। Slider live draft preview बदलता है; Apply से save होगा। Range हर drag के बाद नई value के आसपास बनती है।
 
             FOV कम करने पर perspective दृश्य पास दिखता है। Ortho height 0 पर perspective है; उससे अधिक पर orthographic है, जैसे 5 का मतलब 5 m ऊँचा frame।
 
             पहले fixed camera लागू करें, फिर Orbit से target के चारों ओर घुमाएँ, Pan से framing खिसकाएँ और Zoom से पास/दूर करें। ये buttons भरे हुए numbers भी लागू करते हैं।
 
-            Restore authored camera से project का original camera/animation लौटेगा। Undo से पिछला बदलाव लौटाएँ। अभी drag/pinch, camera capture और keyframes नहीं हैं।
+            Restore authored camera से project का original camera/animation लौटेगा। Undo से पिछला बदलाव लौटाएँ। Use current view मौजूदा view भरता है। Timeline में camera keys और Follow चुन सकते हैं।
         """.trimIndent() else """
             Model कैसे बदलें
 
-            1. सूची से object चुनें। उसकी visible geometry highlight होगी। हर entry पूरा imported model है। एक GLB में पूरी scene हो तो सब साथ बदलेंगे; अंदर की train/stone को अलग चुनना अभी उपलब्ध नहीं।
+            1. सूची से object चुनें। उसकी visible geometry highlight होगी। हर entry पूरा imported model है। एक GLB में पूरी scene हो तो सब साथ बदलेंगे; Static mesh nodes नीचे की सूची या preview पर tap करके चुनें। Skinned meshes को पूरे model के रूप में बदलें।
 
             2. Position offset मूल जगह से दूरी है। X और Z जमीन की दिशाएँ हैं, Y ऊपर है। उदाहरण: X=0, Y=1, Z=0 से model 1 m ऊपर जाएगा। Camera angle के अनुसार screen की दिशा अलग हो सकती है।
 
-            Slider खींचने पर number तुरंत बदलेगा। ये draft values हैं; preview/video बदलने के लिए Apply दबाएँ। Bar की range छोड़ने पर नई value के आसपास फिर बनेगी। बड़े या अधिक सटीक बदलाव के लिए number लिखें।
+            Slider खींचने पर number तुरंत बदलेगा। ये live draft values हैं; video में save करने के लिए Apply दबाएँ। Bar की range छोड़ने पर नई value के आसपास फिर बनेगी। बड़े या अधिक सटीक बदलाव के लिए number लिखें।
 
             3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। फिर Apply transform दबाएँ। Physics की world-space dimensions अलग रहती हैं।
 
@@ -82,7 +111,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     private fun readCamera(): SceneEditorSession.Camera {
         val v=cameraValues.map {it.text.toString().trim().toDoubleOrNull() ?: error("Enter finite camera numbers")}
-        return SceneEditorSession.Camera(v.subList(0,3),v.subList(3,6),v[6],v[7])
+        return lens.copy(position=v.subList(0,3),target=v.subList(3,6),fovDeg=v[6],orthoHeight=v[7])
     }
     private fun navigate(operation: (SceneEditorSession.Camera) -> SceneEditorSession.Camera) {
         require(session.camera!=null) { "Apply a fixed camera before navigating" }
@@ -112,7 +141,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
                     if(axes)addView(TextView(context).apply {text=listOf("X","Y ↑","Z")[i]})
                     field.hint=if(axes) listOf("X","Y","Z")[i] else label
                     field.contentDescription=label+suffix
-                    addView(DragNumberControl(context,field,sliderSpec(field)))
+                    addView(DragNumberControl(context,field,sliderSpec(field)) {previewDraft()})
                 }
                 addView(column,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             }
@@ -121,19 +150,28 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     init {
         orientation=VERTICAL
         val tabs=RadioGroup(context).apply {orientation=HORIZONTAL}
-        val modelTab=RadioButton(context).apply {id=View.generateViewId();text="Models / वस्तुएँ"}
-        val cameraTab=RadioButton(context).apply {id=View.generateViewId();text="Camera / कैमरा"}
-        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.check(modelTab.id);addView(tabs)
+        val modelTab=RadioButton(context).apply {id=View.generateViewId();text="Objects"}
+        val cameraTab=RadioButton(context).apply {id=View.generateViewId();text="Camera"}
+        val timelineTab=RadioButton(context).apply {id=View.generateViewId();text="Timeline"}
+        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.check(modelTab.id);addView(tabs)
         addView(action("कैसे इस्तेमाल करें? / Help") {showHelp()})
         tabs.setOnCheckedChangeListener { _, id ->
-            cameraMode=id==cameraTab.id
-            modelControls.visibility=if(cameraMode)View.GONE else View.VISIBLE
+            cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id
+            modelControls.visibility=if(cameraMode || timelineMode)View.GONE else View.VISIBLE
             cameraControls.visibility=if(cameraMode)View.VISIBLE else View.GONE
-            selection(if(cameraMode)-1 else session.selected)
+            timelineControls.visibility=if(timelineMode)View.VISIBLE else View.GONE
+            timeline.refresh();selection(if(cameraMode || timelineMode)-1 else session.selected)
         }
         val body=LinearLayout(context).apply { orientation=VERTICAL }
         modelControls.addView(TextView(context).apply { text="Object चुनें → slider खींचें या number भरें → Apply दबाएँ";textSize=14f })
-        modelControls.addView(objects);modelControls.addView(details)
+        modelControls.addView(objects);modelControls.addView(nodes);modelControls.addView(details)
+        modelControls.addView(Spinner(context).apply {
+            adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Move","Rotate","Scale"))
+            onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+                override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {handleMode=listOf("Move","Rotate","Scale")[position]}
+            }
+        })
         listOf("Position • मूल जगह से दूरी (m)","Rotation • घुमाव (degrees)","Scale • आकार (1 = मूल)").forEachIndexed { row,label ->
             fields(modelControls,label,values.slice(row*3..row*3+2))
         }
@@ -148,19 +186,22 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             addView(action("Copy / नकल") { session.duplicate();changed();refresh();Toast.makeText(context,"Copy उसी जगह बनी है। Position से खिसकाएँ।",Toast.LENGTH_LONG).show() },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
         cameraControls.addView(cameraStatus)
-        cameraControls.addView(TextView(context).apply {text="Slider खींचने पर number बदलेगा। Preview/video में लगाने के लिए Apply fixed camera दबाएँ।"})
+        cameraControls.addView(action("Use current view / मौजूदा camera लें") {
+            lens=SceneEditorSession.Camera.fromJson(snapshot.getJSONObject("camera"));fillCamera(lens)
+        })
+        cameraControls.addView(TextView(context).apply {text="Slider खींचने पर number बदलेगा। Preview live बदलेगा। Video में save करने के लिए Apply fixed camera दबाएँ।"})
         fields(cameraControls,"Camera position (world metres)",cameraValues.slice(0..2))
         fields(cameraControls,"Look-at target (world metres)",cameraValues.slice(3..5))
         fields(cameraControls,"Vertical FOV (degrees)",listOf(cameraValues[6]),false)
         fields(cameraControls,"Ortho height (m), 0 = perspective",listOf(cameraValues[7]),false)
         cameraControls.addView(TextView(context).apply {
-            text="Apply fixes this shot for the entire video. Initial fields are a default pose, not the imported GLB view. World up is Y."
+            text="Use current view captures preview framing. Apply fixes this shot for the entire video; camera keys are edited in Timeline."
         })
         cameraControls.addView(action("Apply fixed camera") {
             val camera=readCamera().also {it.validate()}
             val apply={session.applyCamera(camera);changed();refresh()}
-            if(session.camera==null)confirm("पूरे वीडियो का camera बदलें?",
-                "ये numbers default pose हो सकते हैं। इससे original camera animation की जगह पूरे वीडियो में एक fixed shot लगेगा। Restore authored camera से वापस जा सकते हैं।",apply)
+            if(session.camera==null || session.hasCameraTrack)confirm("पूरे वीडियो का camera बदलें?",
+                "इससे camera track की जगह पूरे वीडियो में एक fixed shot लगेगा। पहले Use current view से preview वाला camera लें। Restore authored camera से वापस जा सकते हैं।",apply)
             else apply()
         })
         cameraControls.addView(TextView(context).apply {
@@ -182,7 +223,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         navigationRow("Zoom in" to {navigate {CameraNavigation.zoom(it,.9)}},
             "Zoom out" to {navigate {CameraNavigation.zoom(it,1/.9)}})
         cameraControls.addView(action("Restore authored camera") {session.restoreAuthoredCamera();changed();refresh()})
-        body.addView(modelControls);body.addView(cameraControls)
+        timeline=EditorTimelinePanel(context,session,duration,now,seek,play,{snapshot},{readCamera()},{c ->lens=c;fillCamera(c)}) {changed();refresh()}
+        timelineControls.addView(timeline)
+        body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls)
         val time=EditText(context).apply {
             inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true);setText(previewSeconds.toString())
@@ -191,10 +234,10 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         body.addView(TextView(context).apply {text="इस second पर देखें / Preview time"})
         body.addView(LinearLayout(context).apply {
             addView(time,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
-            addView(action("Go") {seek(time.text.toString().toDoubleOrNull() ?: error("Enter preview seconds"))})
+            addView(action("Go") {val seconds=time.text.toString().toDoubleOrNull() ?: error("Enter preview seconds");cancelDraft();refresh();seek(seconds)})
         })
         body.addView(LinearLayout(context).apply {
-            undoButton=action("Undo") { session.undo();changed();refresh() }
+            undoButton=action("Undo") { if(hasDraft){cancelDraft();refresh()}else{session.undo();changed();refresh()} }
             redoButton=action("Redo") { session.redo();changed();refresh() }
             addView(undoButton,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             addView(redoButton,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
@@ -206,33 +249,97 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         })
         addView(ScrollView(context).apply { addView(body) },LayoutParams(LayoutParams.MATCH_PARENT,(260*resources.displayMetrics.density).toInt()))
         addView(LinearLayout(context).apply {
-            addView(action("नई copy सहेजें / Save Copy",save),LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
-            addView(action("बंद करें / Done",done),LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(action("नई copy सहेजें / Save Copy") {
+                require(!hasDraft) {"Live draft है। पहले Apply से save करें या Undo/Discard करें।"};save()
+            },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            addView(action("बंद करें / Done") {
+                if(!hasDraft)done() else AlertDialog.Builder(context).setTitle("बिना save किए बंद करें?")
+                    .setMessage("Live draft छोड़ दिया जाएगा। बदलाव रखने के लिए वापस जाकर Apply करें।")
+                    .setNegativeButton("वापस",null).setPositiveButton("Draft छोड़कर बंद करें") {_,_ ->done()}.show()
+            },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
         objects.onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {
-                if(!updating) {session.selected=position;showEntry()}
+                if(!updating && position!=session.selected) {cancelDraft();hasDraft=false;session.selected=position;session.selectedNode=-1;nodeSignature="";updateScene(snapshot);showEntry()}
+            }
+        }
+        nodes.onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {
+                if(!updatingNodes && position>=0) {
+                    val row=nodeRows.getOrNull(position-1)
+                    val next=row?.getInt("node") ?: -1
+                    if(next!=session.selectedNode){cancelDraft();hasDraft=false;session.selectedNode=next;session.selectedNodeName=row?.optString("name") ?: "";showEntry()}
+                }
             }
         }
         refresh()
     }
     fun refresh() {
+        hasDraft=false
         updating=true
         objects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,session.entries.indices.map {session.label(it)})
         objects.setSelection(session.selected)
         updating=false
         showEntry()
-        val camera=session.camera ?: SceneEditorSession.Camera()
-        (camera.position+camera.target+listOf(camera.fovDeg,camera.orthoHeight)).forEachIndexed {i,n -> cameraValues[i].setText(n.toString())}
-        cameraStatus.text=if(session.camera==null) "Project का original camera चालू • नीचे default numbers हैं" else "Fixed camera चालू • पूरे preview और video में"
+        val camera=session.camera ?: snapshot.optJSONObject("camera")?.let {runCatching {SceneEditorSession.Camera.fromJson(it)}.getOrNull()} ?: SceneEditorSession.Camera()
+        lens=camera;fillCamera(camera);timeline.refresh()
+        cameraStatus.text=if(session.hasCameraTrack) "Editor camera track चालू" else if(session.camera==null) "Project camera • Use current view से fields भरें" else "Fixed camera • पूरे video में"
     }
     private fun showEntry() {
-        val e=session.entries[session.selected]
-        details.text=session.sources[e.sourceIndex].path+"\nपूरा model चुना है • अंदर के meshes अलग नहीं चुने जा सकते। Physics dimensions अलग हैं।"
+        val e=session.selectedEntry
+        details.text=session.sources[e.sourceIndex].path+if(session.selectedNode<0) "\nWhole model • tap preview or choose a static mesh below" else "\nNode ${session.selectedNode}: ${session.selectedNodeName} • world-axis offsets"
+        filling=true
         (e.position+e.rotation+e.scale).forEachIndexed { i,n -> values[i].setText(n.toString()) }
+        filling=false
         visibilityButton.text=if(e.visible) "छिपाएँ / Hide" else "दिखाएँ / Show"
         undoButton.isEnabled=session.canUndo;redoButton.isEnabled=session.canRedo
-        selection(if(cameraMode)-1 else session.selected)
+        selection(if(cameraMode || timelineMode)-1 else session.selected)
     }
+    private fun fillCamera(camera: SceneEditorSession.Camera) {
+        filling=true
+        (camera.position+camera.target+listOf(camera.fovDeg,camera.orthoHeight)).forEachIndexed {i,n -> cameraValues[i].setText(n.toString())}
+        filling=false
+    }
+    private fun previewDraft() {
+        if(filling)return
+        runCatching {
+            val layer=if(cameraMode)session.draft(camera=readCamera()) else {
+                val v=handleStart();session.draft(v.subList(0,3),v.subList(3,6),v.subList(6,9))
+            }
+            hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)
+        }
+    }
+    fun updateScene(data: JSONObject) {
+        snapshot=data
+        if(!seededCamera && data.optJSONObject("camera")!=null) {
+            seededCamera=true
+            if(session.camera==null && !session.hasCameraTrack)runCatching {lens=SceneEditorSession.Camera.fromJson(data.getJSONObject("camera"));fillCamera(lens)}
+        }
+        val array=data.optJSONArray("nodes") ?: JSONArray()
+        val rows=(0 until array.length()).map {array.getJSONObject(it)}.filter {it.getInt("model")==session.selected && it.optBoolean("editable",true)}
+        val signature=rows.joinToString {"${it.getInt("node")}:${it.optString("name")}"}
+        if(signature!=nodeSignature) {
+            nodeSignature=signature;nodeRows=rows;updatingNodes=true
+            nodes.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Whole model / पूरा model")+rows.map {"${it.getInt("node")}. ${it.optString("name").ifBlank {"Unnamed mesh"}}"})
+            nodes.setSelection((rows.indexOfFirst {it.getInt("node")==session.selectedNode}+1).coerceAtLeast(0));updatingNodes=false
+        }
+        if(::timeline.isInitialized){timeline.updateTime()}
+    }
+    fun pick(row: JSONObject) {
+        cancelDraft();session.selected=row.getInt("model")
+        session.selectedNode=if(row.optBoolean("editable",true))row.getInt("node") else -1
+        session.selectedNodeName=row.optString("name");nodeSignature="";refresh();updateScene(snapshot)
+    }
+    fun handlesEnabled()= !cameraMode && !timelineMode
+    fun handleStart(): List<Double> = values.map {it.text.toString().toDoubleOrNull() ?: error("Enter valid transform")}
+    fun handleDrag(v: List<Double>,commit: Boolean) {
+        perform {
+            filling=true;v.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false
+            if(commit){session.apply(v.subList(0,3),v.subList(3,6),v.subList(6,9));changed();refresh()}
+            else previewDraft()
+        }
+    }
+
 }

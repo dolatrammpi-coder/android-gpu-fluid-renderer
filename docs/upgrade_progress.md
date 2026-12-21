@@ -2,6 +2,42 @@
 
 ## Current release
 
+Prism 2.0.0, versionCode 12 combines six editor foundations requested together
+by the user. Starting release was 1.9.0, versionCode 11 at
+426fd52fa88aeed4cf6e7cd3fd8a0f53d1daf551.
+
+- Evaluated preview-camera capture with roll/up, lens, aspect and clip range.
+- Preview bounds picking and a static mesh-node list within a GLB. Skinned
+  meshes remain whole-model selections; node edits retain identity guards.
+- World-axis Move/Rotate/Scale screen handles, including projected rotation rings.
+- Coalesced live slider/handle drafts reusing GPU assets, with a saved transaction
+  on Apply or handle release. Geometry drafts pause body integration; Apply
+  replays authoritative physics. Cancel/Undo/Done and Save Copy protect drafts.
+- Camera key add/update/delete, smoothstep/cut transitions, and selected-mesh
+  centre tracking. Original camera/cinema data stays unchanged.
+- Timeline scrub/play, model visibility/animation-start windows and existing
+  particle-emitter start/end/enable tracks, all sharing undo/save/discard.
+
+The existing particle renderer now respects zero-count editor-muted tracks.
+The user declined automatic water-interaction detection; marker/buoyancy opt-in
+is unchanged. No new phone project, source asset, ZIP or scene package is created
+or delivered. Temporary automated fixtures are private test data.
+
+Validation includes 21 JVM editor tests, Android Kotlin compilation, JNI syntax
+checking, native configuration tests and native/GLES regression/image controls.
+The focused image controls cover capture, node move/hide, model windows, camera
+interpolation/follow, muted VFX and cached live-transform reuse. See
+scene_editor.md for operating details and limits.
+
+Phone touch/layout/accessibility/performance and MediaCodec/SAF testing remain
+required. Picking is bounds-based, not exact triangles; the catalog caps at 4096
+loaded mesh nodes. Physics dimensions/world-space effects are not automatically
+resized by a visual edit. Bone/skin editing, multi-select, node duplication,
+custom pivots, arbitrary easing and full audio/animation/effect creation tracks
+are still future work. Do not describe this as a finished DCC editor.
+
+## Previous release, 1.9.0
+
 Prism 1.9.0, versionCode 11 adds drag value bars beside the numeric editing
 workflow requested by the user. Starting branch release was 1.8.1, versionCode
 10, commit 8a024c264e8b70d68cd1c1b6c9771b74447561bc.
@@ -102,8 +138,8 @@ Collision, wave interaction, water geometry, wet materials and editor foundation
 have partial implementations. Rendering and diagnostics have targeted fixes.
 No whole area should be treated as finished.
 
-Next useful camera work is capturing the evaluated preview view, then gesture
-navigation before camera keyframe and timeline editing. Preserve the
+Next useful work is phone feedback on the integrated editor, then exact picking,
+physics-aware manipulation and richer tracks. Preserve the
 source camera track and shared edit history. Continue editor reliability fixes
 when phone feedback or tests reveal issues. Other areas include lighting/shadows,
 animation clips and IK, VFX, performance, export recovery, audio and diagnostics.

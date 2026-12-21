@@ -24,6 +24,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
@@ -45,6 +47,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainControls: View
     private lateinit var editorContainer: FrameLayout
     private var editorSession: SceneEditorSession? = null
+    private var activeEditorPanel: SceneEditorPanel? = null
+    private lateinit var editorHandles: EditorHandlesView
+    private val editorDraft=AtomicReference<String?>(null)
+    private val snapshotPending=AtomicBoolean(false)
+    @Volatile private var editorNode=-1
+    @Volatile private var latestEditorSnapshot="{}"
+    @Volatile private var draftActive=false
+    private fun cancelEditorDraft() {
+        editorDraft.set(null)
+        if(draftActive){draftActive=false;previewRevision++;previewReloadRequested=true;glView.requestRender()}
+    }
     private var pendingEditorSave: Pair<ImportedProject,String>? = null
     @Volatile private var editorSelection = -1
     @Volatile private var editorActive=false
@@ -179,11 +192,26 @@ class MainActivity : AppCompatActivity() {
                         announcePreviewReady = false
                     }
                     if (!previewReady) return
-                    NativeFluidRenderer.nativeSelectPreviewModel(editorSelection)
+                    editorDraft.getAndSet(null)?.let {layer ->
+                        if(NativeFluidRenderer.nativePreviewLayer(layer))draftActive=true
+                        else runOnUiThread {statusText.text="Draft rejected: ${NativeFluidRenderer.nativeLastError(false)}"}
+                    }
+                    NativeFluidRenderer.nativeSelectPreviewModel(editorSelection,editorNode,editorActive)
                     if (!NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, previewFps.toFloat())) {
                         previewReady = false
                         showPreviewError(NativeFluidRenderer.nativeLastError(false))
                         return
+                    }
+                    if(editorActive && currentProject===project) {
+                        editorPreviewFrame=previewFrame
+                        latestEditorSnapshot=NativeFluidRenderer.nativeEditorSnapshot()
+                        if(snapshotPending.compareAndSet(false,true))runOnUiThread {
+                            snapshotPending.set(false)
+                            if(editorActive && currentProject===project)runCatching {
+                                val snapshot=JSONObject(latestEditorSnapshot)
+                                activeEditorPanel?.updateScene(snapshot);editorHandles.update(snapshot)
+                            }
+                        }
                     }
                     if (previewPlaying.get()) previewFrame = (previewFrame + 1) % project.frameCount(previewFps)
                 }
@@ -192,6 +220,17 @@ class MainActivity : AppCompatActivity() {
         }
         val previewArea = FrameLayout(this)
         previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+        editorHandles=EditorHandlesView(this,
+            selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
+            mode={if(activeEditorPanel?.handlesEnabled()==true)activeEditorPanel?.handleMode ?: "Move" else "Camera"},
+            pick={activeEditorPanel?.pick(it)},start={activeEditorPanel?.handleStart() ?: emptyList()},
+            drag={values,commit ->activeEditorPanel?.handleDrag(values,commit)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()})
+        editorHandles.visibility=View.GONE
+        previewArea.addView(editorHandles,FrameLayout.LayoutParams(1,1))
+        glView.addOnLayoutChangeListener {_,left,top,right,bottom,_,_,_,_ ->
+            editorHandles.layoutParams=FrameLayout.LayoutParams(right-left,bottom-top).apply {leftMargin=left;topMargin=top}
+        }
+
 
         folderButton = Button(this).apply {
             text = "Open Folder"
@@ -324,6 +363,7 @@ class MainActivity : AppCompatActivity() {
             val session=editorSession ?: SceneEditorSession(project.rootDir).also {editorSession=it}
             val panel=SceneEditorPanel(this,session,
                 changed={
+                    editorDraft.set(null);draftActive=false;stopPreview()
                     previewRevision++
                     previewFrame=editorPreviewFrame
                     previewEnabled.set(true)
@@ -331,16 +371,28 @@ class MainActivity : AppCompatActivity() {
                     statusText.text="Applying scene edits to preview…"
                     glView.requestRender()
                 },
-                selection={ index -> editorSelection=index;glView.requestRender() },
+                selection={ index -> editorSelection=index;editorNode=if(index<0)-1 else session.selectedNode;editorHandles.invalidate();glView.requestRender() },
                 save={chooseEditorCopyName()},
                 done={closeSceneEditor()},
                 previewSeconds=editorPreviewFrame.toDouble()/previewFps,
+                duration=project.durationSeconds.toDouble(),now={editorPreviewFrame.toDouble()/previewFps},
+                play={
+                    cancelEditorDraft();val playing=!previewPlaying.get();previewPlaying.set(playing)
+                    handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(playing)handler.post(previewTick)else previewFrame=editorPreviewFrame
+                },
+                live={layer ->
+                    stopPreview();editorDraft.set(layer);glView.requestRender()
+                    statusText.text="Live draft • Apply to save • physics replays on Apply"
+                },cancelDraft={cancelEditorDraft()},
                 seek={seconds ->
+                    cancelEditorDraft();stopPreview()
                     require(seconds.isFinite() && seconds>=0 && seconds<project.durationSeconds) {"Time must be inside the project duration"}
                     editorPreviewFrame=(seconds*previewFps).toInt()
                     previewFrame=editorPreviewFrame
                     glView.requestRender()
                 })
+            activeEditorPanel=panel;panel.updateScene(JSONObject(latestEditorSnapshot))
+            editorHandles.visibility=View.VISIBLE
             editorContainer.removeAllViews()
             editorContainer.addView(panel)
             mainControls.visibility=View.GONE
@@ -355,8 +407,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeSceneEditor() {
+        cancelEditorDraft();stopPreview();activeEditorPanel=null
+        if(::editorHandles.isInitialized)editorHandles.visibility=View.GONE
         editorActive=false
-        editorSelection=-1
+        editorSelection=-1;editorNode=-1
         if(::editorContainer.isInitialized) {
             editorContainer.visibility=View.GONE
             editorContainer.removeAllViews()
@@ -432,6 +486,7 @@ class MainActivity : AppCompatActivity() {
     }
     private fun stopPreview() {
         previewPlaying.set(false)
+        if(editorActive)previewFrame=editorPreviewFrame
         nextPreviewTickNs = 0L
         handler.removeCallbacks(previewTick)
     }
@@ -468,7 +523,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun onProjectLoaded(project: ImportedProject) {
         closeSceneEditor()
-        editorSession=null
+        editorSession=null;latestEditorSnapshot="{}"
         previewRevision++
         currentProject = project
         previewEnabled.set(true)

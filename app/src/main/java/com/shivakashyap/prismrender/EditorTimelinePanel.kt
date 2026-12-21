@@ -1,0 +1,102 @@
+package com.shivakashyap.prismrender
+
+import android.content.Context
+import android.text.InputType
+import android.widget.*
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Bounded timeline for existing model, camera and particle-emitter tracks. */
+class EditorTimelinePanel(context: Context,private val session: SceneEditorSession,
+    private val duration: Double,private val now: ()->Double,private val seek: (Double)->Unit,
+    private val play: ()->Unit,private val snapshot: ()->JSONObject,
+    private val camera: ()->SceneEditorSession.Camera,private val loadCamera: (SceneEditorSession.Camera)->Unit,
+    private val changed: ()->Unit) : LinearLayout(context) {
+    private val keys=Spinner(context)
+    private val effects=Spinner(context)
+    private val from=number("From seconds")
+    private val until=number("Until seconds")
+    private val animation=number("Animation start seconds")
+    private val time=number("Camera key seconds")
+    private val cut=CheckBox(context).apply {text="Cut at this camera key"}
+    private val enabled=CheckBox(context).apply {text="Effect enabled";isChecked=true}
+    private val effectFrom=number("Effect from seconds")
+    private val effectUntil=number("Effect until seconds")
+    private val summary=TextView(context)
+    private val scrub=SeekBar(context).apply {max=10000;contentDescription="Timeline scrub"}
+    private var seeking=false
+    private var keySignature=""
+    private fun number(label: String)=EditText(context).apply {
+        hint=label;contentDescription=label;inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        setSingleLine(true)
+    }
+    private fun row(vararg fields: android.view.View) {addView(LinearLayout(context).apply {fields.forEach {addView(it,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))}})}
+    private fun action(label: String,block:()->Unit)=Button(context).apply {text=label;setOnClickListener {try {block()}catch(e:Exception){Toast.makeText(context,e.message ?: "Timeline error",Toast.LENGTH_LONG).show()}}}
+    private fun seconds(field: EditText)=field.text.toString().toDoubleOrNull()?.also {require(it.isFinite() && it>=0 && it<=duration)} ?: error("Enter seconds inside project duration")
+    init {
+        orientation=VERTICAL
+        addView(TextView(context).apply {text="Timeline • मौजूदा tracks संपादित करें। Camera track fixed camera पर प्राथमिकता लेता है।"})
+        addView(summary);addView(scrub)
+        row(action("▶ / Pause",play),action("Use current time") {time.setText(now().toString())})
+        scrub.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
+            override fun onStartTrackingTouch(bar: SeekBar){seeking=true}
+            override fun onProgressChanged(bar: SeekBar,p: Int,user: Boolean){if(user){summary.text="${"%.3f".format(p*duration/10000)} s / $duration s"}}
+            override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek((bar.progress*duration/10000).coerceAtMost((duration-.0001).coerceAtLeast(0.0)))}
+        })
+        addView(TextView(context).apply {text="Camera keys • pose को Camera tab में बदलकर यहाँ add/update करें"})
+        addView(keys);row(time,cut)
+        row(action("Add / Update key") {session.setCameraKey(seconds(time),camera(),cut.isChecked);changed();refresh()},
+            action("Delete key") {session.removeCameraKey(seconds(time));changed();refresh()})
+        addView(action("Go to selected key") {
+            val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
+            require(keys.selectedItemPosition in 0 until rows.length()) {"No camera keys"}
+            val key=rows.getJSONObject(keys.selectedItemPosition);loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString());cut.isChecked=key.optBoolean("cut");seek(key.getDouble("time").coerceAtMost(duration-.0001))
+        })
+        addView(action("Follow selected mesh (model = first mesh)") {
+            val c=SceneEditorSession.Camera.fromJson(snapshot().getJSONObject("camera"))
+            val nodes=snapshot().optJSONArray("nodes") ?: JSONArray()
+            val selected=(0 until nodes.length()).map {nodes.getJSONObject(it)}.firstOrNull {it.getInt("model")==session.selected && (session.selectedNode<0 || it.getInt("node")==session.selectedNode)} ?: error("Selected target is not loaded")
+            val target=(0..2).map {selected.getJSONArray("center").getDouble(it)}
+            session.follow(c.copy(target=target),session.selected,selected.getInt("node"));changed();refresh()
+        })
+        addView(action("Stop follow") {require(session.extra.has("follow")) {"Tracking is not active"};session.applyCamera(SceneEditorSession.Camera.fromJson(snapshot().getJSONObject("camera")));changed();refresh()})
+        addView(TextView(context).apply {text="Selected whole model • visibility / animation start (seconds)"})
+        row(from,until,animation)
+        row(action("Read model times") {readModel()},action("Apply model times") {session.setTiming(SceneEditorSession.Timing(seconds(from),seconds(until),seconds(animation)));changed();refresh()})
+        addView(TextView(context).apply {text="Existing particle VFX • start/end and enable (not water/physics events)"})
+        addView(effects);row(effectFrom,effectUntil);addView(enabled)
+        row(action("Read effect") {readEffect()},action("Apply effect") {
+            require(effects.selectedItemPosition>=0) {"No particle effects in this project"}
+            val index=effects.selectedItemPosition;val start=seconds(effectFrom);val end=seconds(effectUntil);require(end>start)
+            session.editExtra {doc ->
+                val rows=doc.optJSONArray("effects") ?: JSONArray();val next=JSONArray()
+                for(i in 0 until rows.length())if(rows.getJSONObject(i).getInt("index")!=index)next.put(rows.getJSONObject(i))
+                next.put(JSONObject().put("index",index).put("from",start).put("until",end).put("enabled",enabled.isChecked));doc.put("effects",next)
+            };changed();refresh()
+        })
+        time.setText(now().toString());refresh()
+    }
+    private fun readModel() {
+        val rows=snapshot().optJSONArray("models") ?: return
+        val row=rows.optJSONObject(session.selected) ?: return
+        from.setText(row.optDouble("from",0.0).toString());until.setText(row.optDouble("until",duration).coerceAtMost(duration).toString())
+        animation.setText(row.optDouble("animation_start",0.0).toString())
+    }
+    private fun readEffect() {
+        val row=snapshot().optJSONArray("effects")?.optJSONObject(effects.selectedItemPosition) ?: return
+        effectFrom.setText(row.getDouble("from").toString());effectUntil.setText(row.getDouble("until").coerceAtMost(duration).toString());enabled.isChecked=row.optBoolean("enabled",true)
+    }
+    fun refresh() {
+        val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
+        val signature=rows.toString()
+        if(signature!=keySignature) {
+            keySignature=signature;val previous=keys.selectedItemPosition
+            keys.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until rows.length()).map {val k=rows.getJSONObject(it);"${k.getDouble("time")}s ${if(k.optBoolean("cut"))"cut" else "smooth"}"})
+            if(rows.length()>0)keys.setSelection(previous.coerceIn(0,rows.length()-1))
+        }
+        val fx=snapshot().optJSONArray("effects") ?: JSONArray()
+        if(effects.adapter?.count!=fx.length())effects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until fx.length()).map {"$it. ${fx.getJSONObject(it).optString("type")}"})
+        updateTime()
+    }
+    fun updateTime() {if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
+}

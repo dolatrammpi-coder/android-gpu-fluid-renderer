@@ -421,6 +421,7 @@ void main() {
         // 2. Custom deterministic VFX emitters (dust puffs, smoke, fire embers, sparks)
         for (size_t eIdx = 0; eIdx < cfg.particleEmitters.size(); ++eIdx) {
             const auto& em = cfg.particleEmitters[eIdx];
+            if(em.count<=0)continue; // Editor-muted VFX retains its stable track index.
             const float life = std::max(em.lifetime, 0.1f);
             if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
             const int count = std::clamp(em.count, 1, 640);

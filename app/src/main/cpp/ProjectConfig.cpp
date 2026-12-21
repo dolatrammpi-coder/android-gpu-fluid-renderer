@@ -438,11 +438,39 @@ void readModels(Reader& r, const json& models, ProjectConfig& cfg) {
     }
 }
 
+CameraKeyframe readEditorCamera(Reader& r,const json& camera) {
+    CameraKeyframe c;
+    if(!r.object(camera,"Editor camera",true))return c;
+    for(const char* field:{"position","target","fov_deg","ortho_height"})
+        if(member(camera,field).is_null())r.fail(std::string("Editor camera missing ")+field);
+    c.position=r.vec3(camera,"position",c.position);c.target=r.vec3(camera,"target",c.target);
+    c.up=r.vec3(camera,"up",{0,1,0});c.fovDeg=r.number(camera,"fov_deg",42);
+    c.orthoHeight=r.number(camera,"ortho_height",0);
+    c.nearClip=r.number(camera,"near",c.orthoHeight>0?.0005f:.05f);c.farClip=r.number(camera,"far",200);
+    c.aspect=r.number(camera,"aspect",0);
+    const auto d=c.target-c.position;
+    if(glm::any(glm::greaterThan(glm::abs(c.position),glm::vec3(10000))) ||
+       glm::any(glm::greaterThan(glm::abs(c.target),glm::vec3(10000))) ||
+       c.fovDeg<2 || c.fovDeg>178 || (c.orthoHeight!=0 && (c.orthoHeight<.01f || c.orthoHeight>1000)) ||
+       glm::length(d)<.01f || glm::length(c.up)<.0001f ||
+       glm::length(glm::cross(glm::normalize(d),glm::normalize(c.up)))<.0001f ||
+       c.nearClip<=0 || c.farClip<=c.nearClip || c.farClip>1e7f || c.aspect<0 || c.aspect>100)
+        r.fail("Invalid editor camera pose or lens");
+    return c;
+}
 // Optional editor layer. Source files and their authored animation stay intact.
-void readSceneEdits(Reader& r,ProjectConfig& cfg) {
-    if(!exists(cfg.rootDir+"/scene_edits.json"))return;
-    json doc;if(!r.load("scene_edits.json",doc,true))return;
+void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLayer) {
+    json doc;
+    if(!overrideLayer.empty()) {
+        if(overrideLayer.size()>4*1024*1024){r.fail("Editor layer exceeds 4 MiB");return;}
+        doc=json::parse(overrideLayer,nullptr,false);
+        if(doc.is_discarded() || !doc.is_object()){r.fail("Invalid editor layer");return;}
+    } else {
+        if(!exists(cfg.rootDir+"/scene_edits.json"))return;
+        if(!r.load("scene_edits.json",doc,true))return;
+    }
     if(r.integer(doc,"version",0)!=1){r.fail("Unsupported scene editor version");return;}
+    cfg.editorLive=!overrideLayer.empty() && r.boolean(doc,"_live_geometry",false);
     const auto& rows=member(doc,"objects");
     const auto original=cfg.models;const auto colliders=cfg.staticColliders;
     if(!rows.is_array() || rows.size()<original.size() || rows.size()>1024) {
@@ -462,6 +490,13 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg) {
         }
         auto m=original[size_t(source)];
         m.editorHidden=!r.boolean(row,"visible",true);
+        const auto& timing=member(row,"timing");
+        if(!timing.is_null() && r.object(timing,"Editor model timing",true)) {
+            m.visibleFrom=r.number(timing,"from",m.visibleFrom);m.visibleUntil=r.number(timing,"until",m.visibleUntil);
+            m.animationStart=r.number(timing,"animation_start",m.animationStart);
+            if(m.visibleFrom<0 || m.visibleUntil<=m.visibleFrom || m.animationStart<0 || m.visibleUntil>7200)
+                r.fail("Invalid editor model timing");
+        }
         const auto& transform=member(row,"transform");
         if(!transform.is_null() && !transform.is_object())r.fail("Editor transform must be an object");
         const auto scale=r.vec3(transform,"scale",glm::vec3(1));
@@ -478,25 +513,56 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg) {
     }
     if(cfg.staticColliders.size()>256)r.fail("Editor duplicates exceed static collider limit");
     const auto& camera=member(doc,"camera");
-    if(!camera.is_null() && r.object(camera,"Editor camera",true)) {
-        auto& c=cfg.editorCamera;
-        // All fields are required, matching the editor's serialized contract.
-        for(const char* field:{"position","target","fov_deg","ortho_height"})
-            if(member(camera,field).is_null())r.fail(std::string("Editor camera missing ")+field);
-        c.position=r.vec3(camera,"position",c.position);
-        c.target=r.vec3(camera,"target",c.target);
-        c.fovDeg=r.number(camera,"fov_deg",42);
-        c.orthoHeight=r.number(camera,"ortho_height",0);
-        const auto d=c.target-c.position;
-        const double length2=glm::dot(glm::dvec3(d),glm::dvec3(d));
-        if(glm::any(glm::greaterThan(glm::abs(c.position),glm::vec3(10000))) ||
-           glm::any(glm::greaterThan(glm::abs(c.target),glm::vec3(10000))) ||
-           c.fovDeg<2 || c.fovDeg>178 ||
-           (c.orthoHeight!=0 && (c.orthoHeight<.01f || c.orthoHeight>1000)) ||
-           length2<double(.01f)*.01f || double(d.x)*d.x+double(d.z)*d.z<length2*1e-8)
-            r.fail("Invalid editor camera coordinates, direction or lens");
-        if(r.ok()) { cfg.editorCameraEnabled=true;cfg.useEmbeddedCamera=false; }
+    if(!camera.is_null()) {cfg.editorCamera=readEditorCamera(r,camera);cfg.editorCameraEnabled=true;}
+    const auto& keys=member(doc,"camera_track");
+    if(!keys.is_null()) {
+        if(!keys.is_array() || keys.size()>512)r.fail("Editor camera track needs up to 512 keys");
+        else for(const auto& item:keys) {
+            auto c=readEditorCamera(r,item);c.time=r.number(item,"time",-1);c.cut=r.boolean(item,"cut",false);
+            if(c.time<0 || c.time>cfg.durationSec)r.fail("Camera key outside duration");
+            if(!cfg.editorCameraKeys.empty() && c.time<=cfg.editorCameraKeys.back().time)r.fail("Camera keys must be unique and sorted");
+            cfg.editorCameraKeys.push_back(c);
+        }
+        if(!cfg.editorCameraKeys.empty())cfg.editorCameraEnabled=true;
     }
+    const auto& follow=member(doc,"follow");
+    if(!follow.is_null() && r.object(follow,"Editor tracking",true)) {
+        cfg.editorFollowModel=r.integer(follow,"model",-1);cfg.editorFollowNode=r.integer(follow,"node",-1);
+        if(cfg.editorFollowModel<0 || size_t(cfg.editorFollowModel)>=edited.size() || cfg.editorFollowNode< -1)
+            r.fail("Invalid camera follow target");
+    }
+    const auto& nodes=member(doc,"nodes");
+    if(!nodes.is_null()) {
+        if(!nodes.is_array() || nodes.size()>4096)r.fail("Editor node limit exceeded");
+        else {std::unordered_set<std::string> nodeIds;for(const auto& row:nodes) {
+            if(!r.object(row,"Editor node",true))continue;
+            EditorNodeEdit n;n.model=r.integer(row,"model",-1);n.node=r.integer(row,"node",-1);
+            if(!nodeIds.insert(std::to_string(n.model)+":"+std::to_string(n.node)).second)r.fail("Duplicate editor node");
+            const auto& transform=member(row,"transform");
+            if(!r.object(transform,"Editor node transform",true))continue;
+            for(const char* key:{"translation","rotation_deg","scale"})if(member(transform,key).is_null())r.fail("Missing editor node transform vector");
+            const auto position=r.vec3(transform,"translation",{0,0,0}),rotation=r.vec3(transform,"rotation_deg",{0,0,0});
+            if(glm::any(glm::greaterThan(glm::abs(position),glm::vec3(1e6))) || glm::any(glm::greaterThan(glm::abs(rotation),glm::vec3(1e6))))r.fail("Editor node offset is too large");
+            n.name=r.text(row,"name");n.visible=r.boolean(row,"visible",true);n.transform=r.transform(row);
+            const auto scale=r.vec3(member(row,"transform"),"scale",{1,1,1});
+            if(n.model<0 || size_t(n.model)>=edited.size() || n.node<0 || n.node>1000000 || n.name.size()>4096 ||
+                glm::any(glm::lessThan(scale,glm::vec3(.001f))) || glm::any(glm::greaterThan(scale,glm::vec3(1000))))r.fail("Invalid editor node");
+            cfg.editorNodes.push_back(n);
+        }}
+    }
+    const auto& effects=member(doc,"effects");
+    if(!effects.is_null()) {
+        if(!effects.is_array() || effects.size()>256)r.fail("Invalid editor effects");
+        else for(const auto& row:effects) {
+            const int i=r.integer(row,"index",-1);
+            if(i<0 || size_t(i)>=cfg.particleEmitters.size()){r.fail("Invalid editor effect index");continue;}
+            auto& effect=cfg.particleEmitters[i];effect.startTime=r.number(row,"from",effect.startTime);
+            effect.endTime=r.number(row,"until",effect.endTime);
+            if(effect.startTime<0 || effect.endTime<=effect.startTime || effect.endTime>cfg.durationSec)r.fail("Invalid editor effect window");
+            if(!r.boolean(row,"enabled",true))effect.count=0;
+        }
+    }
+    if(cfg.editorCameraEnabled)cfg.useEmbeddedCamera=false;
     if(r.ok())cfg.models=std::move(edited);
 }
 
@@ -603,7 +669,7 @@ std::string ProjectConfig::shaderPath(const std::string& filename) const {
     return rootDir + "/shaders/" + filename;
 }
 
-bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style) {
+bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style,const std::string& editorLayer) {
     *this = ProjectConfig{};
     look = style;
     // Apply profile defaults before parsing so a project's explicit choices still win.
@@ -799,16 +865,29 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style) 
             if (cells * maxParticlesPerCell * sizeof(uint32_t) > 512.0 * 1024 * 1024) r.fail("Fluid grid requires over 512 MiB; increase grid_cell_size_m or reduce domain bounds");
         }
     }
-    if(r.ok())readSceneEdits(r,*this);
+    if(r.ok())readSceneEdits(r,*this,editorLayer);
     lastError_ = r.error;
     return r.ok();
 }
 
+CameraKeyframe ProjectConfig::editorShot(float time) const {
+    if(editorCameraKeys.empty())return editorCamera;
+    auto next=std::upper_bound(editorCameraKeys.begin(),editorCameraKeys.end(),time,[](float t,const CameraKeyframe& c){return t<c.time;});
+    if(next==editorCameraKeys.begin())return *next;
+    const auto& a=*(next-1);if(next==editorCameraKeys.end() || next->cut)return a;
+    const auto& b=*next;float t=(time-a.time)/(b.time-a.time);t=t*t*(3-2*t);
+    auto c=a;c.position=glm::mix(a.position,b.position,t);c.target=glm::mix(a.target,b.target,t);
+    c.up=glm::mix(a.up,b.up,t);c.fovDeg=glm::mix(a.fovDeg,b.fovDeg,t);
+    // Projection mode changes are cuts to avoid a singular transition through ortho height 0.
+    c.orthoHeight=(a.orthoHeight>0)==(b.orthoHeight>0)?glm::mix(a.orthoHeight,b.orthoHeight,t):a.orthoHeight;
+    return c;
+}
 void ProjectConfig::evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight) const {
     if(orthoHeight)*orthoHeight=0.0f;
     if(editorCameraEnabled) {
-        outPos=editorCamera.position;outTarget=editorCamera.target;outFov=editorCamera.fovDeg;
-        if(orthoHeight)*orthoHeight=editorCamera.orthoHeight;
+        const auto shot=editorShot(timeSec);
+        outPos=shot.position;outTarget=shot.target;outFov=shot.fovDeg;
+        if(orthoHeight)*orthoHeight=shot.orthoHeight;
         return;
     }
     if (cameraKeys.empty()) { outPos = {0.6f, 0.9f, 1.5f}; outTarget = {0.3f, 0.4f, 0}; outFov = 42; return; }

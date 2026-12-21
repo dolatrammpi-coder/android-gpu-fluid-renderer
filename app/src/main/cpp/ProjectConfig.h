@@ -5,6 +5,8 @@
 #include <vector>
 
 struct CameraKeyframe {
+    glm::vec3 up{0,1,0};
+    float nearClip=.05f, farClip=200, aspect=0;
     float time = 0.0f;
     glm::vec3 position{0.5f, 1.0f, 1.6f};
     glm::vec3 target{0.2f, 0.5f, 0.0f};
@@ -137,6 +139,12 @@ struct PrismLight {
     float intensity = 1, range = 10, outerCos = -2, innerCos = -2;
 };
 
+struct EditorNodeEdit {
+    int model=-1,node=-1;
+    std::string name;
+    glm::mat4 transform{1};
+    bool visible=true;
+};
 struct ProjectConfig {
     // 0 Natural, 1 Natural Pro, 2 Stylized
     int look = 2;
@@ -151,6 +159,11 @@ struct ProjectConfig {
     int totalFrames = 150;
     bool fluidEnabled = true;
     bool useEmbeddedCamera = false;
+    bool editorLive=false, editorInspect=false;
+    std::vector<EditorNodeEdit> editorNodes;
+    std::vector<CameraKeyframe> editorCameraKeys;
+    int editorFollowModel=-1,editorFollowNode=-1;
+    CameraKeyframe editorShot(float time) const;
     bool editorCameraEnabled = false;
     CameraKeyframe editorCamera; // Fixed shot override, authored camera/DoF keys remain intact.
     int animationIndex = 0;
@@ -273,7 +286,7 @@ struct ProjectConfig {
     std::vector<EmitterKeyframe> emitterKeys;
     std::vector<CinemaKeyframe> cinemaKeys;
 
-    bool loadFromDirectory(const std::string& projectDir, int style = 2);
+    bool loadFromDirectory(const std::string& projectDir, int style = 2, const std::string& editorLayer = "");
     void evaluateCamera(float timeSec, glm::vec3& outPos, glm::vec3& outTarget, float& outFov, float* orthoHeight = nullptr) const;
     void evaluateCinema(float timeSec, float autoFocusDistance, float& outFocusDistance, float& outAperture, float& outBloomIntensity, float& outClayProgress) const;
     void evaluateEmitter(float timeSec, bool& outActive, float& outFlowScale) const;

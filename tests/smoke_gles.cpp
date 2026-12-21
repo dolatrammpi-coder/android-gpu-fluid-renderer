@@ -39,6 +39,7 @@ int main(int argc, char** argv) {
     const char* style = std::getenv("PRISM_STYLE");
     if (!cfg.loadFromDirectory(argv[1], style ? std::atoi(style) : 2)) { std::cerr << cfg.getLastError() << '\n'; return 6; }
     cfg.offline = cfg.look == 1;
+    cfg.editorInspect=std::getenv("PRISM_EDITOR_DUMP")!=nullptr;
     GpuCapabilities caps;
     caps.probe();
     FluidEngine fluid;
@@ -58,6 +59,11 @@ int main(int argc, char** argv) {
     const int sampleFps=preRoll?std::atoi(preRoll):0;
     int sceneSample=-1;
     for (float seconds : times) {
+        if(imageNumber==1)if(const char* path=std::getenv("PRISM_EDITOR_LIVE_LAYER")) {
+            std::ifstream in(path);const std::string layer((std::istreambuf_iterator<char>(in)),{});
+            if(!cfg.loadFromDirectory(argv[1],style?std::atoi(style):2,layer)){std::cerr<<cfg.getLastError();return 17;}
+            cfg.editorInspect=std::getenv("PRISM_EDITOR_DUMP")!=nullptr;
+        }
         const int frame = int(std::lround(seconds * cfg.defaultFps));
         if(sampleFps>0) {
             for(int i=sceneSample+1;i<=int(seconds*sampleFps+1e-4);++i)
@@ -70,6 +76,7 @@ int main(int argc, char** argv) {
             simulatedFrame = frame;
         }
         if (!renderer.renderFrame(cfg, fluid, scene, frame, seconds)) { std::cerr << renderer.getLastError() << '\n'; return 11; }
+        if(std::getenv("PRISM_EDITOR_DUMP") && argc>=3)std::ofstream(std::string(argv[2])+"_"+std::to_string(imageNumber)+".json")<<renderer.editorSnapshot();
         glFinish();
         std::vector<unsigned char> rgba(width * height * 4);
         glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());

@@ -8,7 +8,7 @@ import java.util.Locale
 
 /** Sliders change draft fields only. Apply commits all fields as one undo step. */
 class DragNumberControl(context: Context, private val field: EditText,
-    private val spec: EditorSliderRange.Spec) : LinearLayout(context) {
+    private val spec: EditorSliderRange.Spec,private val changed: ()->Unit = {}) : LinearLayout(context) {
     private val slider=SeekBar(context).apply {max=1000;minimumHeight=(48*resources.displayMetrics.density).toInt()}
     private val rangeText=TextView(context).apply {textSize=10f}
     private var window: EditorSliderRange?=null
@@ -26,6 +26,7 @@ class DragNumberControl(context: Context, private val field: EditText,
                 writing=true
                 try {field.setText(String.format(Locale.ROOT,"%.3f",spec.quantize(current.value(progress))))}
                 finally {writing=false}
+                changed()
             }
             override fun onStopTrackingTouch(bar: SeekBar) {dragging=false;sync()}
         })

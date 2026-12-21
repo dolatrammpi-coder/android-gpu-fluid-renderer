@@ -1,175 +1,154 @@
-# Prism scene and camera editor
+# Prism 2.0 integrated scene editor
 
-Open a project, then tap Scene Editor. Each imported model entry is one object.
-The list includes the project renderAsset as Scene root, followed by models in
-their imported order. A single GLB can contain many meshes, characters and cameras.
-They move together in this first editor. Individual node/bone editing and touch
-gizmos are future work.
+Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
+share one edit layer, undo/redo history and Save Copy workflow. Final rendering
+continues on the phone GPU. No source GLB or original phone folder is rewritten.
 
-## Controls
+## Objects, picking and transform handles
 
-- Select an object to highlight its visible geometry in preview.
-- Enter XYZ position offsets in metres, rotation offsets in degrees and scale
-  multipliers. Tap Apply transform once to apply the whole change.
-- Rotation and scale use the imported model origin as pivot. Original matrices,
-  GLB animation channels and mesh bytes remain intact.
-- Hide/Show changes editor visibility. The original timeline visibility window
-  still applies. Use Preview time and Go to inspect later shots.
-- Duplicate creates an independent model entry referencing the same asset.
-- Undo/Redo stores up to 50 operations during the current editing session.
-- Discard this editing session returns to the state when the editor was opened.
-- Done returns to the normal render controls with the working edits active.
-- Save Copy asks for a new name and destination parent folder, then creates an
-  unzipped project folder with all assets and the edit layer.
+Choose a whole imported model from the first list. Choose a static mesh node
+inside that GLB from the second list, or tap its bounds in the preview. Skinned
+meshes select their whole model; joint/bone and skinned-mesh node editing are
+not exposed. No-mesh grouping nodes are not in the picker. Whole-model duplicate
+continues to reference the original asset. Node duplication is not supported.
 
-The preview reloads at the chosen timestamp after an edit. This reload also
-replays physics from the beginning, so a model's initial placement and its later
-physical pose can differ. Large projects can take time to reload. Duplicate
-models currently load their own GPU resources.
+Choose Move, Rotate or Scale above the numeric controls. Preview-only red X,
+green Y and blue Z handles use world axes. Move drags along an axis. Rotate has
+projected rotation rings; an edge-on ring can use its axis handle with a linear
+angle drag. Scale drags an axis handle to resize that dimension. Handles use the
+imported model/node origin as pivot, which can be outside its visible geometry.
+They do not use a user-defined or always-centred pivot. If a projected axis is
+too short to manipulate, use its numeric field/slider or another camera angle.
 
-## Saving and source preservation
+Picking uses projected world bounding boxes and centre depth, not per-triangle
+or GPU pixel-ID picking. Overlapping/transparent objects and animated/deformed
+bounds can select an unintended object. The node list is the fallback. The
+preview catalog is limited to the first 4096 mesh nodes in loaded models.
+Nodes outside a model's visibility window are not loaded until that time.
 
-Edits are stored in scene_edits.json inside the app's private imported working
-copy. The original phone folder and source ZIP stay untouched. Save Copy copies
-the complete project, including external textures and custom shaders, into a new
-folder and gives its manifest the chosen project name. An existing destination
-name is rejected. Importing/reloading another source replaces the working copy,
-so use Save Copy to keep edits before reimporting.
+Static mesh-node offsets are composed after authored animation in hierarchy
+order, before rigid-body integration. Child nodes inherit parent edits. Node
+identity includes model entry, GLB node index and original name, and a changed
+identity fails loading rather than editing a different mesh silently. The first
+N model rows remain tied to source order; duplicates are appended with unique IDs.
 
-The saved project remains compatible with Open Folder and exports with the same
-edit layer. Selection highlight is preview-only. Export sessions start without
-any selection. Custom shaders can override the preview highlight.
+## Live draft and Apply
 
-## Fixed camera controls in Prism 1.7.0
+Model and camera sliders now update a live preview draft. Transform handles also
+update a draft while moving, then commit one complete undo step on release.
+Numeric typing alone does not render a new draft until a slider/handle is used
+or Apply is pressed. Model sliders still need Apply transform to persist their
+fields. Camera sliders need Apply fixed camera, or Add/Update key in Timeline
+for a camera-key edit. Apply fixed camera clears the editor camera track/follow
+and confirms this transition. Invalid draft values leave the saved layer intact.
 
-Open Scene Editor, then Camera. Enter camera position and look-at target XYZ in
-world metres. Enter vertical FOV in degrees. Ortho height 0 uses perspective,
-and a positive height uses orthographic framing in metres. Tap Apply fixed
-camera to use that shot for the entire video, in both preview and MP4 export.
-Model highlights are cleared while the Camera tab is selected.
+Live drafts reuse loaded GPU assets. Geometry editing pauses body integration
+and samples authored animation at the selected time, so a simulated body's live
+pose can differ from the final physical pose. Camera-only drafts keep the
+existing body state. Apply reloads the working project and replays physics from
+zero to the selected time, restoring authoritative preview/export behaviour.
+Large projects and late timestamps can take time. This is not a real-time
+physical manipulation solver. Water markers and buoyant-body opt-in remain
+required; automatic water-interaction detection has not been added.
 
-The initial camera fields are a default pose. They do not capture the active
-GLB camera or sample an authored camera track. An existing saved editor camera
-does populate the fields. Use Restore authored camera to return to the original
-embedded camera or JSON camera track. Both actions share the model editor's
-50-step Undo/Redo and session discard. Save Copy includes the camera edit.
+Undo/Redo spans up to 50 saved operations, bounded to about 32 MiB of snapshot
+text storage. The edit layer is limited to 4 MiB, matching the native loader. Cancelled handle gestures restore the
+saved state. Switching tabs/objects or seeking cancels the rendered draft. Camera
+fields can be retained as a proposed key pose when moving to Timeline. Save Copy
+blocks an unsaved live draft and asks you to Apply first. Done warns before
+abandoning a live draft. Typed but unapplied numbers should also be applied before
+leaving. Discard restores the session's starting state and clears its history.
 
-Camera edits use world Y as up. Coincident and near-vertical views are rejected
-to avoid invalid view matrices. XYZ is limited to ±10000 m, target distance to
-at least 0.01 m, FOV to 2–178 degrees, and nonzero ortho height to 0.01–1000 m.
-The existing renderer clip range remains 0.05–200 m for perspective and
-0.0005–200 m for orthographic. Large scenes can still be clipped. Numeric camera
-placement does not add orbit gestures, roll, tracking or camera keyframe editing.
-Authored focus/aperture animation is retained even while the shot is overridden.
+## Camera capture, navigation, keys and tracking
 
-## Camera navigation in Prism 1.8.0
+Use current view captures the evaluated GLB or JSON camera at the displayed
+preview frame. The first ready editor snapshot also seeds camera fields when
+there is no fixed editor camera/track. Capture retains orientation/up (including
+roll), projection mode, vertical FOV/ortho height, aspect and clip range. Capture
+fills fields; it does not itself replace the project camera or create a key.
+An infinite far plane is bounded to 10000 m in the captured editor camera.
 
-Apply fixed camera first, then use the step buttons in the Camera tab. Each
-button uses the visible numeric fields, including any numbers you just entered,
-and immediately applies the result to preview and the saved edit layer. Undo
-reverts the whole operation. No source camera is overwritten.
+Position/target XYZ are world metres. Ortho height 0 means perspective. Orbit,
+Pan and Zoom buttons apply the entered pose as a fixed shot and clear an editor
+camera track. Pan follows the captured view axes, including roll. Navigation
+retains the existing bounded step sizes and supported camera ranges. Restore
+authored camera clears the editor fixed shot, track and follow, returning to the
+original project camera. Original focus/aperture/cinema keys remain intact.
 
-- Orbit left/right changes azimuth by 5 degrees about the look-at target.
-- Orbit up/down changes elevation by 5 degrees, clamped to ±85 degrees.
-- Pan moves camera and target together along view-relative right/up axes. The
-  step is 5% of target distance for perspective or 5% of orthographic height.
-- Zoom in multiplies perspective target distance or orthographic height by 0.9.
-  Zoom out divides by 0.9. Perspective FOV stays constant. Orthographic camera
-  position stays constant. Repeated zoom is bounded to 0.02–1000 m target distance
-  or 0.01–1000 m orthographic height. Existing render clipping still applies.
+In Timeline, enter key seconds and press Add/Update key to store Camera-tab
+fields. Keys are sorted, with up to 512 unique times. Updating the same time
+replaces its key. Go to selected key seeks and fills that pose into camera fields
+for editing. Delete key removes it. Smooth transitions use smoothstep; Cut holds
+the previous shot until the destination key. Switching perspective/orthographic
+projection is a cut. Clip/aspect changes use the previous key until the next
+key. This is not a spline/path editor or arbitrary easing-curve UI.
 
-Out-of-bounds results show an error and leave saved edits/history intact.
-Buttons require an active fixed camera to avoid replacing an authored animated
-camera accidentally. These are tap controls, with no drag/pinch gestures or
-capture of the active GLB view. The fixed shot applies throughout the video.
-Reloading preview replays physics, so allow time for larger scenes.
+Follow selected mesh replaces the editor camera track with a fixed camera offset
+following the selected node's world bounds centre. With a whole model selected,
+its first loaded mesh is used. This follows node/rig transforms, with approximate
+mesh bounds rather than skinned-vertex bounds. It does not add camera collision,
+look-ahead or a smoothing spring. Stop follow captures the current followed view as a fixed shot; Restore authored
+camera returns the original authored camera. Hidden/unloaded targets hold the
+base shot instead of inventing a position.
 
-## Physics and camera scope
+Camera validation retains finite XYZ limits ±10000 m, target distance at least
+0.01 m, vertical FOV 2–178 degrees and ortho height 0 or 0.01–1000 m. Captured up
+must not be parallel to view direction. Navigation can clamp pitch and distance;
+use numeric editing for supported views outside the navigation defaults.
 
-Node-derived static colliders follow model transforms and editor visibility.
-Duplicates also receive matching node-derived collider entries with a unique
-model ID. Named rigid-body configurations continue to apply to each matching
-node in each model instance. Existing manual world-space collision shapes,
-physics radii, floor heights, lights, emitters and authored camera tracks are
-kept in their original units and positions. The fixed editor camera temporarily
-takes priority over both embedded cameras and authored position/lens tracks.
-Scaling a visual model does not
-automatically resize those physical dimensions. A camera inside a GLB moves
-with that whole model when embedded-camera rendering is enabled.
+## Timeline tracks
 
-## Edit layer format
+The scrub bar selects a time on release and Play/Pause previews the project.
+The time display reflects the actual displayed frame. Seeking can replay water
+and rigid-body simulation, so late times may take longer.
 
-Version 1 has an objects array. The first N rows correspond to the original N
-model entries in source order. They have source_index and an empty copy_id.
-Additional rows identify a source_index and a unique copy_id for a duplicate.
-Rows have visible and transform with translation, rotation_deg and scale arrays.
-The native loader validates the source indices, copy IDs, scale and collider
-budget. The layer adds no arbitrary asset paths.
+Read model times fills the currently selected whole model's visibility From,
+Until and animation start. Apply model times saves all three. Visibility Until
+is exclusive. Animation start offsets the existing project-wide GLB clip; this
+is not per-model clip selection, blending or IK. A node inherits its model's
+visibility window. Read effect fills an existing physics.emitters particle VFX
+track. Apply effect changes its start/end and enable state. Muting skips emission
+without renumbering tracks. The panel does not create new emitters or schedule
+water-contact events, particle-water flow, audio or subtitles.
 
-Prism 1.7 adds an optional camera object with position and target XYZ arrays,
-fov_deg and ortho_height. All four fields are required when enabled. A missing
-or null camera restores authored camera behaviour. Existing 1.6 model edit layers
-remain valid. Older app versions ignore the camera object, so use 1.7 or later
-to render a project with camera edits. Source camera and cinema keys are retained.
+## Saving, compatibility and physical scope
 
-## Validation
+The app's private imported working folder stores scene_edits.json. Save Copy
+creates a new named project folder with all original assets, external textures,
+custom shaders and this layer. Existing destination names are rejected. Reimport
+replaces the private working copy, so Save Copy before reimporting. Selection
+highlight, handles, snapshots and transient live-draft flags are preview-only.
+They are never written into a final MP4. Export starts its own clean session.
 
-SceneEditorSessionTest exercises transform history, hide/copy, undo/redo,
-serialization, source preservation, malformed layers and copy naming.
-Camera checks include mixed model/camera history, reload, authored-camera
-restore, invalid lens/direction input and failed-save rollback.
-The Android Kotlin sources are type-checked locally against Android framework
-and AndroidX dependencies. Native config tests verify transform composition,
-visibility, collision binding copies and invalid inputs. GLES image controls
-check move/hide/copy and the preview highlight. Camera image controls exercise
-the export renderer,
-verify the fixed shot replaces a GLB camera, distinguish panning and perspective
-framing, and require an exact image match after restoring the authored camera.
-Run the full native suite with
-tests/run_native_tests.sh. Device interaction and SAF provider behaviour need
-the installed APK on the phone.
+Version 1 sidecars remain readable. The optional fields nodes, camera_track,
+follow, effects and per-object timing require Prism 2.0 for their behaviour.
+Older app versions can ignore these additions and produce a different video.
+Camera capture adds optional up/near/far/aspect to camera/key objects. Objects
+continue to store source_index/copy_id/visible/transform, with optional timing.
+No arbitrary asset paths are added by the editor.
 
-CameraNavigationTest adds target/radius preservation, pole limits, view-relative
-pan, perspective/orthographic zoom, navigation bounds and saved-history checks.
+Node-derived colliders use edited node transforms. Existing manual world-space
+colliders, physics radii, floors, lights and emitter positions remain independent
+of visual resizing/movement. A dynamic body can subsequently move away from its
+edited initial placement. Static node editor scale is positive and bounded to
+0.001–1000. Whole-model transform semantics remain additive around the imported
+model origin. Camera nodes inside a whole-model edit move with that model when
+using embedded-camera rendering. Static mesh-node edits do not edit bones.
 
+## Validation and remaining limits
 
-## Help and labels in Prism 1.8.1
+EditorSuiteTest covers captured roll/lens serialization, node history, pure
+(non-persistent) drafts, model/effect/follow history, key ordering/replacement and
+invalid-state rollback, alongside the existing editor/navigation/slider tests.
+Native configuration tests cover tracks/cuts, lens/up, node identity inputs,
+model/effect timing, muting and draft isolation. The native/GLES suite exercises
+captured-view image preservation, node transforms/hiding, cached live transforms,
+tracking, camera interpolation and VFX mute through the actual renderer.
 
-Open Scene Editor / बदलाव करें. The persistent कैसे इस्तेमाल करें? / Help
-button opens a scrollable Hindi explanation for the active Models or Camera
-tab. Guidance includes the Y=1 m move example, scale values, whole-GLB scope,
-copy overlap, preview replay and Save Copy before reimporting. XYZ labels remain
-above each populated field, so the axis is visible while editing numbers.
-
-The first Apply fixed camera asks whether to replace the authored view with a
-fixed shot for the entire video. Cancel keeps the existing camera and history.
-After a fixed camera is active, its adjustments apply normally. Restore authored
-camera remains available. Discard also asks before resetting the session and
-clearing its Undo/Redo history. Default camera fields still do not capture the
-imported camera. The UI is partially bilingual, not fully localized.
-
-
-## Drag value bars in Prism 1.9.0
-
-Every model position/rotation/scale field and camera position/target/FOV/ortho
-field has a drag bar below its number. Dragging updates the draft number to
-three decimals. Tap Apply transform or Apply fixed camera to save the entire
-edit and refresh preview as one undo operation. Dragging alone does not save or
-reload physics. Apply before changing object, using other editor actions or
-closing the editor if you want to retain the draft.
-
-Bars show their current minimum and maximum. On release they recenter around
-the new value, allowing repeated small drags over a large coordinate range.
-Position and camera coordinate windows extend 5 m either side, model rotation
-90 degrees either side, scale 1 either side, camera FOV up to 88 degrees either
-side and ortho height 5 m either side, clipped to existing valid field bounds.
-Scale stays positive and orthographic values snap past the invalid 0–0.01 gap.
-A value of 0 for ortho remains perspective. Direct typing retains full numeric
-precision; no rounding is done until the bar itself is used. Invalid text
-disables that bar until a valid number is entered. Preview-time seeking still
-uses its number field and Go button.
-
-Existing camera direction and full transform validation still runs on Apply.
-A bar does not turn whole-model editing into node picking or add live transform
-gizmos. Touch handling in the scroll panel, large fonts and accessibility
-interaction still need checks on the installed phone APK.
+Android Kotlin compilation and JNI C++ syntax are checked locally. Device touch
+accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
+MediaCodec export still require the installed phone APK. Mesa image checks are
+correctness checks, not Adreno performance claims. This is an integrated basic
+editor, not a production DCC editor. Exact mesh picking, editable skin/bones,
+multi-selection, node duplication, pivot editing, arbitrary easing, camera path
+curves and full audio/animation/VFX creation tracks remain future work.

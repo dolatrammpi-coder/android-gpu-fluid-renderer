@@ -6,6 +6,7 @@
 #undef STB_IMAGE_IMPLEMENTATION
 #undef STB_IMAGE_WRITE_IMPLEMENTATION
 #include "GltfSceneRenderer.h"
+#include "json.hpp"
 #include "GltfRuntime.h"
 #include "GltfEnvironment.h"
 #include "PrismLighting.h"
@@ -81,6 +82,8 @@ struct Asset {
     std::vector<bool> waterNodes;
     GLuint wetMud = 0;
     size_t modelIndex = 0;
+    std::vector<bool> originalActive;
+    bool editorHadNodes=false;
     std::vector<GLuint> ownedTextures;
 
     void release() {
@@ -241,7 +244,7 @@ struct GltfSceneRenderer::Impl {
     glm::mat4 lightSpaceMatrix{1.0f};
     bool shadowsReady = false;
     float lastTimeSec = 0.0f;
-    int editorSelection=-1;
+    int editorSelection=-1,editorNode=-1;
     scenephysics::CoupledWaterClock coupledClock;
     bool shorelineDirty = true;
     GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
@@ -752,6 +755,7 @@ struct GltfSceneRenderer::Impl {
     }
     bool syncAssets(const ProjectConfig& cfg,float seconds) {
         const auto at=[&](size_t i){
+            if(i>=cfg.models.size())return false;
             const auto& m=cfg.models[i];
             return !m.editorHidden && seconds+1e-5f>=m.visibleFrom && seconds+1e-5f<m.visibleUntil;
         };
@@ -774,10 +778,41 @@ struct GltfSceneRenderer::Impl {
             if(assets.size()==count) return false;
             auto& asset=assets.back();
             asset.modelIndex=i;
+            for(const auto& n:asset.timeline.nodes)asset.originalActive.push_back(n.active);
             asset.ownedTextures.assign(textures.begin()+first,textures.end());
             textures.resize(first);
             if(!ok){asset.release();assets.pop_back();return false;}
         }
+        for(auto& a:assets){
+            if(a.timeline.rootTransform!=cfg.models[a.modelIndex].modelTransform)shorelineDirty=true;
+            a.timeline.rootTransform=cfg.models[a.modelIndex].modelTransform;
+        }
+        return true;
+    }
+    bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds) {
+        a.timeline.sample(std::max(0.f,seconds-cfg.models[a.modelIndex].animationStart));
+        auto& nodes=a.timeline.nodes;
+        const bool any=std::any_of(cfg.editorNodes.begin(),cfg.editorNodes.end(),[&](const EditorNodeEdit& n){return n.model==int(a.modelIndex);});
+        if(!any) {
+            if(a.editorHadNodes)for(size_t i=0;i<nodes.size();++i)nodes[i].active=a.originalActive[i];
+            a.editorHadNodes=false;return true;
+        }
+        a.editorHadNodes=true;
+        std::vector<glm::mat4> delta(nodes.size(),glm::mat4(1));
+        for(int i:a.timeline.order) {
+            auto& n=nodes[i];n.active=a.originalActive[i] && (n.parent<0 || nodes[n.parent].active);
+            const auto inherited=n.parent<0?glm::mat4(1):delta[n.parent];
+            const auto original=n.world;n.world=inherited*original;
+            for(const auto& e:cfg.editorNodes)if(e.model==int(a.modelIndex) && e.node==i) {
+                if(e.name!=n.name || n.skin>=0)return fail("Editor node identity changed or skinned mesh selected; use model mode for skinned meshes");
+                const glm::vec3 pivot(n.world[3]);
+                const auto edit=glm::translate(glm::mat4(1),pivot)*e.transform*glm::translate(glm::mat4(1),-pivot);
+                n.world=edit*n.world;n.active=n.active && e.visible;
+            }
+            if(std::fabs(glm::determinant(original))>1e-12f)delta[i]=n.world*glm::inverse(original);
+            else delta[i]=inherited;
+        }
+        for(const auto& e:cfg.editorNodes)if(e.model==int(a.modelIndex) && size_t(e.node)>=nodes.size())return fail("Editor node is missing from GLB");
         return true;
     }
     void releaseShoreline() {
@@ -1781,7 +1816,7 @@ void main() {
             glUniform4f(uniform("uWindParams"), mainWindDir.x, mainWindDir.y, mainWindDir.z, nodeWind);
             glUniform1i(uniform("uIsFoliage"), isFoliage ? 1 : 0);
             glUniform1i(uniform("uIsWater"), isWater ? 1 : 0);
-            glUniform1i(uniform("uEditorSelected"),int(asset.modelIndex)==editorSelection);
+            glUniform1i(uniform("uEditorSelected"),int(asset.modelIndex)==editorSelection && (editorNode<0 || draw.node==editorNode));
             const GLuint waveTexture=isWater ? bindWaveField(asset.modelIndex,draw.node) : 0;
             const auto line=materialWaterlines.find(surfaceKey(asset.modelIndex,draw.node));
             const auto wetLine=line==materialWaterlines.end()?glm::vec2(0):line->second;
@@ -1870,7 +1905,58 @@ void main() {
 
 GltfSceneRenderer::GltfSceneRenderer() : impl_(new Impl) {}
 GltfSceneRenderer::~GltfSceneRenderer() = default;
-void GltfSceneRenderer::selectEditorModel(int index) {impl_->editorSelection=index;}
+void GltfSceneRenderer::selectEditorModel(int index,int node) {impl_->editorSelection=index;impl_->editorNode=node;}
+void GltfSceneRenderer::editorGeometryChanged() {impl_->shorelineDirty=true;}
+bool GltfSceneRenderer::editorTarget(int model,int node,glm::vec3& out) const {
+    for(const auto& a:impl_->assets)if(int(a.modelIndex)==model) {
+        if(node<0){out=glm::vec3(a.timeline.rootTransform[3]);return true;}
+        if(size_t(node)<a.timeline.nodes.size() && a.timeline.nodes[node].active) {
+            const auto& n=a.timeline.nodes[node];out=glm::vec3(n.world[3]);
+            if(n.mesh>=0) {
+                glm::vec3 lo(1e30f),hi(-1e30f);
+                for(const auto& p:a.meshes[n.mesh])for(int c=0;c<8;c++) {
+                    auto world=glm::vec3(n.world*glm::vec4(c&1?p.maxBounds.x:p.minBounds.x,c&2?p.maxBounds.y:p.minBounds.y,c&4?p.maxBounds.z:p.minBounds.z,1));
+                    lo=glm::min(lo,world);hi=glm::max(hi,world);
+                }
+                if(!a.meshes[n.mesh].empty())out=(lo+hi)*.5f;
+            }
+            return true;
+        }
+    }
+    return false;
+}
+std::string GltfSceneRenderer::editorCatalog(const glm::mat4& view,const glm::mat4& projection) const {
+    using json=nlohmann::json;json result=json::array();const auto vp=projection*view;
+    auto screen=[&](glm::vec3 p){const auto clip=vp*glm::vec4(p,1);if(std::fabs(clip.w)<1e-6f)return glm::vec3(0,0,2);return glm::vec3(clip)/clip.w;};
+    for(const auto& a:impl_->assets)for(size_t i=0;i<a.timeline.nodes.size();++i) {
+        const auto& n=a.timeline.nodes[i];if(!a.originalActive[i] || n.mesh<0 || a.meshes[n.mesh].empty())continue;
+        glm::vec3 lower(1e30f),upper(-1e30f);
+        for(const auto& primitive:a.meshes[n.mesh])for(int corner=0;corner<8;corner++) {
+            const auto local=glm::vec3(corner&1?primitive.maxBounds.x:primitive.minBounds.x,
+                corner&2?primitive.maxBounds.y:primitive.minBounds.y,corner&4?primitive.maxBounds.z:primitive.minBounds.z);
+            const auto world=glm::vec3(n.world*glm::vec4(local,1));lower=glm::min(lower,world);upper=glm::max(upper,world);
+        }
+        const auto center=(lower+upper)*.5f;const auto point=screen(center);
+        if(!std::isfinite(point.x))continue;
+        glm::vec2 lo(1e20),hi(-1e20);
+        for(int corner=0;corner<8;corner++) {
+            auto p=screen({corner&1?upper.x:lower.x,corner&2?upper.y:lower.y,corner&4?upper.z:lower.z});
+            if(std::isfinite(p.x)&&std::isfinite(p.y)){lo=glm::min(lo,glm::vec2(p));hi=glm::max(hi,glm::vec2(p));}
+        }
+        auto vector=[](glm::vec3 v){return json::array({v.x,v.y,v.z});};
+        json axes=json::array();for(int axis=0;axis<3;axis++){glm::vec3 offset(0);offset[axis]=1;axes.push_back(vector(screen(center+offset)));}
+        auto handles=[&](glm::vec3 pivot) {
+            json values=json::array();for(int axis=0;axis<3;axis++){glm::vec3 offset(0);offset[axis]=1;values.push_back(vector(screen(pivot+offset)));}return values;
+        };
+        const auto nodePivot=glm::vec3(n.world[3]),modelPivot=glm::vec3(a.timeline.rootTransform[3]);
+        if(result.size()>=4096)return result.dump();
+        result.push_back({{"model",a.modelIndex},{"node",i},{"name",n.name},{"editable",n.skin<0},{"visible",n.active && point.z>=-1 && point.z<=1},
+            {"center",vector(center)},{"screen",vector(point)},{"axes",axes},
+            {"handle_screen",vector(screen(nodePivot))},{"handle_axes",handles(nodePivot)},
+            {"model_screen",vector(screen(modelPivot))},{"model_axes",handles(modelPivot)},{"bounds",{lo.x,lo.y,hi.x,hi.y}}});
+    }
+    return result.dump();
+}
 
 bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     release();
@@ -1943,13 +2029,12 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     }
     // Animated authored contacts also use this fixed clock, so a short entry
     // between export frames cannot be missed or have its impact speed changed.
-    const bool coupled=impl_->natural && (!cfg.rigidBodies.empty() || !cfg.staticColliders.empty());
+    const bool coupled=!cfg.editorLive && impl_->natural && (!cfg.rigidBodies.empty() || !cfg.staticColliders.empty());
     if(coupled) {
         if(!impl_->coupledClock.advance(seconds,[&](float time,float previous) {
             impl_->lastTimeSec=time;
             if(!impl_->syncAssets(cfg,time))return false;
-            for(auto& asset:impl_->assets)
-                asset.timeline.sample(std::max(0.f,time-cfg.models[asset.modelIndex].animationStart));
+            for(auto& asset:impl_->assets)if(!impl_->sampleEdits(cfg,asset,time))return false;
             if(!impl_->updateShoreline())return false;
             const auto surfaces=impl_->waterSurfaces();
             std::vector<scenephysics::StaticCollider> colliders;
@@ -1970,8 +2055,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     const float previousTime=impl_->lastTimeSec;
     impl_->lastTimeSec=seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
-    for(auto& asset:impl_->assets)
-        asset.timeline.sample(std::max(0.f,seconds-cfg.models[asset.modelIndex].animationStart));
+    for(auto& asset:impl_->assets)if(!impl_->sampleEdits(cfg,asset,seconds))return false;
     const bool rebuildWaves=impl_->shorelineDirty;
     if(!impl_->updateShoreline())return false;
     const auto surfaces=impl_->waterSurfaces();
@@ -1981,7 +2065,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     // local clock ahead of the common water clock.
     const float physicsTime=coupled?scenephysics::SurfaceWaveGrid::ticks(seconds)/120.f:seconds;
     impl_->physics.beginFrame(physicsTime);
-    for(auto& asset:impl_->assets)
+    if(!cfg.editorLive)for(auto& asset:impl_->assets)
         impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,physicsTime,
             [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders);
     if(!coupled)impl_->updateWaterImpacts(cfg,seconds,previousTime);

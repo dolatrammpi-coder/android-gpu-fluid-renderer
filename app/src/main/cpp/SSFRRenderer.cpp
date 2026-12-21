@@ -1,4 +1,5 @@
 #include "SSFRRenderer.h"
+#include "json.hpp"
 #include "ShaderUtils.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -136,12 +137,42 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
     cfg.evaluateCamera(timeSec,camPos,camTarget,fovDeg,&ortho);
     const float autoFocusDist = std::max(0.1f, glm::length(camTarget - camPos));
 
-    glm::mat4 view = glm::lookAt(camPos, camTarget, glm::vec3(0.0f, 1.0f, 0.0f));
-    const float aspect=float(width_)/float(height_);
+    const auto shot=cfg.editorShot(timeSec);
+    if(cfg.editorCameraEnabled && cfg.editorFollowModel>=0) {
+        glm::vec3 follow;
+        if(scene.editorTarget(cfg.editorFollowModel,cfg.editorFollowNode,follow)) {
+            const auto delta=follow-camTarget;camPos+=delta;camTarget=follow;
+        }
+    }
+    auto up=cfg.editorCameraEnabled?shot.up:glm::vec3(0,1,0);
+    auto direction=camTarget-camPos;
+    if(glm::length(direction)<.001f)direction={0,0,-1};
+    if(glm::length(glm::cross(direction,up))<.0001f)up=std::fabs(direction.z)<.5f?glm::vec3(0,0,1):glm::vec3(1,0,0);
+    glm::mat4 view = glm::lookAt(camPos,camPos+direction,up);
+    const float aspect=cfg.editorCameraEnabled && shot.aspect>0?shot.aspect:float(width_)/float(height_);
+    const float nearClip=cfg.editorCameraEnabled?shot.nearClip:(ortho>0?.0005f:.05f);
+    const float farClip=cfg.editorCameraEnabled?shot.farClip:200.f;
     glm::mat4 proj=ortho>0
-        ?glm::ortho(-ortho*aspect*.5f,ortho*aspect*.5f,-ortho*.5f,ortho*.5f,.0005f,200.f)
-        :glm::perspective(glm::radians(fovDeg),aspect,.05f,200.f);
-    if (cfg.useEmbeddedCamera) scene.getCamera(float(width_) / float(height_), view, proj, camPos);
+        ?glm::ortho(-ortho*aspect*.5f,ortho*aspect*.5f,-ortho*.5f,ortho*.5f,nearClip,farClip)
+        :glm::perspective(glm::radians(fovDeg),aspect,nearClip,farClip);
+    if(cfg.useEmbeddedCamera)scene.getCamera(float(width_)/float(height_),view,proj,camPos);
+    if(!cfg.offline && cfg.editorInspect) {
+        using json=nlohmann::json;
+        const auto inverse=glm::inverse(view);const auto forward=-glm::normalize(glm::vec3(inverse[2]));
+        const auto origin=glm::vec3(inverse[3]);const auto target=origin+forward*std::max(1.f,glm::length(camTarget-camPos));
+        const bool orthographic=std::fabs(proj[3][3]-1)<1e-5f;
+        float near=orthographic?(proj[3][2]+1)/proj[2][2]:proj[3][2]/(proj[2][2]-1);
+        float far=orthographic?(proj[3][2]-1)/proj[2][2]:proj[3][2]/(proj[2][2]+1);
+        if(!std::isfinite(far))far=10000;
+        auto v=[](glm::vec3 p){return json::array({p.x,p.y,p.z});};
+        json models=json::array(),effects=json::array();
+        for(size_t i=0;i<cfg.models.size();++i){const auto& m=cfg.models[i];models.push_back({{"index",i},{"from",m.visibleFrom},{"until",m.visibleUntil},{"animation_start",m.animationStart}});}
+        for(size_t i=0;i<cfg.particleEmitters.size();++i){const auto& e=cfg.particleEmitters[i];effects.push_back({{"index",i},{"type",e.type},{"from",e.startTime},{"until",e.endTime},{"enabled",e.count>0}});}
+        editorSnapshot_=json({{"models",models},{"effects",effects},{"camera",{{"position",v(origin)},{"target",v(target)},
+            {"up",v(glm::normalize(glm::vec3(inverse[1])))},{"fov_deg",orthographic?42.f:glm::degrees(2*std::atan(1/proj[1][1]))},
+            {"ortho_height",orthographic?2/proj[1][1]:0},{"near",std::max(.00001f,near)},{"far",far},
+            {"aspect",proj[1][1]/proj[0][0]}}}, {"nodes",json::parse(scene.editorCatalog(view,proj))}}).dump();
+    }
     const glm::mat4 originalProj = proj;
     // Allocate refraction targets only for loaded river meshes.
     const bool river = scene.hasRiver();

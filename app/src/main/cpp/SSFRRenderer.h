@@ -12,6 +12,7 @@ public:
     bool renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
                      int frameIdx, float timeSec, GLuint targetFbo = 0);
     void release();
+    std::string editorSnapshot() const {return editorSnapshot_;}
     // CPU submission duration; this is not a hardware GPU timer query.
     float getLastGpuMs() const { return lastGpuMs_; }
     const std::string& getLastError() const { return lastError_; }
@@ -46,5 +47,5 @@ private:
 
     float lastGpuMs_ = 0.0f;
     bool fluidEnabled_ = false;
-    std::string lastError_;
+    std::string lastError_,editorSnapshot_;
 };

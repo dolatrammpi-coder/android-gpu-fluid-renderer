@@ -1,0 +1,83 @@
+package com.shivakashyap.prismrender
+
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import org.json.JSONObject
+import org.json.JSONArray
+import java.io.File
+
+class EditorSuiteTest {
+    @get:Rule val temp=TemporaryFolder()
+    private fun session():SceneEditorSession {
+        val root=temp.newFolder();File(root,"project.json").writeText("""{"version":1,"renderAsset":"scene.glb"}""")
+        return SceneEditorSession(root)
+    }
+    @Test fun draftIsPureAndNodeUndoIsAtomic() {
+        val s=session();val initial=s.serialize();s.selectedNode=3;s.selectedNodeName="Train"
+        val draft=s.draft(listOf(1.0,2.0,3.0),listOf(0.0,90.0,0.0),listOf(2.0,2.0,2.0))
+        assertEquals(3,JSONObject(draft).getJSONArray("nodes").getJSONObject(0).getInt("node"))
+        assertEquals(initial,s.serialize());assertFalse(s.canUndo);assertFalse(File(s.root,"scene_edits.json").exists())
+        s.toggleVisibility();assertFalse(s.selectedEntry.visible);s.undo();assertEquals(initial,s.serialize())
+        s.apply(listOf(1.0,2.0,3.0),listOf(0.0,90.0,0.0),listOf(2.0,2.0,2.0))
+        s.toggleVisibility();s.undo();assertTrue(s.selectedEntry.visible);assertEquals(1.0,s.selectedEntry.position[0],0.0)
+        val reopened=SceneEditorSession(s.root);reopened.selectedNode=3
+        assertEquals(s.selectedEntry,reopened.selectedEntry)
+        s.undo();assertEquals(initial,s.serialize())
+    }
+    @Test fun cameraCaptureRetainsRollAndLensAndPanUsesViewAxes() {
+        val c=SceneEditorSession.Camera(listOf(0.0,0.0,10.0),listOf(0.0,0.0,0.0),50.0,0.0,
+            up=listOf(1.0,0.0,0.0),near=.01,far=1000.0,aspect=.5625)
+        assertEquals(c,SceneEditorSession.Camera.fromJson(c.json()))
+        val p=CameraNavigation.pan(c,.05,0.0)
+        assertEquals(-.5,p.position[1],1e-9);assertEquals(c.up,p.up)
+    }
+    @Test fun cameraKeysSortedReplacedAndFixedCameraRestoresTrackByUndo() {
+        val s=session();val c=SceneEditorSession.Camera()
+        s.setCameraKey(1.0,c,true);s.setCameraKey(0.0,c.copy(fovDeg=60.0),false)
+        s.setCameraKey(1.0,c.copy(fovDeg=80.0),false)
+        var keys=s.extra.getJSONArray("camera_track")
+        assertEquals(2,keys.length());assertEquals(0.0,keys.getJSONObject(0).getDouble("time"),0.0)
+        assertEquals(80.0,keys.getJSONObject(1).getDouble("fov_deg"),0.0)
+        s.applyCamera(c);assertFalse(s.hasCameraTrack);s.undo();assertTrue(s.hasCameraTrack)
+        s.removeCameraKey(0.0);assertEquals(1,s.extra.getJSONArray("camera_track").length())
+        s.restoreAuthoredCamera();assertFalse(s.hasCameraTrack);s.undo();assertTrue(s.hasCameraTrack)
+    }
+    @Test fun modelEffectsAndFollowShareSaveAndDiscard() {
+        val s=session();val before=s.serialize()
+        s.setTiming(SceneEditorSession.Timing(.2,1.5,.4))
+        s.editExtra {it.put("effects",JSONArray().put(JSONObject().put("index",0).put("from",.1).put("until",1.0).put("enabled",false)))}
+        s.follow(SceneEditorSession.Camera(),0,3)
+        val reopened=SceneEditorSession(s.root)
+        assertEquals(.2,reopened.entries[0].timing!!.from,0.0)
+        assertEquals(3,reopened.extra.getJSONObject("follow").getInt("node"))
+        s.undo();assertFalse(s.extra.has("follow"));assertTrue(s.extra.has("effects"))
+        s.discardSession();assertEquals(before,s.serialize())
+    }
+    @Test fun invalidExtrasAndDraftNeverModifyPersistedState() {
+        val s=session();s.applyCamera(SceneEditorSession.Camera());val before=s.serialize()
+        val bytes=File(s.root,"scene_edits.json").readText()
+        for(bad in listOf("""{"follow":{"model":10,"node":0}}""",
+            """{"camera_track":[{"time":-1,"position":[0,1,2],"target":[0,0,0],"fov_deg":40,"ortho_height":0}]}""",
+            """{"effects":[{"index":0,"from":2,"until":1}]}""")) {
+            try {s.editExtra {doc ->val input=JSONObject(bad);input.keys().forEach {doc.put(it,input.get(it))}};fail("Accepted invalid edit")}
+            catch(expected:IllegalArgumentException){}
+            assertEquals(before,s.serialize());assertEquals(bytes,File(s.root,"scene_edits.json").readText())
+        }
+        try {s.draft(listOf(0.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(0.0,1.0,1.0));fail("Invalid draft scale")}
+        catch(expected:IllegalArgumentException){}
+        assertEquals(bytes,File(s.root,"scene_edits.json").readText())
+    }
+    @Test fun oversizedLayerRollsBackBeforeWritingAnUnreadableProject() {
+        val s=session();s.applyCamera(SceneEditorSession.Camera());val before=s.serialize()
+        val row=JSONObject().put("model",0).put("name","n".repeat(4000)).put("visible",true)
+            .put("transform",JSONObject().put("translation",JSONArray(listOf(0,0,0))).put("rotation_deg",JSONArray(listOf(0,0,0))).put("scale",JSONArray(listOf(1,1,1))))
+        try {
+            s.editExtra {doc ->doc.put("nodes",JSONArray().apply {repeat(1280){put(JSONObject(row.toString()).put("node",it))}})}
+            fail("Oversized edit layer accepted")
+        } catch(expected:IllegalArgumentException) {assertTrue(expected.message!!.contains("4 MiB"))}
+        assertEquals(before,s.serialize());assertEquals(before,File(s.root,"scene_edits.json").readText())
+    }
+
+}

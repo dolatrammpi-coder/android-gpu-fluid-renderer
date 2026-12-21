@@ -32,7 +32,9 @@ static Run simulate(int fps,bool feedback=true,bool reverse=false,bool jump=fals
                     auto v=grid.sample(p);
                     w.level=w.displacement=v.x;
                     w.normal=glm::normalize(glm::vec3(-v.y,1,-v.z));
-                    w.velocity.y=grid.verticalVelocity(p);
+                    const auto flow=grid.horizontalVelocity(p);
+                    w.waveVelocity={flow.x,grid.verticalVelocity(p),flow.y};
+                    w.velocity=w.waveVelocity;
                 }
                 return w;
             },{wall});
@@ -74,5 +76,9 @@ int main() {
     assert(jumped.tilt==ref.tilt && jumped.peak==ref.peak);
     const auto settled=simulate(30,true,false,false,24);
     assert(settled.peak<.201f);
+    for(const auto& pose:settled.pose) {
+        assert(std::fabs(pose[3].x)<2.8f && std::fabs(pose[3].z)<2);
+        assert(std::fabs(pose[3].y)<.35f);
+    }
     std::cout<<"PASS: shared wave feedback, reflected-pulse response, model order, duplicate and jump, 24/30/60/120/240 FPS"<<std::endl;
 }

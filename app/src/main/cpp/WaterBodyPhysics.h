@@ -42,7 +42,39 @@ struct WaterBodySample {
     glm::vec3 velocity{0};
     glm::vec3 normal{0, 1, 0};
     float displacement = 0;
+    glm::vec3 waveVelocity{0}; // orbital component, excluding the steady current
 };
+
+// Fit a local water plane across the actual horizontal body footprint.
+// This treats waves from every direction equally and averages sub-body ripples.
+template<class Sampler>
+WaterBodySample sampleWaterFootprint(const RigidBodyConfig& body,glm::vec3 position,
+    glm::quat rotation,float seconds,Sampler sample) {
+    auto center=sample(position,seconds);
+    if(!body.waveFollow || !center.wet)return center;
+    glm::vec3 axis3=rotation*body.collisionAxis;
+    glm::vec2 axis(axis3.x,axis3.z);
+    if(glm::length(axis)<.1f)axis={1,0};else axis=glm::normalize(axis);
+    const glm::vec2 across(-axis.y,axis.x);
+    const float length=std::max(body.radius*.65f,body.collisionHalfLength);
+    const float width=std::max(.04f,body.collisionRadius>0?body.collisionRadius:body.radius*.65f);
+    const glm::vec2 arms[]={axis*length,across*width};
+    float level=center.level*2, displacement=center.displacement*2,weight=2;
+    auto velocity=center.velocity*2.f,orbital=center.waveVelocity*2.f;
+    auto slope=-glm::vec2(center.normal.x,center.normal.z)/std::max(.35f,center.normal.y);
+    for(auto arm:arms) {
+        const glm::vec3 offset(arm.x,0,arm.y);
+        const auto a=sample(position-offset,seconds),b=sample(position+offset,seconds);
+        if(!a.wet || !b.wet)continue;
+        level+=a.level+b.level;displacement+=a.displacement+b.displacement;
+        velocity+=a.velocity+b.velocity;orbital+=a.waveVelocity+b.waveVelocity;weight+=2;
+        slope+=arm*((.5f*(b.level-a.level)-glm::dot(slope,arm))/glm::dot(arm,arm));
+    }
+    center.level=level/weight;center.displacement=displacement/weight;
+    center.velocity=velocity/weight;center.waveVelocity=orbital/weight;
+    center.normal=glm::normalize(glm::vec3(-slope.x,1,-slope.y));
+    return center;
+}
 
 // Exact submerged volume fraction of a sphere under a horizontal water plane.
 inline float submergedSphereFraction(float centerY, float radius, float level) {

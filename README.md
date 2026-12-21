@@ -208,3 +208,9 @@ horizontal pressure on a shared 120 Hz clock.
 adds vertical surface displacement in Prism 1.4.0. Generate the direct phone
 project with tests/generate_reflected_wave_test.py and compare the full-width
 wall, open proxy, receiver response and flat geometry controls.
+
+
+[Wall optics and directional ripple response](docs/water_optics_and_ripple_response.md)
+describes Prism 1.5.0. Depth-validated reflection and refraction reduce wall-edge
+artifacts. Floating bodies sample wave velocity and a two-axis footprint for
+incoming and reflected ripples.

@@ -1039,6 +1039,8 @@ struct GltfSceneRenderer::Impl {
             impactSlope+=glm::vec2(field.y,field.z);
             wave.verticalVelocity+=patch->field.verticalVelocity(point);
         }
+        glm::vec2 orbital(0);
+        if(patch)orbital=patch->field.horizontalVelocity(point);
         int count = 0;
         for (auto hit = waterImpacts.rbegin(); hit != waterImpacts.rend() && count < 4 && !patch; ++hit) {
             if (hit->model != selected->model || hit->node != selected->node || seconds < hit->time) continue;
@@ -1056,7 +1058,8 @@ struct GltfSceneRenderer::Impl {
         wave.slope += impactSlope / std::max(1.0f, glm::length(impactSlope) * 1.5f);
         result.displacement = wave.height * coverage;
         result.level = selected->level + result.displacement;
-        result.velocity = glm::vec3(velocity.x, wave.verticalVelocity * coverage, velocity.z);
+        result.waveVelocity=glm::vec3(orbital.x,wave.verticalVelocity,orbital.y)*coverage;
+        result.velocity=velocity+result.waveVelocity;
         result.normal = glm::normalize(glm::vec3(-wave.slope.x * coverage, 1, -wave.slope.y * coverage));
         return result;
     }

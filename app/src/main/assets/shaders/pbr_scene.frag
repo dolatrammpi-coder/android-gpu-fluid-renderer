@@ -185,28 +185,88 @@ float foamNoise(vec2 p) {
     return mix(mix(foamHash(i),foamHash(i+vec2(1,0)),f.x),
                mix(foamHash(i+vec2(0,1)),foamHash(i+vec2(1,1)),f.x),f.y);
 }
+// PRISM_WATER_OPTICS_BEGIN
 float bankDepth(vec2 uv) {
     float z=textureLod(uBankDepth,uv,0.0).r;
     vec4 p=uInvProj*vec4(uv*2.0-1.0,z*2.0-1.0,1);
     return -p.z/max(p.w,1e-6);
 }
-vec3 riverReflection(vec3 origin, vec3 ray, vec3 sky) {
-    if(uPro==0) return sky;
-    float stride=0.04;
-    for(int i=0;i<24;++i) {
-        origin+=ray*stride;
-        vec4 clip=uProjection*vec4(origin,1);
-        if(clip.w<=0.0 || abs(clip.z)>clip.w) break;
-        vec2 uv=clip.xy/clip.w*0.5+0.5;
-        float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
-        if(edge<=0.0) break;
-        float hit=-origin.z-bankDepth(uv);
-        if(hit>0.0 && hit<stride+0.04)
-            return mix(sky,textureLod(uBankColor,uv,0.0).rgb,smoothstep(0.0,0.08,edge));
-        stride*=1.22;
-    }
-    return sky;
+bool waterProject(vec3 p,out vec2 uv) {
+    vec4 clip=uProjection*vec4(p,1);
+    uv=clip.xy/max(clip.w,1e-6)*.5+.5;
+    vec2 border=1.5/vec2(textureSize(uBankDepth,0));
+    return clip.w>0.0 && abs(clip.z)<clip.w &&
+        all(greaterThan(uv,border)) && all(lessThan(uv,1.0-border));
 }
+// A hit needs a front-to-back depth crossing, then a refined location.
+// Reject rays that start inside opaque geometry instead of reflecting self hits.
+vec3 waterTrace(vec3 origin,vec3 ray) {
+    float previous=0.025,stepSize=.035;
+    vec2 uv;
+    vec3 start=origin+ray*previous;
+    if(!waterProject(start,uv))return vec3(0);
+    float before=-start.z-bankDepth(uv);
+    if(before>-.002)return vec3(0);
+    for(int i=0;i<40;++i) {
+        float distance=previous+stepSize;
+        vec3 point=origin+ray*distance;
+        if(!waterProject(point,uv))break;
+        float after=-point.z-bankDepth(uv);
+        if(after>=0.0 && before<0.0) {
+            float lo=previous,hi=distance;
+            for(int j=0;j<6;++j) {
+                float mid=(lo+hi)*.5;
+                vec3 q=origin+ray*mid;
+                vec2 at;
+                if(!waterProject(q,at))return vec3(0);
+                if(-q.z-bankDepth(at)>=0.0)hi=mid;else lo=mid;
+            }
+            vec3 q=origin+ray*hi;
+            waterProject(q,uv);
+            float gap=-q.z-bankDepth(uv);
+            float tolerance=.025+.003*hi;
+            float valid=1.0-smoothstep(tolerance,tolerance*2.0,abs(gap));
+            valid*=1.0-smoothstep(.995,1.0,textureLod(uBankDepth,uv,0.0).r);
+            float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+            return vec3(uv,valid*smoothstep(.015,.08,edge));
+        }
+        before=after;previous=distance;
+        stepSize=min(.35,stepSize*1.12);
+    }
+    return vec3(0);
+}
+vec3 riverReflection(vec3 origin,vec3 ray,vec3 sky) {
+    if(uPro==0)return sky;
+    vec3 hit=waterTrace(origin,normalize(ray));
+    return mix(sky,textureLod(uBankColor,hit.xy,0.0).rgb,hit.z);
+}
+// Compare scene depth with the water plane at the CANDIDATE pixel. Using the
+// original pixel depth makes above-water walls leak into refracted pixels.
+float waterGap(vec2 uv,vec3 eye,vec3 planeNormal) {
+    vec4 a=uInvProj*vec4(uv*2.0-1.0,-1,1);
+    vec4 b=uInvProj*vec4(uv*2.0-1.0,1,1);
+    vec3 nearPoint=a.xyz/a.w,dir=b.xyz/b.w-nearPoint;
+    float denom=dot(planeNormal,dir);
+    if(abs(denom)<1e-6)return 0.0;
+    vec3 water=nearPoint+dir*(dot(planeNormal,eye-nearPoint)/denom);
+    return bankDepth(uv)+water.z;
+}
+vec2 waterRefractUV(vec2 uv,vec2 offset,vec3 eye,vec3 planeNormal) {
+    vec2 pixel=1.0/vec2(textureSize(uBankDepth,0));
+    vec2 target=clamp(uv+offset,pixel,1.0-pixel);
+    // Smoothly shorten offsets before they sample a foreground silhouette.
+    float lo=0.0,hi=1.0;
+    if(waterGap(target,eye,planeNormal)<.02) {
+        for(int i=0;i<5;++i) {
+            float mid=(lo+hi)*.5;
+            if(waterGap(mix(uv,target,mid),eye,planeNormal)>.02)lo=mid;else hi=mid;
+        }
+        target=mix(uv,target,lo);
+    }
+    float confidence=smoothstep(.005,.06,max(0.0,waterGap(target,eye,planeNormal)));
+    return mix(uv,target,confidence);
+}
+// PRISM_WATER_OPTICS_END
 // PRISM_WAVE_KERNELS_BEGIN
 vec2 prismCurrentCoordinates(vec2 point, float seconds) {
     float speed = length(uWaterCurrentVelocity);
@@ -542,6 +602,7 @@ void main() {
             float drift = sin(dot(wp, alongBank) * 2.7 - t * 2.1);
             slope = mix(slope, slope * 0.42 + acrossBank * (0.026 * drift), band);
         }
+        if(uNatural!=0)slope*=.08;
         // Sum signed wave heights and their radial derivatives before shading.
         // Crests reinforce crests and cancel troughs in the overlap region.
         float impactHeight = 0.0;
@@ -643,8 +704,9 @@ void main() {
             thickness = max(0.0, thickness + (uDisplaceWater!=0 ? 0.0 : (impactHeight + swell.x)*waveCoverage) / max(V.y, 0.25));
             if (uFitShoreline != 0) thickness = min(thickness, shoreDepth / max(V.y, 0.25));
             vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
-            if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);
-            vec3 transmitted=textureLod(uBankColor,uv+offset,0.0).rgb;
+            vec3 eyePlane=mat3(uView)*vec3(0,1,0);
+            vec2 refractedUV=waterRefractUV(uv,offset,eye,eyePlane);
+            vec3 transmitted=textureLod(uBankColor,refractedUV,0.0).rgb;
             vec3 attenuation=exp(-vec3(0.82,0.32,0.23)*thickness);
             vec3 scatter=vec3(0.012,0.12,0.14)*(0.4+0.6*wNl)*(1.0-0.65*shadow);
             vec3 reflected=riverReflection(eye,mat3(uView)*reflect(-V,waterN),skyRefl);

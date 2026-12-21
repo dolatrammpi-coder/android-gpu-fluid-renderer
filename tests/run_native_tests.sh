@@ -26,6 +26,10 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/surface_wave_grid_test.cpp -o "$RENDERE
 "$RENDERER_TEST_BUILD/surface_wave_grid_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/coupled_water_test.cpp -o "$RENDERER_TEST_BUILD/coupled_water_test"
 "$RENDERER_TEST_BUILD/coupled_water_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/directional_ripple_test.cpp -o "$RENDERER_TEST_BUILD/directional_ripple_test"
+"$RENDERER_TEST_BUILD/directional_ripple_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_optics_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_optics_gles"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_optics_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_surface_mesh_test.cpp -o "$RENDERER_TEST_BUILD/water_surface_mesh_test"
 "$RENDERER_TEST_BUILD/water_surface_mesh_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_surface_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_surface_gles"
@@ -349,4 +353,22 @@ for frame in range(1,6):
 assert maximum["open"]>100 and maximum["flat"]>30 and maximum["no_response"]>5,maximum
 print("PASS: single-pulse reflection, receiver response and geometry controls",maximum)
 PYRETURNSURFACE
+# Before the source moves, only water shading changes in this wall ROI.
+PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+  "$RENDERER_TEST_BUILD/wave_return/closed" "$RENDERER_TEST_BUILD/calm_wall" 0 .2 .4
+python3 - "$RENDERER_TEST_BUILD" <<'PYCALMWALL'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+def image(i):
+    return (root/f"calm_wall_{i}.ppm").read_bytes().split(b"\n",3)[3]
+a=image(0)
+for frame in (1,2):
+    b=image(frame)
+    values=[max(abs(a[i+j]-b[i+j]) for j in range(3))
+            for y in range(125,185) for x in range(112,175) for i in [3*(y*180+x)]]
+    flicker=sum(v>=4 for v in values)
+    assert flicker<100,("Calm water wall-reflection instability",frame,flicker)
+print("PASS: calm-water reflection stability near the wall")
+PYCALMWALL
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

@@ -159,29 +159,13 @@ public:
                     const double end = ticks.first + s * PhysicsTicks::step;
                     const float h = float(end - std::max(end - PhysicsTicks::step, double(rbCfg.detachAt)));
                     if (h <= 0) continue;
-                    auto water = rbCfg.buoyancyEnabled && sampleWater
-                        ? sampleWater(st.position, float(end)) : WaterBodySample{};
-                    // Fit the along-body gradient across the wet footprint.
-                    // Short waves under a single grid cell should not snap a long log.
-                    if(sampleWater && water.wet && rbCfg.collisionHalfLength>.05f && rbCfg.waveFollow) {
-                        const auto arm=st.rotation*rbCfg.collisionAxis*rbCfg.collisionHalfLength;
-                        const auto a=sampleWater(st.position-arm,float(end));
-                        const auto b=sampleWater(st.position+arm,float(end));
-                        if(a.wet && b.wet) {
-                            const glm::vec2 axis(arm.x,arm.z);
-                            const float span2=glm::dot(axis,axis);
-                            if(span2>.0025f) {
-                                auto slope=-glm::vec2(water.normal.x,water.normal.z)/std::max(.35f,water.normal.y);
-                                const float change=(b.level-a.level)*.5f;
-                                slope+=axis*((change-glm::dot(slope,axis))/span2);
-                                water.normal=glm::normalize(glm::vec3(-slope.x,1,-slope.y));
-                            }
-                        }
-                    }
+                    auto water=rbCfg.buoyancyEnabled && sampleWater
+                        ?sampleWaterFootprint(rbCfg,st.position,st.rotation,float(end),sampleWater):WaterBodySample{};
                     const auto surfaceBefore = water;
                     if (!rbCfg.waveFollow) {
                         water.level -= water.displacement;
                         water.normal = glm::vec3(0, 1, 0);
+                        water.velocity-=water.waveVelocity;
                         water.velocity.y = 0;
                     }
                     const auto previousPosition = st.position;

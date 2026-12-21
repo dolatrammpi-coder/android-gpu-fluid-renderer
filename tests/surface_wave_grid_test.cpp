@@ -42,6 +42,7 @@ int main() {
         auto g=make({wall()},{.3f,0},n);
         g.advance(.8f,{{{-.08f,0},{},.38f,1,.05f,false}});
         assert(energy(g,{-.25f,0})>0 && energy(g,{.15f,0})==0);
+        assert(glm::length(g.horizontalVelocity({.15f,0}))==0);
     }
     // A fractional impact discovered between 120 FPS samples must survive.
     auto fractional=make({});
@@ -63,6 +64,10 @@ int main() {
         for(int f=0;f<=fps*2;++f)g.advance(float(f)/fps,wakes);
         assert(!g.advance(2,wakes));
         for(int i=0;i<g.size.x*g.size.y;++i)assert(g.sample(i)==reference.sample(i));
+        for(glm::vec2 point:std::vector<glm::vec2>{{-.5f,0},{.2f,1},{1,0}}) {
+            assert(g.horizontalVelocity(point)==reference.horizontalVelocity(point));
+            assert(g.verticalVelocity(point)==reference.verticalVelocity(point));
+        }
         g.advance(0,{});assert(energy(g,{-.5f,0})==0);
         g.advance(2,wakes);assert(g.sample(glm::vec2(-.5f,0))==reference.sample(glm::vec2(-.5f,0)));
     }

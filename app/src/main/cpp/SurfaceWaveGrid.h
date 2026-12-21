@@ -9,7 +9,7 @@ namespace scenephysics {
 // flux. Missing faces model impermeable boundaries (zero normal derivative).
 class SurfaceWaveGrid {
     struct Cell {
-        float h=0, v=0, foam=0;
+        float h=0, v=0, foam=0, ux=0, uz=0;
     };
     struct Face {
         int left, right, down, up;
@@ -45,6 +45,12 @@ class SurfaceWaveGrid {
             b.v=(a.v+accel)*f.loss;
             b.h=(a.h+b.v)*.9985f;
             b.foam=a.foam*.984f;
+            // Integrate the horizontal parcel acceleration from the same
+            // pressure gradient that transports the height disturbance.
+            b.ux=(f.left==i || f.right==i)?0.f:
+                (a.ux-9.81f*dt*(cells[f.right].h-cells[f.left].h)/spacing.x*.5f)*f.loss;
+            b.uz=(f.down==i || f.up==i)?0.f:
+                (a.uz-9.81f*dt*(cells[f.up].h-cells[f.down].h)/spacing.y*.5f)*f.loss;
         }
         const float ax=std::fabs(drift.x), az=std::fabs(drift.y);
         if (ax+az<1e-7f) {cells.swap(next);return;}
@@ -55,7 +61,9 @@ class SurfaceWaveGrid {
             const auto& b=next[i];
             cells[i]={b.h+ax*(x.h-b.h)+az*(z.h-b.h),
                       b.v+ax*(x.v-b.v)+az*(z.v-b.v),
-                      b.foam+ax*(x.foam-b.foam)+az*(z.foam-b.foam)};
+                      b.foam+ax*(x.foam-b.foam)+az*(z.foam-b.foam),
+                      b.ux+ax*(x.ux-b.ux)+az*(z.ux-b.ux),
+                      b.uz+ax*(x.uz-b.uz)+az*(z.uz-b.uz)};
         }
     }
 public:
@@ -195,7 +203,7 @@ public:
             if(!sleeping)propagate();
             if(tick-lastSource>720 && tick%120==0 && !sleeping) {
                 float energy=0;
-                for(int i:open)energy=std::max(energy,std::fabs(cells[i].h)+std::fabs(cells[i].v)*120+cells[i].foam);
+                for(int i:open)energy=std::max(energy,std::fabs(cells[i].h)+std::fabs(cells[i].v)*120+cells[i].foam+std::fabs(cells[i].ux)+std::fabs(cells[i].uz));
                 if(energy<.0001f) {
                     std::fill(cells.begin(),cells.end(),Cell{});sleeping=true;
                 }
@@ -224,6 +232,11 @@ public:
     glm::vec4 sample(glm::vec2 p) const {
         if(!contains(p))return glm::vec4(0);
         return interpolate(p,[&](int i){return sample(i);});
+    }
+    glm::vec2 horizontalVelocity(glm::vec2 p) const {
+        if(!contains(p))return glm::vec2(0);
+        auto v=interpolate(p,[&](int i){return glm::vec2(cells[i].ux,cells[i].uz);});
+        return v/std::max(1.f,glm::length(v)/1.5f);
     }
     float verticalVelocity(glm::vec2 p) const {
         if(!contains(p))return 0;

@@ -2,7 +2,7 @@
 
 Buoyant bodies generate contact waves and wakes. On the next 120 Hz tick,
 all bodies sample the completed shared water field for height, vertical water
-velocity and surface slope. A returning disturbance can lift or tilt another
+velocity and surface slope. Prism 1.5.0 also samples horizontal parcel velocity. A returning disturbance can lift or tilt another
 log and apply a bounded horizontal pressure force. Long logs use a gradient
 fitted between their wet ends to soften short, under-resolved waves.
 

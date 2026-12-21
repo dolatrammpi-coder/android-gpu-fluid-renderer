@@ -23,7 +23,7 @@ too short to manipulate, use its numeric field/slider or another camera angle.
 Snap handles can quantize the active Move, Rotate or Scale values while a handle
 is dragged. Fine uses 0.1 m / 5 degrees / 0.05 scale, Medium uses 0.5 m /
 15 degrees / 0.1, and Coarse uses 1 m / 45 degrees / 0.25. Snap changes all
-three values in the active group to the selected grid; leave it off for free
+dragged axis value to the selected grid, preserving the other axes; leave it off for free
 movement. Reset selected transform returns the selected whole model or static
 mesh node to zero translation, zero rotation and scale 1 as one undoable edit.
 

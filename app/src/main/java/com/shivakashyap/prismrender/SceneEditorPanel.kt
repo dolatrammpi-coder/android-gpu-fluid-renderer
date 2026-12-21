@@ -357,9 +357,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         }
     }
     fun handleStart(): List<Double> = values.map {it.text.toString().toDoubleOrNull() ?: error("Enter valid transform")}
-    fun handleDrag(v: List<Double>,commit: Boolean) {
+    fun handleDrag(v: List<Double>,commit: Boolean,axis: Int) {
         perform {
-            val adjusted=if(snap.isChecked)EditorPrecision.snap(v,handleMode,EditorPrecision.presets[snapPreset.selectedItemPosition])else v
+            val adjusted=if(snap.isChecked)EditorPrecision.snap(v,handleMode,EditorPrecision.presets[snapPreset.selectedItemPosition],axis)else v
             filling=true;adjusted.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false
             if(commit){session.apply(adjusted.subList(0,3),adjusted.subList(3,6),adjusted.subList(6,9));changed();refresh()}
             else previewDraft()

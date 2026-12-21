@@ -14,7 +14,7 @@ import kotlin.math.*
 /** Preview-only world-axis handles. Picking uses projected mesh bounds, not GPU pixel IDs. */
 class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>,private val mode: ()->String,
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
-    private val drag: (List<Double>,Boolean)->Unit,private val cancel: ()->Unit,
+    private val drag: (List<Double>,Boolean,Int)->Unit,private val cancel: ()->Unit,
     private val cameraStart: ()->SceneEditorSession.Camera,
     private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit) : View(context) {
     private var nodes=JSONArray()
@@ -171,11 +171,11 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                             else -> it[axis]=before[axis]+(delta/gestureUnits.coerceAtLeast(2f)).coerceIn(-1000f,1000f)
                         }
                     }
-                    drag(latest,false)
+                    drag(latest,false,axis)
                 };return true
             }
             MotionEvent.ACTION_UP -> {
-                if(axis>=0 && latest.isNotEmpty())drag(latest,true)
+                if(axis>=0 && latest.isNotEmpty())drag(latest,true,axis)
                 else if(hypot(event.x-downX,event.y-downY)<12*density) {
                     val nx=event.x/width*2-1;val ny=1-event.y/height*2
                     val candidates=(0 until nodes.length()).map {nodes.getJSONObject(it)}.filter {

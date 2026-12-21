@@ -2,6 +2,18 @@
 
 ## Current release
 
+Prism 2.1.1, versionCode 14 fixes transform-handle snapping from 2.1.0
+(0d0932102c368339865c1f6d2ba5aa8e136fde9d). The selected axis is now carried
+through live and committed drags. Only that axis is quantized; off-grid values
+on the other axes remain exact. This prevents a sideways jump or unintended
+rotation/resizing when grabbing one handle. JVM regressions exercise each axis
+and mode, invalid axes, and save/undo preservation; Android Kotlin compilation
+checks callback wiring. Native renderer/physics are unchanged. Phone gestures
+still need device validation. The complete Hindi usage guide was also refreshed
+in the user's saved file to cover the 2.x editor and current water configuration.
+
+## Previous release, 2.1.0
+
 Prism 2.1.0, versionCode 13 adds one connected editor-precision bundle on top
 of 2.0.0 at b21e9f3eb049e9167645c607bfc4655401b72520.
 

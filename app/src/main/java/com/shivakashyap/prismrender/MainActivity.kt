@@ -224,7 +224,7 @@ class MainActivity : AppCompatActivity() {
             selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
             mode={activeEditorPanel?.previewMode() ?: "Disabled"},
             pick={activeEditorPanel?.pick(it)},start={activeEditorPanel?.handleStart() ?: emptyList()},
-            drag={values,commit ->activeEditorPanel?.handleDrag(values,commit)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
+            drag={values,commit,axis ->activeEditorPanel?.handleDrag(values,commit,axis)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
             cameraStart={activeEditorPanel?.cameraGestureStart() ?: error("Camera editor is closed")},
             cameraDrag={camera,finished ->activeEditorPanel?.cameraGesture(camera,finished)})
         editorHandles.visibility=View.GONE

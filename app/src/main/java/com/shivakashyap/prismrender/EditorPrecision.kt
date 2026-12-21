@@ -16,8 +16,9 @@ object EditorPrecision {
         Snap(.5,15.0,.1),
         Snap(1.0,45.0,.25)
     )
-    fun snap(values: List<Double>,mode: String,preset: Snap): List<Double> {
+    fun snap(values: List<Double>,mode: String,preset: Snap,axis: Int?=null): List<Double> {
         require(values.size==9);preset.validate()
+        require(axis==null || axis in 0..2)
         val result=values.toMutableList()
         val (offset,step)=when(mode) {
             "Move" -> 0 to preset.metres
@@ -25,7 +26,7 @@ object EditorPrecision {
             "Scale" -> 6 to preset.scale
             else -> return values
         }
-        for(i in offset until offset+3) {
+        for(i in if(axis==null)(offset until offset+3) else (offset+axis..offset+axis)) {
             result[i]=round(result[i]/step)*step
             if(result[i]==0.0)result[i]=0.0 // normalize -0.0 for fields and JSON
             if(offset==6)result[i]=result[i].coerceIn(.001,1000.0)

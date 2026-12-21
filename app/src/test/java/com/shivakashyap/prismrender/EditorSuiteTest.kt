@@ -9,6 +9,21 @@ import org.json.JSONArray
 import java.io.File
 
 class EditorSuiteTest {
+    @Test fun singleAxisSnapPreservesOtherValuesAndUndo() {
+        val input=listOf(.26,.37,-.42,7.2,14.4,-8.8,1.08,.97,2.02)
+        for(mode in listOf("Move","Rotate","Scale"))for(axis in 0..2) {
+            val offset=listOf("Move","Rotate","Scale").indexOf(mode)*3
+            val out=EditorPrecision.snap(input,mode,EditorPrecision.presets[1],axis)
+            for(i in input.indices)if(i!=offset+axis)assertEquals(input[i],out[i],0.0)
+        }
+        try {EditorPrecision.snap(input,"Move",EditorPrecision.presets[0],3);fail("Invalid axis")}
+        catch(expected:IllegalArgumentException){}
+        val s=session();s.apply(input.take(3),input.slice(3..5),input.takeLast(3))
+        val out=EditorPrecision.snap(input,"Move",EditorPrecision.presets[1],0)
+        s.apply(out.take(3),out.slice(3..5),out.takeLast(3))
+        assertEquals(input[1],SceneEditorSession(s.root).entries[0].position[1],0.0)
+        s.undo();assertEquals(input.take(3),s.entries[0].position)
+    }
     @get:Rule val temp=TemporaryFolder()
     private fun session():SceneEditorSession {
         val root=temp.newFolder();File(root,"project.json").writeText("""{"version":1,"renderAsset":"scene.glb"}""")

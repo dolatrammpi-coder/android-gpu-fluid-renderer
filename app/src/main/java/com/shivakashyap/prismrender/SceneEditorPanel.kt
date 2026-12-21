@@ -30,6 +30,24 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private lateinit var timeline: EditorTimelinePanel
     private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private val details=TextView(context)
+    private val axisSpace=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("World","Local"))
+        contentDescription="Transform handle axis space"
+    }
+    private val pivotMode=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Origin","Centre","Custom"))
+        contentDescription="Transform handle pivot"
+    }
+    private val pivotFields=listOf("Custom pivot world X (m)","Custom pivot world Y (m)","Custom pivot world Z (m)").map {label->numberField(label).apply {setText("0.0")}}
+    fun spatialFrame(): EditorSpatial.Frame? {
+        if(cameraMode || timelineMode)return null
+        val preset=EditorPrecision.presets[snapPreset.selectedItemPosition]
+        val step=if(!snap.isChecked)0.0 else when(handleMode){"Rotate"->preset.degrees;"Scale"->preset.scale;else->preset.metres}
+        val custom=if(pivotMode.selectedItemPosition==2)pivotFields.map {it.text.toString().toDoubleOrNull() ?: error("Enter custom pivot XYZ")}else listOf(0.0,0.0,0.0)
+        return EditorSpatial.frame(snapshot,session.selected,session.selectedNode,session.selectedNodeName,
+            listOf("World","Local")[axisSpace.selectedItemPosition],listOf("Origin","Centre","Custom")[pivotMode.selectedItemPosition],custom,step)
+    }
+
     private val transformPart=Spinner(context).apply {
         adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,
             listOf("All XYZ / पूरा transform","Position / जगह","Rotation / घुमाव","Scale / आकार"))
@@ -60,7 +78,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private val snap=CheckBox(context).apply {text="Snap handles / निश्चित step"}
     private val snapPreset=Spinner(context).apply {
         adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf(
-            "Fine • 0.1 m / 5° / 0.05","Medium • 0.5 m / 15° / 0.1","Coarse • 1 m / 45° / 0.25"))
+            "Fine • Δ0.1 m / Δ5° / ratio Δ0.05","Medium • Δ0.5 m / Δ15° / ratio Δ0.1","Coarse • Δ1 m / Δ45° / ratio Δ0.25"))
         contentDescription="Transform snap precision"
     }
     private val modelControls=LinearLayout(context).apply {orientation=VERTICAL}
@@ -143,6 +161,12 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Hide/Show छिपाता/दिखाता है। Duplicate उसी जगह copy बनाता है; उसे Position से खिसकाएँ। Undo/Redo पिछला बदलाव लौटाता/दोहराता है।
 
+            Tap अब view ray को transformed mesh bounds से जाँचता है और सामने के hit को चुनता है। एक जगह 1.5 second के अंदर जल्दी फिर tap करें तो overlapping objects में अगला चुनता है। यह triangle/alpha-hole exact picking नहीं है; skin/morph/wind/water की बदलती shape का bounds अनुमान है। जरूरत पर node list चुनें।
+
+            Handles में World या Local चुनें। Local model/node की evaluated directions लेता है; numeric fields पुराने editor offsets ही हैं। Origin पर imported origin, Centre पर active catalog bounds का centre, या Custom में world XYZ pivot चुनें और Update handles दबाएँ। Pivot के चारों ओर Rotate/Scale से जरूरी Position compensation अपने आप save होगा। Pivot बदलने से अकेले object नहीं हिलता और Undo नहीं बनता। Tool settings panel दोबारा बनने पर reset होती हैं; किया हुआ transform save रहता है।
+
+            Snap अब gesture delta का step है: Move metres, Rotate degrees और Scale ratio। Drag शुरू होने पर axes/pivot freeze होते हैं। Tilted/non-uniform case में axis Scale को shear चाहिए तो operation रुकता है; aligned axis या numeric Scale लें। पहले fields Apply/Cancel करें और preview reload होने दें। Physics-driven body की live pose/final replay अलग हो सकती है।
+
             Preview time और Go से उस second पर देखें। हर edit पर physics शुरू से replay होती है, इसलिए preview में समय लग सकता है।
 
             Done सिर्फ editor बंद करता है। Save Copy edits को नए folder में रखता है। Source को दोबारा import/reload करने से पहले Save Copy करें।
@@ -224,6 +248,24 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             addView(snap,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             addView(snapPreset,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
+        modelControls.addView(TextView(context).apply {text="Handles • World/Local axes और Origin/Centre/Custom pivot (tool settings)"})
+        modelControls.addView(axisSpace);modelControls.addView(pivotMode)
+        modelControls.addView(TextView(context).apply {text="Custom pivot • world metres"})
+        modelControls.addView(LinearLayout(context).apply {
+            pivotFields.forEachIndexed {i,field->
+                addView(LinearLayout(context).apply {
+                    orientation=VERTICAL
+                    addView(TextView(context).apply {text=listOf("X","Y ↑","Z")[i]})
+                    addView(field)
+                },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
+            }
+        })
+        modelControls.addView(action("Update handles / pivot दिखाएँ") {spatialFrame();selection(session.selected)})
+        val spatialListener=object: AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+            override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {selection(if(handlesEnabled())session.selected else -1)}
+        }
+        axisSpace.onItemSelectedListener=spatialListener;pivotMode.onItemSelectedListener=spatialListener
         listOf("Position • मूल जगह से दूरी (m)","Rotation • घुमाव (degrees)","Scale • आकार (1 = मूल)").forEachIndexed { row,label ->
             fields(modelControls,label,values.slice(row*3..row*3+2))
         }
@@ -440,10 +482,11 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             if(finished)Toast.makeText(context,"Camera draft तैयार है—Apply fixed camera या Add/Update key दबाएँ।",Toast.LENGTH_SHORT).show()
         }
     }
+    fun handleSpatialStart(): List<Double> {savedTransformOnly();return handleStart()}
     fun handleStart(): List<Double> = values.map {it.text.toString().toDoubleOrNull() ?: error("Enter valid transform")}
     fun handleDrag(v: List<Double>,commit: Boolean,axis: Int) {
         perform {
-            val adjusted=if(snap.isChecked)EditorPrecision.snap(v,handleMode,EditorPrecision.presets[snapPreset.selectedItemPosition],axis)else v
+            val adjusted=v // Frozen spatial handle math already applies tool-delta snapping.
             filling=true;adjusted.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false
             if(commit){session.apply(adjusted.subList(0,3),adjusted.subList(3,6),adjusted.subList(6,9));changed();refresh()}
             else previewDraft()

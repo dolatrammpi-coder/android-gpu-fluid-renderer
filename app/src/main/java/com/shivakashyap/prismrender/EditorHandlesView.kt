@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.view.MotionEvent
 import android.view.View
+import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
@@ -16,7 +17,8 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
     private val drag: (List<Double>,Boolean,Int)->Unit,private val cancel: ()->Unit,
     private val cameraStart: ()->SceneEditorSession.Camera,
-    private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit) : View(context) {
+    private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit,
+    private val spatialFrame: ()->EditorSpatial.Frame?) : View(context) {
     private var nodes=JSONArray()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private var origin=Pair(0f,0f)
@@ -33,6 +35,10 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
         val b=(dy*rotationA.first-dx*rotationA.second)/determinant
         return atan2(b.toDouble(),a.toDouble())
     }
+    private var frozenFrame: EditorSpatial.Frame?=null
+    private var rejectedGesture=false
+    private val pickCycle=EditorSpatial.Cycle()
+    private var snapshot=JSONObject()
     private var hasHandles=false
     private var axis=-1
     private var downX=0f;private var downY=0f
@@ -42,7 +48,7 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     private var cameraX=0f;private var cameraY=0f;private var cameraDistance=1f
     private var cameraPointers=0;private var cameraMoved=false
     private val density=resources.displayMetrics.density
-    fun update(snapshot: JSONObject) {nodes=snapshot.optJSONArray("nodes") ?: JSONArray();invalidate()}
+    fun update(snapshot: JSONObject) {this.snapshot=snapshot;nodes=snapshot.optJSONArray("nodes") ?: JSONArray();invalidate()}
     private fun x(n: Double)=((n+1)*width*.5).toFloat()
     private fun y(n: Double)=((1-n)*height*.5).toFloat()
     private fun centroid(event: MotionEvent,count: Int=event.pointerCount): Pair<Float,Float> {
@@ -98,12 +104,12 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         hasHandles=false
-        val s=selected()
-        val node=(0 until nodes.length()).map {nodes.getJSONObject(it)}.firstOrNull {it.getInt("model")==s.first && (s.second<0 || it.getInt("node")==s.second) && it.optBoolean("visible",true)} ?: return
-        hasHandles=true
-        val screen=node.getJSONArray(if(s.second<0)"model_screen" else "handle_screen");origin=Pair(x(screen.getDouble(0)),y(screen.getDouble(1)))
-        val a=node.getJSONArray(if(s.second<0)"model_axes" else "handle_axes")
-        val projected=(0..2).map {i -> val p=a.getJSONArray(i);Pair(x(p.getDouble(0))-origin.first,y(p.getDouble(1))-origin.second)}
+        val frame=runCatching {spatialFrame()}.getOrNull() ?: return
+        val center=runCatching {EditorSpatial.project(frame.projection,frame.pivot)}.getOrNull() ?: return
+        if(center[2] !in -1.0..1.0)return
+        val points=frame.axes.map {axis->runCatching {EditorSpatial.project(frame.projection,(0..2).map {frame.pivot[it]+axis[it]})}.getOrNull()}
+        origin=Pair(x(center[0]),y(center[1]));hasHandles=true
+        val projected=points.map {p->if(p==null)Pair(0f,0f)else Pair(x(p[0])-origin.first,y(p[1])-origin.second)}
         rawAxes=projected
         units=projected.map {hypot(it.first,it.second)}
         axes=projected.map {val length=hypot(it.first,it.second);if(length<2)Pair(0f,0f)else Pair(it.first/length,it.second/length)}
@@ -133,11 +139,13 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
         if(mode()=="Disabled")return false
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX=event.x;downY=event.y;axis=-1
+                downX=event.x;downY=event.y;axis=-1;rejectedGesture=false;frozenFrame=null
                 var best=22*density
                 if(hasHandles)for(i in 0..2) {
                     val a=axes[i];if(units[i]<2)continue
-                    val along=((downX-origin.first)*a.first+(downY-origin.second)*a.second).coerceIn(20*density,70*density)
+                    val rawAlong=(downX-origin.first)*a.first+(downY-origin.second)*a.second
+                    if(rawAlong<24*density)continue
+                    val along=rawAlong.coerceIn(24*density,70*density)
                     val distance=hypot(downX-origin.first-a.first*along,downY-origin.second-a.second*along)
                     if(distance<best){best=distance;axis=i}
                 }
@@ -151,12 +159,15 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                     lastAngle=rotationAngle(downX,downY);angleTracking=true
                 }
                 if(axis>=0) {
-                    try {before=start();latest=before;gestureAxis=axes[axis];gestureUnits=units[axis]}catch(e:Exception){axis=-1}
+                    try {
+                        frozenFrame=spatialFrame() ?: error("Preview handles are not ready")
+                        before=start();latest=before;gestureAxis=axes[axis];gestureUnits=units[axis]
+                    }catch(e:Exception){rejectedGesture=true;Toast.makeText(context,e.message ?: "Cannot use this handle",Toast.LENGTH_LONG).show()}
                 }
                 parent?.requestDisallowInterceptTouchEvent(true);return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if(axis>=0 && before.size==9) {
+                if(axis>=0 && !rejectedGesture && before.size==9) {
                     val delta=(event.x-downX)*gestureAxis.first+(event.y-downY)*gestureAxis.second
                     if(angleTracking) {
                         val angle=rotationAngle(event.x,event.y);var difference=angle-lastAngle
@@ -164,25 +175,25 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                         while(difference< -Math.PI)difference+=2*Math.PI
                         totalAngle+=difference;lastAngle=angle
                     }
-                    latest=before.toMutableList().also {
-                        when(mode()) {
-                            "Rotate" -> it[3+axis]=before[3+axis]+if(angleTracking)Math.toDegrees(totalAngle)else delta*.5
-                            "Scale" -> it[6+axis]=(before[6+axis]*exp((delta/(100*density)).toDouble())).coerceIn(.001,1000.0)
-                            else -> it[axis]=before[axis]+(delta/gestureUnits.coerceAtLeast(2f)).coerceIn(-1000f,1000f)
+                    try {
+                        val amount=when(mode()) {
+                            "Rotate" -> if(angleTracking)Math.toDegrees(totalAngle)else delta*.5
+                            "Scale" -> exp((delta/(100*density)).toDouble())
+                            else -> (delta/gestureUnits.coerceAtLeast(2f)).coerceIn(-1000f,1000f).toDouble()
                         }
-                    }
-                    drag(latest,false,axis)
+                        latest=EditorSpatial.transform(before,frozenFrame ?: error("Handles changed"),mode(),axis,amount)
+                        drag(latest,false,axis)
+                    }catch(e:Exception){rejectedGesture=true;cancel();Toast.makeText(context,e.message ?: "Invalid transform",Toast.LENGTH_LONG).show()}
                 };return true
             }
             MotionEvent.ACTION_UP -> {
-                if(axis>=0 && latest.isNotEmpty())drag(latest,true,axis)
+                if(rejectedGesture){axis=-1;parent?.requestDisallowInterceptTouchEvent(false);return true}
+                if(axis>=0 && latest.isNotEmpty()){if(latest!=before)drag(latest,true,axis)else cancel()}
                 else if(hypot(event.x-downX,event.y-downY)<12*density) {
-                    val nx=event.x/width*2-1;val ny=1-event.y/height*2
-                    val candidates=(0 until nodes.length()).map {nodes.getJSONObject(it)}.filter {
-                        val b=it.getJSONArray("bounds")
-                        it.optBoolean("visible",true) && nx>=b.getDouble(0) && nx<=b.getDouble(2) && ny>=b.getDouble(1) && ny<=b.getDouble(3)
-                    }
-                    candidates.minByOrNull {it.getJSONArray("screen").getDouble(2)}?.let(pick)
+                    val candidates=EditorSpatial.hits(snapshot,(event.x/width*2-1).toDouble(),(1-event.y/height*2).toDouble())
+                    val pickIndex=pickCycle.choose(candidates,event.x.toDouble(),event.y.toDouble(),event.eventTime,(12*density).toDouble())
+                    candidates.getOrNull(pickIndex)?.let {pick(it.row)}
+                    if(candidates.size>1)Toast.makeText(context,"Selection ${pickIndex+1}/${candidates.size} • जल्दी फिर tap से अगला object",Toast.LENGTH_SHORT).show()
                     performClick()
                 }
                 axis=-1;parent?.requestDisallowInterceptTouchEvent(false);return true

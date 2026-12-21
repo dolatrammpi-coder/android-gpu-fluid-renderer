@@ -223,10 +223,11 @@ class MainActivity : AppCompatActivity() {
         editorHandles=EditorHandlesView(this,
             selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
             mode={activeEditorPanel?.previewMode() ?: "Disabled"},
-            pick={activeEditorPanel?.pick(it)},start={activeEditorPanel?.handleStart() ?: emptyList()},
+            pick={activeEditorPanel?.pick(it)},start={stopPreview();activeEditorPanel?.handleSpatialStart() ?: emptyList()},
             drag={values,commit,axis ->activeEditorPanel?.handleDrag(values,commit,axis)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
             cameraStart={activeEditorPanel?.cameraGestureStart() ?: error("Camera editor is closed")},
-            cameraDrag={camera,finished ->activeEditorPanel?.cameraGesture(camera,finished)})
+            cameraDrag={camera,finished ->activeEditorPanel?.cameraGesture(camera,finished)},
+            spatialFrame={activeEditorPanel?.spatialFrame()})
         editorHandles.visibility=View.GONE
         previewArea.addView(editorHandles,FrameLayout.LayoutParams(1,1))
         glView.addOnLayoutChangeListener {_,left,top,right,bottom,_,_,_,_ ->

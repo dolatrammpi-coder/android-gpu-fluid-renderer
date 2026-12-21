@@ -1949,9 +1949,19 @@ std::string GltfSceneRenderer::editorCatalog(const glm::mat4& view,const glm::ma
             json values=json::array();for(int axis=0;axis<3;axis++){glm::vec3 offset(0);offset[axis]=1;values.push_back(vector(screen(pivot+offset)));}return values;
         };
         const auto nodePivot=glm::vec3(n.world[3]),modelPivot=glm::vec3(a.timeline.rootTransform[3]);
+        auto matrix=[](const glm::mat4& m){json values=json::array();for(int c=0;c<4;++c)for(int r=0;r<4;++r)values.push_back(m[c][r]);return values;};
+        glm::vec3 localLower(1e30f),localUpper(-1e30f);
+        bool deformed=n.skin>=0;
+        for(const auto& p:a.meshes[n.mesh]){localLower=glm::min(localLower,p.minBounds);localUpper=glm::max(localUpper,p.maxBounds);deformed=deformed || p.targetCount>0 || p.displacedWater;}
+        const bool invertible=std::isfinite(glm::determinant(n.world)) && std::fabs(glm::determinant(n.world))>1e-12f;
         if(result.size()>=4096)return result.dump();
         result.push_back({{"model",a.modelIndex},{"node",i},{"name",n.name},{"editable",n.skin<0},{"visible",n.active && point.z>=-1 && point.z<=1},
             {"center",vector(center)},{"screen",vector(point)},{"axes",axes},
+            {"active",n.active},{"pickable",invertible},{"deformed",deformed},
+            {"local_min",vector(localLower)},{"local_max",vector(localUpper)},
+            {"world_min",vector(lower)},{"world_max",vector(upper)},
+            {"world_matrix",matrix(n.world)},{"model_matrix",matrix(a.timeline.rootTransform)},
+            {"inverse_world",invertible?matrix(glm::inverse(n.world)):json::array()},
             {"handle_screen",vector(screen(nodePivot))},{"handle_axes",handles(nodePivot)},
             {"model_screen",vector(screen(modelPivot))},{"model_axes",handles(modelPivot)},{"bounds",{lo.x,lo.y,hi.x,hi.y}}});
     }

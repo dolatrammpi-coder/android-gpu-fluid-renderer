@@ -1,4 +1,4 @@
-# Prism 2.8 integrated scene editor
+# Prism 2.9 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -21,21 +21,40 @@ particle-effect and model edits remain intact. Undo restores the copy and all
 references in one operation; Save Copy/reimport retains removal. No GLB/texture
 file is deleted, and the original phone folder stays unchanged.
 
-Choose Move, Rotate or Scale above the numeric controls. Preview-only red X,
-green Y and blue Z handles use world axes. Move drags along an axis. Rotate has
-projected rotation rings; an edge-on ring can use its axis handle with a linear
-angle drag. Scale drags an axis handle to resize that dimension. Handles use the
-imported model/node origin as pivot, which can be outside its visible geometry.
-They do not use a user-defined or always-centred pivot. If a projected axis is
-too short to manipulate, use its numeric field/slider or another camera angle.
+Choose Move, Rotate or Scale, then World or Local axes. World uses world XYZ;
+Local uses normalized evaluated model-root or static-node matrix columns, so
+rotation/animation/parent transforms orient the handles. Mirrored axes retain
+their direction. Numeric fields still represent the existing world-offset TRS;
+local movement can therefore change more than one numeric XYZ component.
 
-Snap handles can quantize the active Move, Rotate or Scale values while a handle
-is dragged. Fine uses 0.1 m / 5 degrees / 0.05 scale, Medium uses 0.5 m /
-15 degrees / 0.1, and Coarse uses 1 m / 45 degrees / 0.25. Snap changes all
-dragged axis value to the selected grid, preserving the other axes; leave it off for free
-movement. Reset selected part defaults to All XYZ: zero translation, zero
-rotation and scale 1. Choose Position, Rotation or Scale to reset only that part.
-Reset commits immediately as one undoable edit.
+Choose Origin (imported model/node origin), Centre (world AABB centre), or Custom
+(world XYZ metres) as the handle pivot. Whole-model Centre unions active loaded
+catalog mesh bounds; the 4096-node catalog cap still applies. Enter a custom
+pivot and press Update handles to redraw. Changing tool settings does not edit
+the object or create history. These settings belong to the panel and reset when
+it is recreated; the resulting compensated transforms remain saved/exportable.
+A custom world pivot stays fixed; Centre/Origin are evaluated for each new drag.
+
+Drag freezes the captured axes, pivot, origin and snap step. Rotate and Scale
+compensate translation to operate around that pivot, then save ordinary offset
+TRS through the existing session transaction. Local/world rotations use composed
+rotations rather than adding a world angle to an unrelated Euler component.
+Non-uniform axis scaling is accepted only when its result fits positive-scale
+TRS without shear; otherwise the drag is cancelled with an explanation. Numeric
+Scale or an aligned handle remains available. Degenerate/behind-view pivots,
+singular transforms, invalid fields and out-of-range results disable/reject the
+affected handle; use numeric fields, another view or another pivot.
+
+Snap quantizes the gesture delta, not the absolute numeric fields: Fine uses
+0.1 m / 5 degrees / 0.05 scale-ratio increments; Medium uses 0.5 m / 15 degrees /
+0.1; Coarse uses 1 m / 45 degrees / 0.25. World Move leaves unrelated numeric
+axes unchanged; Local Move preserves the intended vector rather than snapping
+its world components independently. Off-grid starting values are preserved.
+Apply/Cancel pending fields before starting a handle and wait for preview reload.
+A handle drag pauses playback; release is one saved Undo transaction. Equal
+start/end values do not save a new node override. Cancel/rejected operations
+restore the saved preview. Reset selected part still offers All/Position/Rotation/
+Scale independently of tool-axis/pivot choices.
 
 Copy saved transform stores the selected whole model or static mesh-node editor
 offsets in an in-memory clipboard. Apply source fields first, then copy, choose
@@ -61,11 +80,20 @@ not a world-space alignment tool. Different authored origins/parents can produce
 different world placements. Visual transform edits keep the existing physics
 scope described below.
 
-Picking uses projected world bounding boxes and centre depth, not per-triangle
-or GPU pixel-ID picking. Overlapping/transparent objects and animated/deformed
-bounds can select an unintended object. The node list is the fallback. The
-preview catalog is limited to the first 4096 mesh nodes in loaded models.
-Nodes outside a model's visibility window are not loaded until that time.
+Picking now unprojects a clipped view ray through each active mesh's inverse
+world matrix and intersects its local bounding box. Candidates are sorted by
+entry/exit surface distance, replacing screen-rectangle and centre-depth sorting.
+This rejects common false hits around thin rotated boxes, handles near/far clipping
+and camera-inside-bounds exits, and separates hidden state from offscreen-centre
+clipping. Degenerate/singular/malformed catalog rows are skipped. Skinned rows
+still resolve to their whole model and are deduplicated among candidates.
+
+Tap again within 1.5 seconds and 12 dp with the same ordered candidates to cycle
+through overlapping picks; feedback shows the candidate index/count. This is
+oriented-bound picking, not triangles, alpha masks or exact GPU-deformed skin,
+morph, foliage/water vertices. Holes and intersecting transparent geometry remain
+approximate. The node list is the fallback. The catalog is limited to the first
+4096 mesh nodes; nodes outside a model visibility window are not loaded yet.
 
 Static mesh-node offsets are composed after authored animation in hierarchy
 order, before rigid-body integration. Child nodes inherit parent edits. Node
@@ -279,7 +307,7 @@ Android Kotlin compilation and JNI C++ syntax are checked locally. Device multi-
 accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
 MediaCodec export still require the installed phone APK. Mesa image checks are
 correctness checks, not Adreno performance claims. This is an integrated basic
-editor, not a production DCC editor. Exact mesh picking, editable skin/bones,
-multi-selection, node duplication, pivot editing, custom Bezier easing, camera path
+editor, not a production DCC editor. Exact triangle/pixel picking, editable skin/bones,
+multi-selection, node duplication, persistent/authored pivots, shear editing, custom Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.
 

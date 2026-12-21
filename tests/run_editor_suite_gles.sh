@@ -48,6 +48,21 @@ def image(v,i=0):return (r/f'suite_{v}_{i}.ppm').read_bytes().split(b'\n',3)[3]
 def data(v):return json.loads((r/f'suite_{v}_0.json').read_text())
 def node(v):return next(n for n in data(v)['nodes'] if n['node']==1)
 a=image('base')
+def matrix_product(a,b):
+ return [sum(a[k*4+r]*b[c*4+k] for k in range(4)) for c in range(4) for r in range(4)]
+for v in ('base','node_move','node_hide','model_move','embedded'):
+ snapshot=data(v)
+ product=matrix_product(snapshot['view_projection'],snapshot['inverse_view_projection'])
+ assert max(abs(x-(1 if i%5==0 else 0)) for i,x in enumerate(product))<1e-3
+ for n in snapshot['nodes']:
+  for key in ('world_matrix','model_matrix'):
+   assert len(n[key])==16 and all(__import__('math').isfinite(x) for x in n[key])
+  assert len(n['local_min'])==len(n['local_max'])==len(n['world_min'])==len(n['world_max'])==3
+  if n['pickable']:
+   product=matrix_product(n['world_matrix'],n['inverse_world'])
+   assert max(abs(x-(1 if i%5==0 else 0)) for i,x in enumerate(product))<1e-3
+assert not node('node_hide')['active']
+print('PASS spatial catalog matrices, inverse projection, active visibility and bounds')
 for n in data('base')['nodes']:
  for key in ('model_screen','model_axes','handle_screen','handle_axes'):
   assert key in n,(key,n['node'])

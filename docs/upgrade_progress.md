@@ -2,6 +2,46 @@
 
 ## Current release
 
+Prism 2.9.0, versionCode 22 adds ray-bound selection and spatial handle tools,
+starting from 92eaaee4813f96d0d8cf9859ec93866bf059494f (2.8.0).
+
+- Preview snapshot exposes view/inverse-view-projection, evaluated node/model
+  matrices, inverse node matrices, local/world bounds and active state. Picking
+  intersects a clipped view segment in each mesh's local box and sorts surface
+  hits, replacing screen-rectangle/centre-depth ordering. Hidden, singular and
+  invalid rows are excluded. Repeated nearby taps within 1.5 seconds cycle the
+  same ordered candidates; skinned rows deduplicate to whole-model selection.
+- Handles offer World/Local directions and Origin/Centre/Custom world pivots.
+  Whole-model Centre unions active loaded catalog bounds. Drag freezes its basis
+  and pivot; rotation composes around the actual axis and Rotate/Scale compensate
+  translation around the chosen pivot. Results persist as ordinary offset TRS,
+  sharing Undo/Redo, clipboard and Save Copy. No sidecar schema change.
+- Snap quantizes tool deltas (metres/degrees/scale ratio), preserving off-grid
+  starting values. Pending fields must be applied/cancelled before dragging.
+  Drag pauses playback, commits once on release and cancels on invalid results.
+  Non-uniform axis scales requiring shear are rejected instead of producing a
+  misleading transform. Numeric Scale or an aligned axis remains available.
+
+Validation passes 66 editor JVM tests (13 new spatial tests), full Android Kotlin
+compilation including MainActivity wiring, and the complete native/GLES regression
+suite. Spatial catalog matrix/inverse/bounds/hidden-state checks run in the GLES
+editor suite. Ten independent Kotlin-sidecar -> native world-matrix controls cover
+model/node origin, centre and custom-pivot rotations, centre-pivot scaling and
+local movement on actual renderer fixtures. git diff --check passes. Tests use
+private generated fixtures; no user scene, GLB, ZIP or phone folder is delivered.
+
+Limits: selection remains oriented mesh-bound picking, not triangles, alpha holes
+or exact GPU-deformed skin/morph/wind/water surfaces. Catalog cap is 4096 nodes.
+Pivot/axis choices are panel tool settings and reset on panel recreation; their
+applied transforms are saved. Local axes can reflect authored/parent scale and
+shear; unrepresentable axis scales are rejected. Visual edits still do not move
+independent manual physics/light/emitter coordinates. Physics-driven live poses
+can differ after authoritative replay. Wait for preview reload before another
+spatial edit. Phone gesture/layout/performance and MediaCodec export remain
+required checks; Mesa results do not establish Adreno 710 performance.
+
+## Previous release, 2.8.0
+
 Prism 2.8.0, versionCode 21 adds camera composition drafts, starting from
 b4cf2db0f47d2a0b363d33bbb37f7da9c2a8dfd7 (2.7.0). Aim at selected mesh turns
 from the entered camera position to the selection's catalog centre, transporting

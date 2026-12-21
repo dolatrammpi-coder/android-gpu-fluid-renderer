@@ -50,6 +50,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             पहली बार दिखने वाले numbers एक default pose हैं, आपके imported GLB camera की जगह नहीं। Apply fixed camera पूरे वीडियो के लिए यही स्थिर shot लगाएगा।
 
+            Slider खींचें या number लिखें, फिर Apply fixed camera दबाएँ। Slider अकेले preview नहीं बदलता। Range हर drag के बाद नई value के आसपास बनती है।
+
             FOV कम करने पर perspective दृश्य पास दिखता है। Ortho height 0 पर perspective है; उससे अधिक पर orthographic है, जैसे 5 का मतलब 5 m ऊँचा frame।
 
             पहले fixed camera लागू करें, फिर Orbit से target के चारों ओर घुमाएँ, Pan से framing खिसकाएँ और Zoom से पास/दूर करें। ये buttons भरे हुए numbers भी लागू करते हैं।
@@ -61,6 +63,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             1. सूची से object चुनें। उसकी visible geometry highlight होगी। हर entry पूरा imported model है। एक GLB में पूरी scene हो तो सब साथ बदलेंगे; अंदर की train/stone को अलग चुनना अभी उपलब्ध नहीं।
 
             2. Position offset मूल जगह से दूरी है। X और Z जमीन की दिशाएँ हैं, Y ऊपर है। उदाहरण: X=0, Y=1, Z=0 से model 1 m ऊपर जाएगा। Camera angle के अनुसार screen की दिशा अलग हो सकती है।
+
+            Slider खींचने पर number तुरंत बदलेगा। ये draft values हैं; preview/video बदलने के लिए Apply दबाएँ। Bar की range छोड़ने पर नई value के आसपास फिर बनेगी। बड़े या अधिक सटीक बदलाव के लिए number लिखें।
 
             3. Rotation degrees में है। Scale 1 मूल आकार, 2 दोगुना, 0.5 आधा है। फिर Apply transform दबाएँ। Physics की world-space dimensions अलग रहती हैं।
 
@@ -85,6 +89,19 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         session.applyCamera(operation(readCamera()))
         changed();refresh()
     }
+    private fun sliderSpec(field: EditText): EditorSliderRange.Spec {
+        val model=values.indexOf(field)
+        if(model>=0)return when(model/3) {
+            0 -> EditorSliderRange.Spec(-1_000_000.0,1_000_000.0,5.0)
+            1 -> EditorSliderRange.Spec(-1_000_000.0,1_000_000.0,90.0)
+            else -> EditorSliderRange.Spec(.001,1000.0,1.0)
+        }
+        return when(cameraValues.indexOf(field)) {
+            6 -> EditorSliderRange.Spec(2.0,178.0,88.0)
+            7 -> EditorSliderRange.Spec(0.0,1000.0,5.0,.01)
+            else -> EditorSliderRange.Spec(-10000.0,10000.0,5.0)
+        }
+    }
     private fun fields(parent: LinearLayout, label: String, fields: List<EditText>, axes: Boolean=true) {
         parent.addView(TextView(context).apply {text=label})
         parent.addView(LinearLayout(context).apply {
@@ -93,7 +110,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
                 val column=LinearLayout(context).apply {
                     orientation=VERTICAL
                     if(axes)addView(TextView(context).apply {text=listOf("X","Y ↑","Z")[i]})
-                    addView(field.apply {hint=if(axes) listOf("X","Y","Z")[i] else label;contentDescription=label+suffix})
+                    field.hint=if(axes) listOf("X","Y","Z")[i] else label
+                    field.contentDescription=label+suffix
+                    addView(DragNumberControl(context,field,sliderSpec(field)))
                 }
                 addView(column,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
             }
@@ -113,7 +132,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             selection(if(cameraMode)-1 else session.selected)
         }
         val body=LinearLayout(context).apply { orientation=VERTICAL }
-        modelControls.addView(TextView(context).apply { text="1. Object चुनें → 2. Numbers भरें → 3. Apply दबाएँ";textSize=14f })
+        modelControls.addView(TextView(context).apply { text="Object चुनें → slider खींचें या number भरें → Apply दबाएँ";textSize=14f })
         modelControls.addView(objects);modelControls.addView(details)
         listOf("Position • मूल जगह से दूरी (m)","Rotation • घुमाव (degrees)","Scale • आकार (1 = मूल)").forEachIndexed { row,label ->
             fields(modelControls,label,values.slice(row*3..row*3+2))
@@ -129,6 +148,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             addView(action("Copy / नकल") { session.duplicate();changed();refresh();Toast.makeText(context,"Copy उसी जगह बनी है। Position से खिसकाएँ।",Toast.LENGTH_LONG).show() },LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))
         })
         cameraControls.addView(cameraStatus)
+        cameraControls.addView(TextView(context).apply {text="Slider खींचने पर number बदलेगा। Preview/video में लगाने के लिए Apply fixed camera दबाएँ।"})
         fields(cameraControls,"Camera position (world metres)",cameraValues.slice(0..2))
         fields(cameraControls,"Look-at target (world metres)",cameraValues.slice(3..5))
         fields(cameraControls,"Vertical FOV (degrees)",listOf(cameraValues[6]),false)

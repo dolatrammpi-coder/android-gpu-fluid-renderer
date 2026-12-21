@@ -147,3 +147,29 @@ After a fixed camera is active, its adjustments apply normally. Restore authored
 camera remains available. Discard also asks before resetting the session and
 clearing its Undo/Redo history. Default camera fields still do not capture the
 imported camera. The UI is partially bilingual, not fully localized.
+
+
+## Drag value bars in Prism 1.9.0
+
+Every model position/rotation/scale field and camera position/target/FOV/ortho
+field has a drag bar below its number. Dragging updates the draft number to
+three decimals. Tap Apply transform or Apply fixed camera to save the entire
+edit and refresh preview as one undo operation. Dragging alone does not save or
+reload physics. Apply before changing object, using other editor actions or
+closing the editor if you want to retain the draft.
+
+Bars show their current minimum and maximum. On release they recenter around
+the new value, allowing repeated small drags over a large coordinate range.
+Position and camera coordinate windows extend 5 m either side, model rotation
+90 degrees either side, scale 1 either side, camera FOV up to 88 degrees either
+side and ortho height 5 m either side, clipped to existing valid field bounds.
+Scale stays positive and orthographic values snap past the invalid 0–0.01 gap.
+A value of 0 for ortho remains perspective. Direct typing retains full numeric
+precision; no rounding is done until the bar itself is used. Invalid text
+disables that bar until a valid number is entered. Preview-time seeking still
+uses its number field and Go button.
+
+Existing camera direction and full transform validation still runs on Apply.
+A bar does not turn whole-model editing into node picking or add live transform
+gizmos. Touch handling in the scroll panel, large fonts and accessibility
+interaction still need checks on the installed phone APK.

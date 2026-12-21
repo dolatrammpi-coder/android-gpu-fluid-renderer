@@ -2,6 +2,32 @@
 
 ## Current release
 
+Prism 1.9.0, versionCode 11 adds drag value bars beside the numeric editing
+workflow requested by the user. Starting branch release was 1.8.1, versionCode
+10, commit 8a024c264e8b70d68cd1c1b6c9771b74447561bc.
+
+All 9 model transform and 8 camera fields have a number plus SeekBar and range
+labels. Drag updates draft numbers to three decimals. Explicit Apply remains
+the transaction boundary, producing one saved undo step and one preview reload.
+Bars recenter on release and follow typed values without modifying their
+precision. Invalid text disables the bar. Existing native bounds are respected,
+including positive scale and the orthographic-height gap. See scene_editor.md.
+
+Validation covers Android Kotlin compilation, 15 JVM editor/navigation/range
+tests and git diff --check. Tests exercise signed coordinate windows, endpoints,
+scale/lens limits, invalid anchors, repeated drags and existing shared history.
+No renderer, physics or project schema changes were made. Drag/scroll gesture
+handling, TalkBack and narrow-screen layout require phone checks. This ships
+value dragging, not continuous live scene movement. Apply before closing or
+switching objects to retain draft changes.
+
+User explicitly declined automatic water-interaction detection. Keep marker or
+buoyant-body opt-in behaviour. No scene project/asset/ZIP/phone test folder was
+created or delivered. Camera capture, picking/gizmos and timeline remain next
+editor work; do not claim those features as implemented.
+
+## Previous release, 1.8.1
+
 Prism 1.8.1, versionCode 10 improves editor usability following the user's report
 that controls and their purpose were unclear. Starting release was 1.8.0,
 versionCode 9 at 1703eb194e09a1bda9c6e0e31028cc95d56e1938.

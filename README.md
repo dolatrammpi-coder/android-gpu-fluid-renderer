@@ -237,3 +237,8 @@ for step sizes, limits and the distinction from future gesture/keyframe editing.
 Prism 1.8.1 adds Hindi editor help, persistent XYZ field labels and clearer
 camera/session confirmation messages. Use **कैसे इस्तेमाल करें? / Help** in
 Scene Editor for examples and explanations of the active tab.
+
+
+Prism 1.9.0 adds drag bars to model transform and camera numeric fields. Drag to
+change a draft value, then Apply to save and refresh preview. Bars recenter on
+release; direct typing is retained. See [drag value bars](docs/scene_editor.md#drag-value-bars-in-prism-190).

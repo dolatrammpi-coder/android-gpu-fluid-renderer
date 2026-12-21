@@ -2,6 +2,26 @@
 
 ## Current release
 
+Prism 2.4.0, versionCode 17 adds selective authored-track restoration to the
+Timeline, starting from 2.3.0 at a2faa73ac08b04d526fc9039f88a8ade837d2fe3.
+Restore model times removes only the selected model's timing override, returning
+visibility and animation start to the source configuration. Restore selected
+effect removes only that particle emitter's timing/enable override, restoring
+its authored count/window. Other models, effects, transforms and camera keys
+remain unchanged. Both are persisted, undoable operations; already-authored
+tracks cause no write/history entry. Numeric drafts are cleared after restore;
+use Read after preview reload to populate the source values. No native/schema
+changes or new scene assets/packages/folders.
+
+Validation passes 30 editor JVM tests for selective restore, duplicate models,
+save/reopen, Undo/Redo, final-override removal and no-op/invalid handling, plus
+Android Kotlin compilation and native configuration restoration checks. Renderer/physics unchanged; restoration reuses the
+existing sidecar loader's absent-override behavior. Phone layout, restored
+appearance and export remain device checks. This does not reset source JSON,
+water timing or all project effects at once.
+
+## Previous release, 2.3.0
+
 Prism 2.3.0, versionCode 16 adds frame-accurate timeline navigation on top of
 2.2.0 (6775342a48e856c1f94e4cf23affa3804b54a8fd). Start/End, ±1-frame and
 Previous/Next camera-key controls share a validated frame-time mapper using

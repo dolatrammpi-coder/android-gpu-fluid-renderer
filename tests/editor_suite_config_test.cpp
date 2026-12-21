@@ -41,5 +41,11 @@ int main(){
         assert(!cfg.loadFromDirectory(root.string(),0,bad.dump()));
     }
     auto badCurve=layer;badCurve["camera_track"][1]["cut"]=false;badCurve["camera_track"][1]["easing"]="bounce";assert(!cfg.loadFromDirectory(root.string(),0,badCurve.dump()));
-    std::filesystem::remove_all(root);std::cout<<"PASS: editor camera curves/roll, node and model edits, effect mute, draft isolation and malformed input\n";
+    auto restored=layer;restored["objects"][0].erase("timing");restored.erase("effects");
+    std::ofstream(root/"scene_edits.json")<<restored;
+    assert(cfg.loadFromDirectory(root.string()));
+    assert(cfg.models[0].visibleFrom==0 && cfg.models[0].visibleUntil>1.8f && cfg.models[0].animationStart==0);
+    assert(cfg.particleEmitters[0].count==30 && cfg.particleEmitters[0].startTime==0 && cfg.particleEmitters[0].endTime==1);
+    assert(cfg.editorNodes.size()==1 && !cfg.editorNodes[0].visible && cfg.editorCameraKeys.size()==2);
+    std::filesystem::remove_all(root);std::cout<<"PASS: editor camera curves/roll, node/model edits, track restore, effect mute, draft isolation and malformed input\n";
 }

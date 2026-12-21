@@ -81,6 +81,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Model times में visibility का From/Until और animation का start time बदलें। Particle VFX में मौजूदा emitter का start/end और enable बदलें। Water physics events की timing इस track से नहीं बदलती।
 
+            Restore model times या Restore selected effect से सिर्फ चुने track की original project timing लौटती है। Effect का original enable/count भी वापस आता है। Preview load होने पर Read से values भरें। Restore को Undo भी कर सकते हैं।
+
             Undo/Redo सभी इन बदलावों पर काम करता है। Apply/track action के बाद Save Copy करें।
         """.trimIndent() else if(cameraMode) """
             Camera कैसे बदलें

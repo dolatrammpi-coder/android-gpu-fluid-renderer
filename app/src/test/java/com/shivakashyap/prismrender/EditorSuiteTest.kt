@@ -9,6 +9,35 @@ import org.json.JSONArray
 import java.io.File
 
 class EditorSuiteTest {
+    @Test fun restoreTrackOverridesIsSelectivePersistentAndUndoable() {
+        val s=session();val timing=SceneEditorSession.Timing(.2,1.5,.4)
+        s.apply(listOf(1.0,0.0,0.0),listOf(0.0,0.0,0.0),listOf(1.0,1.0,1.0))
+        s.setTiming(timing);s.duplicate();s.selected=0
+        s.setCameraKey(0.0,SceneEditorSession.Camera(),"cut")
+        s.editExtra {it.put("effects",JSONArray().put(JSONObject().put("index",0).put("from",.1).put("until",1.0).put("enabled",false))
+            .put(JSONObject().put("index",1).put("from",.2).put("until",1.2).put("enabled",true)))}
+        val before=s.serialize()
+        assertTrue(s.restoreModelTiming());assertNull(s.entries[0].timing)
+        assertEquals(timing,s.entries[1].timing);assertEquals(1.0,s.entries[0].position[0],0.0)
+        assertTrue(s.hasCameraTrack);assertEquals(2,s.extra.getJSONArray("effects").length())
+        s.undo();assertEquals(before,s.serialize());s.redo()
+        assertTrue(s.restoreEffectTiming(0));val remaining=s.extra.getJSONArray("effects")
+        assertEquals(1,remaining.length());assertEquals(1,remaining.getJSONObject(0).getInt("index"))
+        assertEquals(s.serialize(),SceneEditorSession(s.root).serialize())
+        s.undo();assertFalse(s.extra.getJSONArray("effects").getJSONObject(0).getBoolean("enabled"))
+        s.redo();assertTrue(s.restoreEffectTiming(1));assertFalse(s.extra.has("effects"))
+    }
+    @Test fun restoreUnchangedTrackDoesNotWriteOrConsumeHistory() {
+        val s=session()
+        assertFalse(s.restoreModelTiming());assertFalse(s.restoreEffectTiming(0))
+        assertFalse(s.canUndo);assertFalse(File(s.root,"scene_edits.json").exists())
+        s.setTiming(SceneEditorSession.Timing(0.0,1.0,0.0));assertTrue(s.restoreModelTiming())
+        assertFalse(s.restoreModelTiming());assertFalse(s.restoreEffectTiming(99))
+        s.undo();assertNotNull(s.entries[0].timing)
+        val before=s.serialize()
+        try{s.restoreEffectTiming(-1);fail("Negative track")}catch(expected:IllegalArgumentException){}
+        assertEquals(before,s.serialize())
+    }
     @Test fun cameraKeyMoveCopyPreservesStoredShotAndHistory() {
         val s=session()
         val c=SceneEditorSession.Camera(up=listOf(1.0,1.0,0.0),near=.02,far=777.0,aspect=.5625)

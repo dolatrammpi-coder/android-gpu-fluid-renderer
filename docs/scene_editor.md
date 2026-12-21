@@ -1,4 +1,4 @@
-# Prism 2.3 integrated scene editor
+# Prism 2.4 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -145,6 +145,18 @@ visibility window. Read effect fills an existing physics.emitters particle VFX
 track. Apply effect changes its start/end and enable state. Muting skips emission
 without renumbering tracks. The panel does not create new emitters or schedule
 water-contact events, particle-water flow, audio or subtitles.
+
+Restore model times removes the selected whole model's editor visibility and
+animation-start override. Restore selected effect removes only the selected
+particle emitter's editor time/enable override, including a mute. The source
+configuration then supplies those values/count again. Neither action changes
+other tracks, transforms or camera keys, and each can be undone/redone after
+saving. A track with no override is left unchanged without adding history.
+After a restore the numeric fields clear; wait for the preview reload then use
+Read model times or Read effect to inspect the authored values. This also works
+on a reimported Save Copy: authored means the source JSON, not the session's
+starting sidecar. Discard session has different scope and restores all edits to
+their state when the editor session opened.
 
 ## Saving, compatibility and physical scope
 

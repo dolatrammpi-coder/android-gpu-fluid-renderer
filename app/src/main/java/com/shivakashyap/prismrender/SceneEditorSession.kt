@@ -196,6 +196,19 @@ class SceneEditorSession(val root: File) {
     }
     fun editExtra(block: (JSONObject)->Unit) {val doc=extra;block(doc);change(state.copy(extras=doc.toString()))}
     fun setTiming(timing: Timing) {timing.validate();change(state.copy(entries=entries.toMutableList().also {it[selected]=it[selected].copy(timing=timing)}))}
+    fun restoreModelTiming(): Boolean {
+        if(entries[selected].timing==null)return false
+        change(state.copy(entries=entries.toMutableList().also {it[selected]=it[selected].copy(timing=null)}))
+        return true
+    }
+    fun restoreEffectTiming(index: Int): Boolean {
+        require(index>=0) {"Select a particle effect"}
+        val doc=extra;val rows=doc.optJSONArray("effects") ?: return false
+        val kept=(0 until rows.length()).map {rows.getJSONObject(it)}.filter {it.getInt("index")!=index}
+        if(kept.size==rows.length())return false
+        if(kept.isEmpty())doc.remove("effects")else doc.put("effects",JSONArray(kept))
+        change(state.copy(extras=doc.toString()));return true
+    }
     fun follow(camera: Camera,model: Int,node: Int) {
         camera.validate();val doc=extra;doc.remove("camera_track");doc.put("follow",JSONObject().put("model",model).put("node",node))
         change(state.copy(camera=camera,extras=doc.toString()))

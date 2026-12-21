@@ -93,6 +93,12 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(TextView(context).apply {text="Selected whole model • visibility / animation start (seconds)"})
         row(from,until,animation)
         row(action("Read model times") {readModel()},action("Apply model times") {session.setTiming(SceneEditorSession.Timing(seconds(from),seconds(until),seconds(animation)));changed();refresh()})
+        addView(action("Restore model times / मूल समय") {
+            if(session.restoreModelTiming()) {
+                changed();refresh();from.text.clear();until.text.clear();animation.text.clear()
+                Toast.makeText(context,"Model timing restored. Preview load होने पर Read model times दबाएँ।",Toast.LENGTH_LONG).show()
+            } else Toast.makeText(context,"Model पहले से original timing इस्तेमाल कर रहा है।",Toast.LENGTH_SHORT).show()
+        })
         addView(TextView(context).apply {text="Existing particle VFX • start/end and enable (not water/physics events)"})
         addView(effects);row(effectFrom,effectUntil);addView(enabled)
         row(action("Read effect") {readEffect()},action("Apply effect") {
@@ -103,6 +109,14 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
                 for(i in 0 until rows.length())if(rows.getJSONObject(i).getInt("index")!=index)next.put(rows.getJSONObject(i))
                 next.put(JSONObject().put("index",index).put("from",start).put("until",end).put("enabled",enabled.isChecked));doc.put("effects",next)
             };changed();refresh()
+        })
+        addView(action("Restore selected effect / मूल VFX") {
+            val index=effects.selectedItemPosition
+            require(index>=0 && snapshot().optJSONArray("effects")?.optJSONObject(index)!=null) {"No selected particle effect"}
+            if(session.restoreEffectTiming(index)) {
+                changed();refresh();effectFrom.text.clear();effectUntil.text.clear()
+                Toast.makeText(context,"Effect timing/enable restored. Preview load होने पर Read effect दबाएँ।",Toast.LENGTH_LONG).show()
+            } else Toast.makeText(context,"Effect पहले से original settings इस्तेमाल कर रहा है।",Toast.LENGTH_SHORT).show()
         })
         time.setText(now().toString());refresh()
     }

@@ -26,6 +26,10 @@ g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/surface_wave_grid_test.cpp -o "$RENDERE
 "$RENDERER_TEST_BUILD/surface_wave_grid_test"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/coupled_water_test.cpp -o "$RENDERER_TEST_BUILD/coupled_water_test"
 "$RENDERER_TEST_BUILD/coupled_water_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_surface_mesh_test.cpp -o "$RENDERER_TEST_BUILD/water_surface_mesh_test"
+"$RENDERER_TEST_BUILD/water_surface_mesh_test"
+g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_surface_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_surface_gles"
+LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_surface_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.vert"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_wave_gles.cpp "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_wave_gles"
 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/water_wave_gles" "$RENDERER_REPO_ROOT/app/src/main/assets/shaders/pbr_scene.frag"
 g++ "${FLAGS[@]}" "${INCLUDES[@]}" tests/water_state_gles.cpp "$CPP/ProjectConfig.cpp" "$CPP/FluidEngine.cpp" "$CPP/GpuCapabilities.cpp" "$CPP/ShaderUtils.cpp" "${LIBS[@]}" -o "$RENDERER_TEST_BUILD/water_state_gles"
@@ -315,4 +319,34 @@ for style in 0 1; do
   done
 done
 echo 'PASS: coupled renderer output matches at 30/60/120 FPS sampling'
+python3 tests/generate_reflected_wave_test.py "$RENDERER_TEST_BUILD/wave_return" --suite
+for variant in closed open no_response flat; do
+  PRISM_STYLE=1 LIBGL_ALWAYS_SOFTWARE=1 "$RENDERER_TEST_BUILD/smoke_gles" \
+    "$RENDERER_TEST_BUILD/wave_return/$variant" "$RENDERER_TEST_BUILD/wave_return/$variant" \
+    0 1.3 1.8 2.3 2.8 3.5
+done
+python3 - "$RENDERER_TEST_BUILD/wave_return" <<'PYRETURNSURFACE'
+from pathlib import Path
+import sys
+root=Path(sys.argv[1])
+def image(v,i):
+    return (root/f"{v}_{i}.ppm").read_bytes().split(b"\n",3)[3]
+for v in ("open","no_response","flat"):
+    a,b=image(v,0),image("closed",0)
+    # Refining a flat triangle can change a rounded 8-bit pixel by one code.
+    # Wave-on differences below still have to exceed three codes.
+    assert max(abs(x-y) for x,y in zip(a,b)) <= (1 if v=="flat" else 0),("Initial comparison mismatch",v)
+maximum={"open":0,"no_response":0,"flat":0}
+for frame in range(1,6):
+    a=image("closed",frame)
+    for v in maximum:
+        b=image(v,frame)
+        # The fixed camera frames the receiver here, away from the wall.
+        region=(range(30,80),range(145,175)) if v=="no_response" else (range(180),range(320))
+        count=sum(max(abs(a[i+j]-b[i+j]) for j in range(3))>=3
+                  for x in region[0] for y in region[1] for i in [3*(y*180+x)])
+        maximum[v]=max(maximum[v],count)
+assert maximum["open"]>100 and maximum["flat"]>30 and maximum["no_response"]>5,maximum
+print("PASS: single-pulse reflection, receiver response and geometry controls",maximum)
+PYRETURNSURFACE
 printf 'Native regressions passed. Test binaries: %s\n' "$RENDERER_TEST_BUILD"

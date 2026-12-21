@@ -16,6 +16,7 @@
 #include "WaterWaves.h"
 #include "SurfaceWaveGrid.h"
 #include "CoupledWaterClock.h"
+#include "WaterSurfaceMesh.h"
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <android/log.h>
@@ -63,7 +64,7 @@ struct Primitive {
     GLenum mode = GL_TRIANGLES;
     int vertexCount = 0, targetCount = 0, influenceSets = 0;
     uint32_t maximumJoint = 0;
-    bool hasNormals = false;
+    bool hasNormals = false, displacedWater = false;
     glm::vec3 center{0}, minBounds{0}, maxBounds{0};
     Material material;
     std::vector<float> shorelinePositions;
@@ -243,6 +244,7 @@ struct GltfSceneRenderer::Impl {
     scenephysics::CoupledWaterClock coupledClock;
     bool shorelineDirty = true;
     GLuint shorelineTexture = 0, shorelineVao = 0, shorelineVbo = 0;
+    GLsizei shorelineVertexCount=0;
     size_t shorelineModel = 0, shorelineNode = 0;
     glm::vec4 shorelineBounds{0.0f};
     glm::ivec2 shorelineSize{0};
@@ -271,6 +273,7 @@ struct GltfSceneRenderer::Impl {
     float iblMaxLod = 0;
     GLint maxTexture = 0;
     GLint64 maxSsbo = 0;
+    size_t waterVertexBudget=8192;
     bool embeddedCamera = true, natural = false;
     float anisotropy = 1;
     std::vector<unsigned> roles;
@@ -489,7 +492,7 @@ struct GltfSceneRenderer::Impl {
         return checkGl(label);
     }
     bool primitive(const tinygltf::Model& model, const tinygltf::Primitive& source,
-                   const std::vector<GLuint>& images, Primitive& p, bool retainShorelineMesh) {
+                   const std::vector<GLuint>& images, Primitive& p, bool retainShorelineMesh,bool refineWater,size_t waterBudget) {
         const auto position = source.attributes.find("POSITION");
         if (position == source.attributes.end()) return fail("glTF primitive has no POSITION attribute");
         std::vector<float> positions;
@@ -589,6 +592,14 @@ struct GltfSceneRenderer::Impl {
             }
             if (!storage(p.influenceBuffer, influences.data(), influences.size() * sizeof(Influence), "Skin influence upload")) return false;
         }
+        if(retainShorelineMesh && p.mode==GL_TRIANGLES && !p.targetCount && !p.influenceSets) {
+            p.shorelinePositions=positions;p.shorelineIndices=indices;
+        }
+        if(refineWater && p.mode==GL_TRIANGLES && !p.targetCount && !p.influenceSets) {
+            prism::subdivideWater(vertices,indices,waterBudget);
+            p.vertexCount=int(vertices.size());p.count=GLsizei(indices.size());
+            p.displacedWater=maximum.y-minimum.y<=.002f;
+        }
         glGenVertexArrays(1, &p.vao); glBindVertexArray(p.vao);
         glGenBuffers(1, &p.vbo); glBindBuffer(GL_ARRAY_BUFFER, p.vbo);
         glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(vertices.size() * sizeof(Vertex)), vertices.data(), GL_STATIC_DRAW);
@@ -601,10 +612,6 @@ struct GltfSceneRenderer::Impl {
             glVertexAttribPointer(i, sizes[i], GL_FLOAT, GL_FALSE, sizeof(Vertex), reinterpret_cast<const void*>(offsets[i]));
         }
         glBindVertexArray(0);
-        if (retainShorelineMesh && p.mode == GL_TRIANGLES && !p.targetCount && !p.influenceSets) {
-            p.shorelinePositions = std::move(positions);
-            p.shorelineIndices = std::move(indices);
-        }
         return checkGl("glTF geometry upload");
     }
     bool load(const ModelEntry& entry, const ProjectConfig& cfg) {
@@ -719,12 +726,17 @@ struct GltfSceneRenderer::Impl {
         // repair leftovers must never appear as a second motor at the origin.
         std::vector<bool> needed(model.meshes.size(), false);
         for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0) needed[size_t(node.mesh)] = true;
+        std::vector<bool> waterMesh(model.meshes.size(),true);
+        for(size_t i=0;i<asset.timeline.nodes.size();++i) {
+            const auto& node=asset.timeline.nodes[i];
+            if(node.active && node.mesh>=0 && (!asset.waterNodes[i] || node.skin>=0))waterMesh[node.mesh]=false;
+        }
         for (size_t i = 0; i < model.meshes.size(); ++i) if (needed[i]) {
             auto& primitives = asset.meshes[i];
             primitives.resize(model.meshes[i].primitives.size());
             for (size_t j = 0; j < primitives.size(); ++j)
                 if (!primitive(model, model.meshes[i].primitives[j], modelTextures, primitives[j],
-                               asset.shorelineTerrain || asset.fitShoreline)) return false;
+                               asset.shorelineTerrain || asset.fitShoreline, natural && cfg.waterWaves.geometryEnabled && waterMesh[i], cfg.offline?32768:8192)) return false;
         }
         for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0 && node.skin >= 0) {
             const auto& skin = asset.timeline.skins[size_t(node.skin)];
@@ -871,18 +883,24 @@ struct GltfSceneRenderer::Impl {
             glm::vec2(0, 0), glm::vec2(0, 1), glm::vec2(1, 0),
             glm::vec2(1, 0), glm::vec2(0, 1), glm::vec2(1, 1)
         };
-        std::array<Vertex, 6> vertices{};
+        std::vector<Vertex> vertices(6);
         for (size_t i = 0; i < corners.size(); ++i) {
             const auto point = first + extent * corners[i];
             vertices[i].position = glm::vec3(inverse * glm::vec4(point.x, waterY, point.y, 1));
             vertices[i].normal = normal;
             vertices[i].uv0 = vertices[i].uv1 = corners[i];
         }
+        std::vector<uint32_t> shoreIndices={0,1,2,3,4,5};
+        // Flat fitted surfaces use a bounded non-indexed triangle list here.
+        prism::subdivideWater(vertices,shoreIndices,waterVertexBudget);
+        std::vector<Vertex> shoreTriangles;shoreTriangles.reserve(shoreIndices.size());
+        for(auto index:shoreIndices)shoreTriangles.push_back(vertices[index]);
+        shorelineVertexCount=GLsizei(shoreTriangles.size());
         glGenVertexArrays(1, &shorelineVao);
         glBindVertexArray(shorelineVao);
         glGenBuffers(1, &shorelineVbo);
         glBindBuffer(GL_ARRAY_BUFFER, shorelineVbo);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices.data(), GL_STATIC_DRAW);
+        glBufferData(GL_ARRAY_BUFFER, GLsizeiptr(shoreTriangles.size()*sizeof(Vertex)), shoreTriangles.data(), GL_STATIC_DRAW);
         const std::array<int, 6> sizes = {3, 3, 2, 4, 4, 2};
         const std::array<size_t, 6> offsets = {offsetof(Vertex, position), offsetof(Vertex, normal),
             offsetof(Vertex, uv0), offsetof(Vertex, tangent), offsetof(Vertex, color), offsetof(Vertex, uv1)};
@@ -1766,6 +1784,10 @@ void main() {
             const bool fitted = isWater && shorelineTexture && asset.modelIndex == shorelineModel
                                 && size_t(draw.node) == shorelineNode;
             glUniform1i(uniform("uFitShoreline"), fitted);
+            // Vertical or authored sculpted water keeps its existing geometry.
+            const bool horizontal=std::fabs(node.world[0].y)+std::fabs(node.world[2].y)<.002f;
+            glUniform1i(uniform("uDisplaceWater"),isWater && natural && cfg.waterWaves.geometryEnabled &&
+                waveTexture && horizontal && (fitted || p.displacedWater));
             if (fitted) glUniform4fv(uniform("uShorelineBounds"), 1, glm::value_ptr(shorelineBounds));
             glUniformMatrix3fv(uniform("uNormalMatrix"), 1, GL_FALSE, glm::value_ptr(normal));
             glUniform1f(uniform("uHandedness"), determinant < 0 ? -1.0f : 1.0f);
@@ -1829,7 +1851,7 @@ void main() {
             glUniform1i(uniform("uUnlit"), m.unlit);
             glUniform1i(uniform("uHasNormals"), p.hasNormals);
             glBindVertexArray(fitted ? shorelineVao : p.vao);
-            if (fitted) glDrawArrays(GL_TRIANGLES, 0, 6);
+            if (fitted) glDrawArrays(GL_TRIANGLES, 0, shorelineVertexCount);
             else glDrawElements(p.mode, p.count, GL_UNSIGNED_INT, nullptr);
         }
         glBindVertexArray(0);
@@ -1854,6 +1876,7 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     if (vertexBlocks < 4) return state.fail("GPU requires four vertex storage buffers for animated GLB morphs and skinning");
     GLint storageBindings = 0; glGetIntegerv(GL_MAX_SHADER_STORAGE_BUFFER_BINDINGS, &storageBindings);
     if (storageBindings < 8) return state.fail("GPU requires eight shader storage buffer binding points for the combined scene and water pipeline");
+    state.waterVertexBudget=cfg.offline?32768:8192;
     state.natural = cfg.look != 2 && !fileExists(cfg.rootDir + "/shaders/custom_pbr_scene.frag");
     state.anisotropy = 1;
     GLint count = 0;

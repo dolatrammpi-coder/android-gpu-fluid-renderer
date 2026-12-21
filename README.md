@@ -202,3 +202,9 @@ Pro. The existing Wood Wake Splash project works unchanged. Look for split
 wakes, irregular current-driven foam, wet wood and a waterline on GLB collider
 nodes. Returning disturbances feed back into buoyancy, tilt and bounded
 horizontal pressure on a shared 120 Hz clock.
+
+
+[Water surface geometry and the isolated return test](docs/water_surface_geometry.md)
+adds vertical surface displacement in Prism 1.4.0. Generate the direct phone
+project with tests/generate_reflected_wave_test.py and compare the full-width
+wall, open proxy, receiver response and flat geometry controls.

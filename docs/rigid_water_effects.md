@@ -87,8 +87,8 @@ The current transports disturbances and foam. A lower bulk damping lets
 returned wavefronts travel farther. Quiet fields sleep only after their height,
 velocity and foam have decayed below a threshold. Warped value noise breaks
 foam into irregular patches without the old intersecting sine pattern. The fragment shader uses
-height and slope to change refraction, light and normals. The underlying
-GLB vertices stay fixed. Additional surfaces use the analytic fallback.
+height and slope to change refraction, light and normals. Prism 1.4.0 also supports [refined, displaced water geometry](water_surface_geometry.md).
+The original GLB stays intact on disk. Additional surfaces use the analytic fallback.
 
 The event buffer keeps up to 512 body events for 2.8 seconds. Coupled scenes
 advance bodies, authored contacts and water at common ticks. A backward seek

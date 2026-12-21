@@ -26,6 +26,11 @@ uniform mat3 uNormalMatrix;
 uniform mat4 uLightSpaceMatrix;
 uniform vec4 uWindParams; // xyz = wind dir, w = strength
 uniform float uWindTime;
+uniform int uDisplaceWater, uFitShoreline;
+uniform highp sampler2D uWetMudAlbedoTex, uWetnessTex;
+uniform vec4 uWaveBounds, uShorelineBounds, uWaterWaveParams;
+uniform vec2 uWaterWaveDirection, uWaterCurrentVelocity;
+uniform float uSceneTime;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -82,6 +87,26 @@ void main() {
         float phase = worldPosition.x * 1.4 + worldPosition.z * 1.1 + uWindTime;
         float gust = sin(phase) + 0.45 * sin(phase * 2.3 + 1.1);
         worldPosition.xyz += uWindParams.xyz * (gust * uWindParams.w * heightMask);
+    }
+    if(uDisplaceWater!=0) {
+        vec2 point=worldPosition.xz;
+        float height=0.0;
+        if(uWaveBounds.z>0.0)
+            height=textureLod(uWetMudAlbedoTex,(point-uWaveBounds.xy)/uWaveBounds.zw,0.0).r;
+        vec2 d=normalize(uWaterWaveDirection);
+        vec2 e=vec2(.6*d.x-.8*d.y,.8*d.x+.6*d.y);
+        float k=6.2831853/uWaterWaveParams.y;
+        vec2 parcel=point-uWaterCurrentVelocity*uSceneTime;
+        float a=sqrt(9.81*k)*uWaterWaveParams.z;
+        float b=sqrt(9.81*k*1.7)*uWaterWaveParams.z;
+        height+=uWaterWaveParams.x*(sin(dot(parcel,d)*k-a*uSceneTime)
+            +.35*sin(dot(parcel,e)*k*1.7-b*uSceneTime+.7));
+        float coverage=1.0;
+        if(uFitShoreline!=0) {
+            float depth=textureLod(uWetnessTex,(point-uShorelineBounds.xy)/uShorelineBounds.zw,0.0).r;
+            coverage=smoothstep(.015,.20,depth);
+        }
+        worldPosition.y+=height*coverage;
     }
     vWorldPos = worldPosition.xyz;
     vNormal = safeNormalize(uNormalMatrix * normal, vec3(0.0, 1.0, 0.0));

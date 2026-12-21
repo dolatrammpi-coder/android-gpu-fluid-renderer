@@ -11,6 +11,7 @@ in vec4 vColor;
 in vec4 vLightSpacePos;
 in float vLocalY;
 
+uniform int uDisplaceWater;
 uniform int uNatural, uPro, uFiltered, uDecoded, uSurface, uLightCount;
 uniform vec4 uLamp[4], uPower[4], uCone[4];
 uniform vec3 uSH[9];
@@ -26,7 +27,7 @@ uniform sampler2D uMetallicRoughnessTex;
 uniform sampler2D uAoTex;
 uniform sampler2D uEmissiveTex;
 uniform highp sampler2D uHdriTex;
-uniform sampler2D uWetnessTex;
+uniform highp sampler2D uWetnessTex;
 uniform highp sampler2D uWetMudAlbedoTex; // wave texture on dynamic water draws
 uniform vec4 uWaveBounds;
 uniform vec2 uObjectWetLine; // height in world Y, retained wetness
@@ -639,7 +640,7 @@ void main() {
             vec2 uv=gl_FragCoord.xy/vec2(textureSize(uBankDepth,0));
             vec3 eye=(uView*vec4(vWorldPos,1)).xyz;
             float thickness=clamp(bankDepth(uv)+eye.z,0.0,12.0);
-            thickness = max(0.0, thickness + (impactHeight + swell.x) * waveCoverage / max(V.y, 0.25));
+            thickness = max(0.0, thickness + (uDisplaceWater!=0 ? 0.0 : (impactHeight + swell.x)*waveCoverage) / max(V.y, 0.25));
             if (uFitShoreline != 0) thickness = min(thickness, shoreDepth / max(V.y, 0.25));
             vec2 offset=(mat3(uView)*vec3(waterN.x,0,waterN.z)).xy*min(thickness,1.0)*0.055;
             if(bankDepth(uv+offset)+eye.z<=0.0) offset=vec2(0);

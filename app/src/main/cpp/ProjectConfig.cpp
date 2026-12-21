@@ -251,6 +251,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
     const auto waves = member(ph, "water_waves");
     if (r.object(waves, "water_waves")) {
         auto& w = cfg.waterWaves;
+        w.geometryEnabled = r.boolean(waves, "geometry_enabled", w.geometryEnabled);
         w.amplitude = r.number(waves, "amplitude_m", w.amplitude);
         w.wavelength = r.number(waves, "wavelength_m", w.wavelength);
         w.speed = r.number(waves, "speed_scale", w.speed);

@@ -88,6 +88,7 @@ struct StaticColliderConfig {
 };
 
 struct WaterWaveConfig {
+    bool geometryEnabled = true;
     float amplitude = 0.06f; // meters; 0 disables the ambient swell
     float wavelength = 4.0f;
     float speed = 1.0f;

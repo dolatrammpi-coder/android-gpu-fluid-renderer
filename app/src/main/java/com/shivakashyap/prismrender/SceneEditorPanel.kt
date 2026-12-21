@@ -73,6 +73,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             हर destination key पर Smooth, Linear या Cut चुनें। Smooth धीरे शुरू/खत्म होता है, Linear समान गति रखता है, Cut उसी key पर shot बदलता है। Go to selected key उस key की pose fields में भी भरता है।
 
+            Key का समय बदलना हो तो सूची से key चुनें, seconds में नया समय भरें और Move selected key दबाएँ। उसी stored shot की दूसरी key के लिए Copy selected key चुनें। Pose/easing सुरक्षित रहती हैं; occupied समय पर overwrite नहीं होगा।
+
             Follow selected mesh camera को चुने हुए node के centre के साथ चलाता है। Whole model चुना हो तो उसका पहला loaded mesh इस्तेमाल होता है। Stop follow इसे रोकता है।
 
             Model times में visibility का From/Until और animation का start time बदलें। Particle VFX में मौजूदा emitter का start/end और enable बदलें। Water physics events की timing इस track से नहीं बदलती।

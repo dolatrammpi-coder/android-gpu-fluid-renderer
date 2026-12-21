@@ -211,6 +211,21 @@ class SceneEditorSession(val root: File) {
         }
     }
     fun removeCameraKey(time: Double) {editExtra {doc ->val rows=doc.optJSONArray("camera_track") ?: JSONArray();doc.put("camera_track",JSONArray((0 until rows.length()).map {rows.getJSONObject(it)}.filter {kotlin.math.abs(it.getDouble("time")-time)>.0001}))}}
+    /** Move/copy a stored key without reading camera fields or replacing another shot. */
+    fun relocateCameraKey(sourceTime: Double,destinationTime: Double,copy: Boolean=false) {
+        require(sourceTime.isFinite() && destinationTime.isFinite() && destinationTime in 0.0..7200.0) {"Invalid camera key time"}
+        val doc=extra;val rows=doc.optJSONArray("camera_track") ?: error("No camera keys")
+        val keys=(0 until rows.length()).map {rows.getJSONObject(it)}.toMutableList()
+        val index=keys.indexOfFirst {kotlin.math.abs(it.getDouble("time")-sourceTime)<=.0001}
+        require(index>=0) {"Selected camera key no longer exists"}
+        if(!copy && kotlin.math.abs(keys[index].getDouble("time")-destinationTime)<=.0001)return
+        require(keys.none {kotlin.math.abs(it.getDouble("time")-destinationTime)<=.0001}) {"A camera key already exists at that time"}
+        require(!copy || keys.size<512) {"Camera key limit reached"}
+        val moved=JSONObject(keys[index].toString()).put("time",destinationTime)
+        if(!copy)keys.removeAt(index)
+        keys.add(moved);keys.sortBy {it.getDouble("time")}
+        doc.put("camera_track",JSONArray(keys));change(state.copy(extras=doc.toString()))
+    }
     fun draft(position: List<Double>?=null,rotation: List<Double>?=null,scale: List<Double>?=null,camera: Camera?=null): String {
         // Draft construction is pure: use a JSON patch, never mutate disk/history.
         val doc=JSONObject(serialize()).put("_live_geometry",position!=null)

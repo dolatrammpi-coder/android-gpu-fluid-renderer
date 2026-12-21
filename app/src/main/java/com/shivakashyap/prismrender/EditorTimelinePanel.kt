@@ -36,6 +36,17 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private fun row(vararg fields: android.view.View) {addView(LinearLayout(context).apply {fields.forEach {addView(it,LayoutParams(0,LayoutParams.WRAP_CONTENT,1f))}})}
     private fun action(label: String,block:()->Unit)=Button(context).apply {text=label;setOnClickListener {try {block()}catch(e:Exception){Toast.makeText(context,e.message ?: "Timeline error",Toast.LENGTH_LONG).show()}}}
     private fun seconds(field: EditText)=field.text.toString().toDoubleOrNull()?.also {require(it.isFinite() && it>=0 && it<=duration)} ?: error("Enter seconds inside project duration")
+    private fun selectedKey(): JSONObject {
+        val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
+        require(keys.selectedItemPosition in 0 until rows.length()) {"No selected camera key"}
+        return rows.getJSONObject(keys.selectedItemPosition)
+    }
+    private fun relocate(copy: Boolean) {
+        val source=selectedKey().getDouble("time");val destination=seconds(time)
+        session.relocateCameraKey(source,destination,copy);changed();refresh()
+        val rows=session.extra.getJSONArray("camera_track")
+        for(i in 0 until rows.length())if(kotlin.math.abs(rows.getJSONObject(i).getDouble("time")-destination)<=.0001){keys.setSelection(i);break}
+    }
     init {
         orientation=VERTICAL
         addView(TextView(context).apply {text="Timeline • मौजूदा tracks संपादित करें। Camera track fixed camera पर प्राथमिकता लेता है।"})
@@ -50,10 +61,10 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(keys);row(time,easing)
         row(action("Add / Update key") {session.setCameraKey(seconds(time),camera(),listOf("smooth","linear","cut")[easing.selectedItemPosition]);changed();refresh()},
             action("Delete key") {session.removeCameraKey(seconds(time));changed();refresh()})
+        addView(TextView(context).apply {text="सूची से key चुनें → seconds में नया समय भरें → Move या Copy। Stored pose/easing बनी रहेगी; occupied time पर overwrite नहीं होगा।"})
+        row(action("Move selected key") {relocate(false)},action("Copy selected key") {relocate(true)})
         addView(action("Go to selected key") {
-            val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
-            require(keys.selectedItemPosition in 0 until rows.length()) {"No camera keys"}
-            val key=rows.getJSONObject(keys.selectedItemPosition);loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString())
+            val key=selectedKey();loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString())
             val curve=if(key.optBoolean("cut",false))"cut" else key.optString("easing","smooth")
             easing.setSelection(listOf("smooth","linear","cut").indexOf(curve).coerceAtLeast(0));seek(key.getDouble("time").coerceAtMost(duration-.0001))
         })

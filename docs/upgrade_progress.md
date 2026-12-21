@@ -2,6 +2,22 @@
 
 ## Current release
 
+Prism 2.2.0, versionCode 15 adds camera-key retiming/copying to the Timeline.
+Starting branch was 2.1.1 at 7219cb6e5d7c7667def55bd55b871cd3a9163ecd.
+Move selected key and Copy selected key use the stored shot, preserving pose,
+roll/up, lens, clip/aspect and interpolation rather than stale camera fields.
+Keys remain sorted; occupied destinations (0.0001 s tolerance), invalid times
+and copies above the 512-key cap are rejected without changing disk/history.
+Successful edits share atomic persistence and one-step Undo/Redo. A move to its
+own time is a no-op. The UI selects the resulting key after the action.
+
+Validation: 25 editor JVM tests and Android Kotlin compilation, including
+move/copy round trips, rejected-edit rollback, legacy cut metadata and key limits.
+No native/physics/schema changes, project/GLB/ZIP or phone folders. Model/effect
+tracks do not shift with a camera key. Device layout/touch/export checks remain.
+
+## Previous release, 2.1.1
+
 Prism 2.1.1, versionCode 14 fixes transform-handle snapping from 2.1.0
 (0d0932102c368339865c1f6d2ba5aa8e136fde9d). The selected axis is now carried
 through live and committed drags. Only that axis is quantized; off-grid values

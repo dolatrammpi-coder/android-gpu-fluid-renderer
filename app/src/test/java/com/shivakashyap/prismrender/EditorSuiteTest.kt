@@ -9,6 +9,40 @@ import org.json.JSONArray
 import java.io.File
 
 class EditorSuiteTest {
+    @Test fun cameraKeyMoveCopyPreservesStoredShotAndHistory() {
+        val s=session()
+        val c=SceneEditorSession.Camera(up=listOf(1.0,1.0,0.0),near=.02,far=777.0,aspect=.5625)
+        s.setCameraKey(1.0,c,"linear");s.setCameraKey(4.0,c.copy(fovDeg=65.0),"cut")
+        val before=s.serialize();s.relocateCameraKey(1.0,5.0)
+        var rows=s.extra.getJSONArray("camera_track")
+        assertEquals(2,rows.length());assertEquals(4.0,rows.getJSONObject(0).getDouble("time"),0.0)
+        assertEquals(c,SceneEditorSession.Camera.fromJson(rows.getJSONObject(1)))
+        assertEquals("linear",rows.getJSONObject(1).getString("easing"))
+        s.undo();assertEquals(before,s.serialize());s.redo()
+        s.relocateCameraKey(5.0,0.0,true);rows=s.extra.getJSONArray("camera_track")
+        assertEquals(3,rows.length());assertEquals(c,SceneEditorSession.Camera.fromJson(rows.getJSONObject(0)))
+        assertEquals(s.serialize(),SceneEditorSession(s.root).serialize())
+        s.undo();assertEquals(2,s.extra.getJSONArray("camera_track").length())
+    }
+    @Test fun cameraKeyRetimingRejectsConflictsAndLimitWithoutHistoryChanges() {
+        val s=session();s.setCameraKey(1.0,SceneEditorSession.Camera(),"smooth")
+        s.editExtra {it.getJSONArray("camera_track").getJSONObject(0).put("cut",true).put("legacy_note","keep")}
+        s.relocateCameraKey(1.0,2.0,true)
+        assertTrue(s.extra.getJSONArray("camera_track").getJSONObject(1).getBoolean("cut"))
+        assertEquals("keep",s.extra.getJSONArray("camera_track").getJSONObject(1).getString("legacy_note"))
+        val before=s.serialize();val bytes=File(s.root,"scene_edits.json").readText()
+        for((source,dest,copy) in listOf(Triple(1.0,2.0,false),Triple(1.0,2.00001,true),Triple(9.0,3.0,false),Triple(1.0,-1.0,false),Triple(1.0,Double.NaN,false))) {
+            try{s.relocateCameraKey(source,dest,copy);fail("Invalid relocation accepted")}catch(expected:IllegalArgumentException){}
+            assertEquals(before,s.serialize());assertEquals(bytes,File(s.root,"scene_edits.json").readText())
+        }
+        s.relocateCameraKey(1.0,1.0);s.undo()
+        assertEquals(1,s.extra.getJSONArray("camera_track").length()) // no extra no-op/failed history
+        s.editExtra {it.put("camera_track",JSONArray().apply {repeat(512){i->put(SceneEditorSession.Camera().json().put("time",i))}})}
+        val full=s.serialize()
+        try{s.relocateCameraKey(1.0,600.0,true);fail("Key cap exceeded")}catch(expected:IllegalArgumentException){}
+        assertEquals(full,s.serialize());s.relocateCameraKey(1.0,600.0)
+        assertEquals(512,s.extra.getJSONArray("camera_track").length())
+    }
     @Test fun singleAxisSnapPreservesOtherValuesAndUndo() {
         val input=listOf(.26,.37,-.42,7.2,14.4,-8.8,1.08,.97,2.02)
         for(mode in listOf("Move","Rotate","Scale"))for(axis in 0..2) {

@@ -1,4 +1,4 @@
-# Prism 2.1 integrated scene editor
+# Prism 2.2 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -97,6 +97,17 @@ or Cut. Smooth uses smoothstep, Linear moves at constant interpolation speed,
 and Cut holds the previous shot until the destination key. Switching perspective/orthographic
 projection is a cut. Clip/aspect changes use the previous key until the next
 key. This is not a spline/path editor or custom Bezier easing-curve UI.
+
+To retime an existing camera shot, select its key in the list, enter the new
+seconds, then press Move selected key. Copy selected key duplicates that stored
+shot at the entered time. Both preserve the stored pose, roll, lens and easing;
+they do not read the current camera fields or easing selector. A destination
+within 0.0001 s of an existing key is rejected instead of overwriting it. Move
+keeps key count constant; Copy respects the 512-key limit. Each successful action
+is one saved Undo operation. Use Add/Update key when replacing a pose instead.
+Retiming changes neighbouring camera segments only; model/effect timing is not
+shifted. Terminal keys at project duration are allowed, although the preview
+seeks to the last available frame before the end. Phone layout still needs checks.
 
 Follow selected mesh replaces the editor camera track with a fixed camera offset
 following the selected node's world bounds centre. With a whole model selected,

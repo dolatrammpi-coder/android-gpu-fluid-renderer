@@ -30,6 +30,51 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private lateinit var timeline: EditorTimelinePanel
     private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private val details=TextView(context)
+    private val multiSelect=CheckBox(context).apply {text="Multi-select / Group handles";isChecked=session.groupSelection.isNotEmpty()}
+    private val groupStatus=TextView(context)
+    private var groupGesture: EditorGroupGesture?=null
+    private var numericGroupMode: String?=null
+    private var loadedToolsSignature: String?=null
+    private fun newGroupGesture(mode: String=handleMode): EditorGroupGesture {
+        val preset=EditorPrecision.presets[snapPreset.selectedItemPosition]
+        val step=if(!snap.isChecked)0.0 else when(mode){"Rotate"->preset.degrees;"Scale"->preset.scale;else->preset.metres}
+        return EditorGroupGesture(session,snapshot,listOf("World","Local")[axisSpace.selectedItemPosition],
+            listOf("Origin","Centre","Custom")[pivotMode.selectedItemPosition],customPivot(),step)
+    }
+    private fun customPivot()=pivotFields.map {it.text.toString().toDoubleOrNull() ?: error("Enter pivot XYZ")}
+    private fun groupActive()=multiSelect.isChecked && session.groupSelection.isNotEmpty()
+    fun groupKeys(): Set<String> = if(!multiSelect.isChecked)emptySet() else session.groupSelection.mapNotNull {t->runCatching {"${session.resolve(t)}:${t.node}"}.getOrNull()}.toSet()
+    private fun updateGroupStatus() {
+        groupStatus.text="Group: ${session.groupSelection.size}/128 • first root supplies Local axes/Origin. Numeric fields below edit one selection."+
+            session.groupSelection.joinToString(prefix="\n",separator="\n") {t->runCatching {session.label(session.resolve(t))+(if(t.node<0)" • model" else " • ${t.name} [${t.node}]")}.getOrDefault("Removed member — clear/reselect")}
+        selection(if(handlesEnabled())session.selected else -1)
+    }
+    private fun chooseGroup() {
+        require(!hasDraft) {"Apply or cancel the draft first"}
+        val rows=snapshot.optJSONArray("nodes") ?: JSONArray()
+        val choices=mutableListOf<Pair<SceneEditorSession.Target,String>>()
+        for(i in session.entries.indices)choices.add(session.target(i,-1,"") to session.label(i))
+        for(i in 0 until rows.length()) {
+            val r=rows.getJSONObject(i)
+            if(r.optBoolean("editable",true) && r.optBoolean("active"))choices.add(session.target(r.getInt("model"),r.getInt("node"),r.optString("name")) to "${session.label(r.getInt("model"))} / ${r.optString("name")} [${r.getInt("node")}]")
+        }
+        val pending=session.groupSelection.toMutableSet()
+        AlertDialog.Builder(context).setTitle("Choose group • 128 max")
+            .setMultiChoiceItems(choices.map {it.second}.toTypedArray(),choices.map {it.first in pending}.toBooleanArray()) {_,which,checked->if(checked)pending.add(choices[which].first)else pending.remove(choices[which].first)}
+            .setNegativeButton("Cancel",null).setPositiveButton("Use group") {_,_->perform {
+                require(pending.size<=128) {"Select at most 128 members"}
+                session.groupSelection.clear();session.groupSelection.addAll(pending);multiSelect.isChecked=pending.isNotEmpty();groupGesture=null;updateGroupStatus()
+            }}.show()
+    }
+    private fun loadTools() {
+        val tools=session.extra.optJSONObject("editor_tools")
+        val signature=tools?.toString() ?: "default"
+        if(signature==loadedToolsSignature)return
+        loadedToolsSignature=signature
+        axisSpace.setSelection(listOf("World","Local").indexOf(tools?.getString("space") ?: "World"))
+        pivotMode.setSelection(listOf("Origin","Centre","Custom").indexOf(tools?.getString("pivot_mode") ?: "Origin"))
+        (0..2).forEach {pivotFields[it].setText((tools?.getJSONArray("pivot")?.getDouble(it) ?: 0.0).toString())}
+    }
     private val axisSpace=Spinner(context).apply {
         adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("World","Local"))
         contentDescription="Transform handle axis space"
@@ -41,6 +86,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private val pivotFields=listOf("Custom pivot world X (m)","Custom pivot world Y (m)","Custom pivot world Z (m)").map {label->numberField(label).apply {setText("0.0")}}
     fun spatialFrame(): EditorSpatial.Frame? {
         if(cameraMode || timelineMode)return null
+        if(groupActive())return (groupGesture ?: newGroupGesture()).frame
         val preset=EditorPrecision.presets[snapPreset.selectedItemPosition]
         val step=if(!snap.isChecked)0.0 else when(handleMode){"Rotate"->preset.degrees;"Scale"->preset.scale;else->preset.metres}
         val custom=if(pivotMode.selectedItemPosition==2)pivotFields.map {it.text.toString().toDoubleOrNull() ?: error("Enter custom pivot XYZ")}else listOf(0.0,0.0,0.0)
@@ -161,9 +207,15 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Hide/Show छिपाता/दिखाता है। Duplicate उसी जगह copy बनाता है; उसे Position से खिसकाएँ। Undo/Redo पिछला बदलाव लौटाता/दोहराता है।
 
+            Multi-select चालू करें। Choose group से models/static nodes चुनें, या preview tap से member जोड़ें/हटाएँ। Cyan boxes और group list चुने members दिखाते हैं। 128 selections तक रख सकते हैं। Model और उसका child साथ चुनने पर ancestor root ही transform होगा। Unloaded/removed member पर पूरा operation रुकेगा; clear/reselect करें।
+
+            Group handles या Group delta से Move/Rotate/Scale करें; Uniform सभी axes का scale factor है। Centre सभी roots का साझा bounds centre है। Origin और Local axes पहले root से मिलते हैं। Preview group delta के बाद Apply group delta पूरा group एक Undo में save करता है। Cancel draft saved state लौटाता है। Group चालू रहते numeric single-object Apply रोकता है। बाकी single-object actions उसी current selection पर हैं।
+
+            Save axes/pivot से World/Local, pivot mode और Custom XYZ project में persist होते हैं; Save Copy/reimport और Undo/Redo भी इन्हें रखते हैं। Group membership इसी imported-project editor session तक है। Child के पुराने world-offset edits group के साथ rebase होते हैं; shear जरूरी होने पर पूरा group operation रुकेगा।
+
             Tap अब view ray को transformed mesh bounds से जाँचता है और सामने के hit को चुनता है। एक जगह 1.5 second के अंदर जल्दी फिर tap करें तो overlapping objects में अगला चुनता है। यह triangle/alpha-hole exact picking नहीं है; skin/morph/wind/water की बदलती shape का bounds अनुमान है। जरूरत पर node list चुनें।
 
-            Handles में World या Local चुनें। Local model/node की evaluated directions लेता है; numeric fields पुराने editor offsets ही हैं। Origin पर imported origin, Centre पर active catalog bounds का centre, या Custom में world XYZ pivot चुनें और Update handles दबाएँ। Pivot के चारों ओर Rotate/Scale से जरूरी Position compensation अपने आप save होगा। Pivot बदलने से अकेले object नहीं हिलता और Undo नहीं बनता। Tool settings panel दोबारा बनने पर reset होती हैं; किया हुआ transform save रहता है।
+            Handles में World या Local चुनें। Local model/node की evaluated directions लेता है; numeric fields पुराने editor offsets ही हैं। Origin पर imported origin, Centre पर active catalog bounds का centre, या Custom में world XYZ pivot चुनें और Update handles दबाएँ। Pivot के चारों ओर Rotate/Scale से जरूरी Position compensation अपने आप save होगा। Pivot बदलने से अकेले object नहीं हिलता और Undo नहीं बनता। Save axes/pivot दबाने पर tool settings भी project में रहेंगी; किया हुआ transform Apply पर save रहता है।
 
             Snap अब gesture delta का step है: Move metres, Rotate degrees और Scale ratio। Drag शुरू होने पर axes/pivot freeze होते हैं। Tilted/non-uniform case में axis Scale को shear चाहिए तो operation रुकता है; aligned axis या numeric Scale लें। पहले fields Apply/Cancel करें और preview reload होने दें। Physics-driven body की live pose/final replay अलग हो सकती है।
 
@@ -237,6 +289,43 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val body=LinearLayout(context).apply { orientation=VERTICAL }
         modelControls.addView(TextView(context).apply { text="Object चुनें → slider खींचें या number भरें → Apply दबाएँ";textSize=14f })
         modelControls.addView(objects);modelControls.addView(nodes);modelControls.addView(details)
+        modelControls.addView(multiSelect);modelControls.addView(groupStatus)
+        multiSelect.setOnCheckedChangeListener {_,_->groupGesture=null;updateGroupStatus()}
+        modelControls.addView(action("Choose group / कई objects चुनें") {chooseGroup()})
+        modelControls.addView(action("Add/remove selected from group") {
+            savedTransformOnly();val target=session.target()
+            if(target in session.groupSelection)session.groupSelection.remove(target)
+            else {require(session.groupSelection.size<128);session.groupSelection.add(target)}
+            multiSelect.isChecked=session.groupSelection.isNotEmpty();groupGesture=null;updateGroupStatus()
+        })
+        modelControls.addView(action("Select all loaded models") {
+            savedTransformOnly()
+            val rows=snapshot.optJSONArray("nodes") ?: JSONArray()
+            val models=(0 until rows.length()).map {rows.getJSONObject(it)}.filter {it.optBoolean("active")}.map {it.getInt("model")}.distinct()
+            require(models.size<=128) {"Choose at most 128 models"}
+            session.groupSelection.clear();session.groupSelection.addAll(models.map {session.target(it,-1,"")})
+            multiSelect.isChecked=models.isNotEmpty();groupGesture=null;updateGroupStatus()
+        })
+        modelControls.addView(action("Clear group") {cancelDraft();session.groupSelection.clear();multiSelect.isChecked=false;refresh()})
+        val groupMode=Spinner(context).apply {adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Move","Rotate","Scale","Uniform"));contentDescription="Group delta mode"}
+        val groupAxis=Spinner(context).apply {adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("X","Y","Z"));contentDescription="Group delta axis"}
+        val groupAmount=numberField("Group delta: metres/degrees or positive scale factor").apply {setText("1.0")}
+        modelControls.addView(TextView(context).apply {text="Group delta • Move metres / Rotate degrees / Scale factor. Uniform scales all axes. Centre is shared; Origin/Local use the first root."})
+        modelControls.addView(groupMode);modelControls.addView(groupAxis);modelControls.addView(groupAmount)
+        fun editGroup(commit: Boolean) {
+            require(groupActive()) {"Choose a group first"}
+            val mode=listOf("Move","Rotate","Scale","Uniform")[groupMode.selectedItemPosition]
+            require(numericGroupMode==null || numericGroupMode==mode) {"Cancel the group draft before changing mode"}
+            if(groupGesture==null){savedTransformOnly();groupGesture=newGroupGesture(mode);numericGroupMode=mode}
+            val edits=groupGesture!!.edits(mode,groupAxis.selectedItemPosition,
+                groupAmount.text.toString().toDoubleOrNull() ?: error("Enter group delta"))
+            if(commit){session.applyGroup(edits);changed();refresh()}
+            else {val layer=session.groupDraft(edits);hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)}
+        }
+        modelControls.addView(action("Preview group delta") {editGroup(false)})
+        modelControls.addView(action("Apply group delta / एक Undo") {editGroup(true)})
+        modelControls.addView(action("Cancel group draft") {cancelDraft();refresh()})
+
         modelControls.addView(Spinner(context).apply {
             adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Move","Rotate","Scale"))
             onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
@@ -261,6 +350,11 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             }
         })
         modelControls.addView(action("Update handles / pivot दिखाएँ") {spatialFrame();selection(session.selected)})
+        modelControls.addView(action("Save axes/pivot / project में रखें") {
+            require(!hasDraft) {"Apply/cancel draft first"}
+            session.saveEditorTools(listOf("World","Local")[axisSpace.selectedItemPosition],listOf("Origin","Centre","Custom")[pivotMode.selectedItemPosition],customPivot())
+            refresh()
+        })
         val spatialListener=object: AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
             override fun onItemSelected(parent: AdapterView<*>?,view: View?,position: Int,id: Long) {selection(if(handlesEnabled())session.selected else -1)}
@@ -270,6 +364,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             fields(modelControls,label,values.slice(row*3..row*3+2))
         }
         modelControls.addView(action("बदलाव लगाएँ / Apply transform") {
+            require(!groupActive()) {"Use Apply group delta for the group, or turn Multi-select off for individual fields"}
             val parsed=values.map { it.text.toString().trim().toDoubleOrNull() ?: error("Enter finite X, Y and Z numbers") }
             session.apply(parsed.subList(0,3),parsed.subList(3,6),parsed.subList(6,9))
             changed();refresh()
@@ -412,7 +507,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         refresh()
     }
     fun refresh() {
-        hasDraft=false
+        hasDraft=false;groupGesture=null;numericGroupMode=null
+        loadTools();updateGroupStatus()
         updating=true
         objects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,session.entries.indices.map {session.label(it)})
         objects.setSelection(session.selected)
@@ -471,7 +567,13 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     fun pick(row: JSONObject) {
         cancelDraft();session.selected=row.getInt("model")
         session.selectedNode=if(row.optBoolean("editable",true))row.getInt("node") else -1
-        session.selectedNodeName=row.optString("name");nodeSignature="";refresh();updateScene(snapshot)
+        session.selectedNodeName=row.optString("name")
+        if(multiSelect.isChecked) {
+            val target=session.target()
+            if(target in session.groupSelection)session.groupSelection.remove(target)
+            else if(session.groupSelection.size<128)session.groupSelection.add(target)
+        }
+        nodeSignature="";refresh();updateScene(snapshot)
     }
     fun handlesEnabled()= !cameraMode && !timelineMode
     fun previewMode()=if(cameraMode)"Camera" else if(timelineMode)"Disabled" else handleMode
@@ -482,9 +584,19 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             if(finished)Toast.makeText(context,"Camera draft तैयार है—Apply fixed camera या Add/Update key दबाएँ।",Toast.LENGTH_SHORT).show()
         }
     }
-    fun handleSpatialStart(): List<Double> {savedTransformOnly();return handleStart()}
+    fun handleSpatialStart(): List<Double> {
+        savedTransformOnly()
+        groupGesture=if(groupActive())newGroupGesture()else null
+        return groupGesture?.primaryValues ?: handleStart()
+    }
     fun handleStart(): List<Double> = values.map {it.text.toString().toDoubleOrNull() ?: error("Enter valid transform")}
-    fun handleDrag(v: List<Double>,commit: Boolean,axis: Int) {
+    fun handleDrag(v: List<Double>,commit: Boolean,axis: Int,amount: Double) {
+        groupGesture?.let {gesture->
+            val edits=gesture.edits(handleMode,axis,amount)
+            if(commit){session.applyGroup(edits);changed();refresh()}
+            else {val layer=session.groupDraft(edits);hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)}
+            return
+        }
         perform {
             val adjusted=v // Frozen spatial handle math already applies tool-delta snapping.
             filling=true;adjusted.forEachIndexed {i,n ->values[i].setText(n.toString())};filling=false

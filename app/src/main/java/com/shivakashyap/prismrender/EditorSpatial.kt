@@ -131,6 +131,28 @@ object EditorSpatial {
         if((0..2).all {i->(0..2).all {j->abs(rotation(angles)[i][j]-r[i][j])<1e-10}})for(i in 0..2)out[3+i]=values[3+i]
         return checked(out)
     }
+    /** Conjugates descendant world-offset edits when an ancestor receives a group delta. */
+    fun rebaseInherited(values: List<Double>,frame: Frame,mode: String,axis: Int,raw: Double): List<Double> {
+        checked(values)
+        if(mode=="Move")return values
+        val amount=if(mode=="Uniform" || frame.snap<=0)raw else if(mode=="Scale")1+round((raw-1)/frame.snap)*frame.snap else round(raw/frame.snap)*frame.snap
+        require(amount.isFinite())
+        if((mode=="Rotate" && amount==0.0) || (mode in setOf("Scale","Uniform") && amount==1.0))return values
+        val u=unit(frame.axes[axis])
+        fun linear(inverse: Boolean): List<List<Double>> {
+            if(mode=="Uniform") {require(amount>0);val f=if(inverse)1/amount else amount;return List(3){i->List(3){j->if(i==j)f else 0.0}}}
+            if(mode=="Scale") {require(amount>0);val f=if(inverse)1/amount else amount;return List(3){i->List(3){j->(if(i==j)1.0 else 0.0)+(f-1)*u[i]*u[j]}}}
+            require(mode=="Rotate")
+            val a=Math.toRadians(if(inverse)-amount else amount);val c=cos(a);val sn=sin(a)
+            val skew=listOf(listOf(0.0,-u[2],u[1]),listOf(u[2],0.0,-u[0]),listOf(-u[1],u[0],0.0))
+            return List(3){i->List(3){j->(if(i==j)c else 0.0)+(1-c)*u[i]*u[j]+sn*skew[i][j]}}
+        }
+        val d=linear(false);val inv=linear(true)
+        val r=rotation(values.subList(3,6));val a=List(3){i->List(3){j->r[i][j]*values[6+j]}}
+        val result=product(product(d,a),inv);val (angles,scales)=decompose(result)
+        val t=matrixVector(d,values.take(3));val out=t+angles+scales
+        return checked(out)
+    }
     private fun checked(v: List<Double>)=v.also {
         require(v.take(6).all {it.isFinite() && abs(it)<=1e6} && v.takeLast(3).all {it.isFinite() && it in .001..1000.0}) {"Transform exceeds editor limits"}
     }

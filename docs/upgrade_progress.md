@@ -2,6 +2,38 @@
 
 ## Current release
 
+Prism 2.10.0, versionCode 23 implements the connected editor group milestone,
+starting from cc9c861da97f316b35ce950fa3eb666a4a8a56d9 (2.9.0).
+
+- Multi-selection of up to 128 models/static nodes through a checklist, preview
+  toggle taps, active-model select-all and current-selection add/remove controls.
+  Stable source/copy IDs and node/name guards protect identity; cyan bounds and
+  member labels show the group. Membership is imported-session state.
+- Shared World/Local group Move/Rotate/Scale handles and numeric delta preview/
+  apply, plus uniform scaling. Centre is aggregate loaded root bounds; Origin
+  and Local use the first normalized root; Custom is a shared world pivot.
+- Snapshot ancestor metadata normalizes parent/child overlaps. Existing descendant
+  world-offset rows are rebased with the ancestor delta; incompatible shear,
+  missing identities or out-of-range results reject the complete operation.
+- Group drafts are pure JSON patches. One atomic save/history step commits all
+  roots and descendant compensation. Undo/Redo covers the entire change, and
+  failed persistence retains saved state/history. No-op rows are skipped.
+- Save axes/pivot persists project-wide shared tool settings in optional
+  editor_tools sidecar metadata. Save Copy/reimport, panel reopen and Undo/Redo
+  preserve the saved settings; authored GLB pivots stay unchanged.
+
+Per the user's explicit instruction, NO JVM/native/GLES tests or rendered runtime
+checks were run for this release. Android Kotlin compilation and C++ syntax
+compilation are the only code verification, plus diff review. This release must
+not inherit the previous release's test-pass claim. Phone UI, group gesture,
+parent/child compensation, saved-tool history, performance and export verification
+remain pending with the user. This is not a fully tested production DCC editor.
+The 4096-node catalog limit, TRS/shear restrictions, approximate bound selection,
+whole-model skin editing and independent world-space physics/light/emitter scope
+remain. No new user assets, scene packages, ZIPs or phone test folders.
+
+## Previous release, 2.9.0
+
 Prism 2.9.0, versionCode 22 adds ray-bound selection and spatial handle tools,
 starting from 92eaaee4813f96d0d8cf9859ec93866bf059494f (2.8.0).
 

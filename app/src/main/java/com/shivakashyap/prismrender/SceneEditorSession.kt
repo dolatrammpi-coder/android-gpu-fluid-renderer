@@ -13,6 +13,61 @@ class SceneEditorSession(val root: File) {
             JSONObject(text).put(if(legacy) "name" else "project_name",name).toString(2)
     }
     data class Source(val label: String, val path: String)
+    data class Target(val modelKey: String,val node: Int=-1,val name: String="")
+    data class GroupEdit(val target: Target,val values: List<Double>)
+    val groupSelection=linkedSetOf<Target>()
+    fun modelKey(index: Int)=entries[index].let {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}
+    fun target(model: Int=selected,node: Int=selectedNode,name: String=selectedNodeName)=Target(modelKey(model),node,if(node<0)"" else name)
+    fun resolve(target: Target): Int = entries.indices.firstOrNull {modelKey(it)==target.modelKey}
+        ?: error("A group object was removed; clear/reselect the group")
+    fun groupEntry(target: Target): Entry {
+        val model=resolve(target)
+        if(target.node<0)return entries[model]
+        val rows=extra.optJSONArray("nodes") ?: JSONArray()
+        for(i in 0 until rows.length()) {
+            val row=rows.getJSONObject(i)
+            if(row.getInt("model")==model && row.getInt("node")==target.node) {
+                require(row.getString("name")==target.name) {"Group node identity changed"}
+                val t=row.getJSONObject("transform")
+                fun v(key: String)=(0..2).map {t.getJSONArray(key).getDouble(it)}
+                return Entry(entries[model].sourceIndex,visible=row.optBoolean("visible",true),position=v("translation"),rotation=v("rotation_deg"),scale=v("scale"))
+            }
+        }
+        return Entry(entries[model].sourceIndex)
+    }
+    private fun groupDocument(edits: List<GroupEdit>): JSONObject {
+        require(edits.isNotEmpty() && edits.size<=4224 && edits.map {it.target}.distinct().size==edits.size) {"Select 1–128 distinct group roots"}
+        val doc=JSONObject(serialize())
+        val existing=doc.optJSONArray("nodes") ?: JSONArray()
+        val nodes=(0 until existing.length()).map {existing.getJSONObject(it)}.toMutableList()
+        for(edit in edits) {
+            val model=resolve(edit.target);val v=edit.values;require(v.size==9)
+            val old=groupEntry(edit.target)
+            if(v==old.position+old.rotation+old.scale)continue
+            val transform=JSONObject().put("translation",JSONArray(v.take(3))).put("rotation_deg",JSONArray(v.subList(3,6))).put("scale",JSONArray(v.takeLast(3)))
+            if(edit.target.node<0)doc.getJSONArray("objects").getJSONObject(model).put("transform",transform)
+            else {
+                val row=nodes.firstOrNull {it.getInt("model")==model && it.getInt("node")==edit.target.node}
+                if(row!=null){require(row.getString("name")==edit.target.name);row.put("transform",transform)}
+                else nodes.add(JSONObject().put("model",model).put("node",edit.target.node).put("name",edit.target.name).put("visible",true).put("transform",transform))
+            }
+        }
+        if(nodes.isNotEmpty())doc.put("nodes",JSONArray(nodes))
+        decode(doc.toString());return doc
+    }
+    fun groupDraft(edits: List<GroupEdit>)=groupDocument(edits).put("_live_geometry",true).toString()
+    fun applyGroup(edits: List<GroupEdit>): Boolean {
+        val doc=groupDocument(edits);val next=decode(doc.toString())
+        if(next==state)return false
+        change(next);return true
+    }
+    fun saveEditorTools(space: String,mode: String,pivot: List<Double>) {
+        val doc=extra
+        val tools=JSONObject().put("space",space).put("pivot_mode",mode).put("pivot",JSONArray(pivot))
+        if(doc.optJSONObject("editor_tools")?.toString()==tools.toString())return
+        doc.put("editor_tools",tools);change(state.copy(extras=doc.toString()))
+    }
+
     enum class TransformPart { ALL, POSITION, ROTATION, SCALE }
     private data class TransformValues(val position: List<Double>,val rotation: List<Double>,val scale: List<Double>)
     private var transformClipboard: TransformValues? = null
@@ -153,7 +208,7 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
         return State(entries,camera,extras.toString())
     }

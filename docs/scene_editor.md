@@ -1,8 +1,50 @@
-# Prism 2.9 integrated scene editor
+# Prism 2.10 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
+
+## Multi-selection and shared transforms
+
+Enable Multi-select / Group handles. Choose group opens model/static-node
+checkboxes; Add/remove selected and preview taps toggle members, and Select all
+loaded models selects active catalog models. Clear group empties membership.
+The group list and cyan bounds identify members. Membership uses stable source/
+copy identity plus node/name, surviving panel recreation in the same imported
+session; it is not serialized across project reload/app restart. Limit: 128
+selected members. An unavailable, removed, hidden or changed root blocks the
+whole operation and requires reload/reselection, rather than editing a partial
+group. Skinned geometry remains whole-model selection.
+
+Ancestor roots cover their selected children, so a model plus one of its nodes,
+or a mesh parent plus its descendant, is transformed once. Existing descendant
+world-offset edits are conjugated into the ancestor's new frame; incompatible
+shear or limits reject the entire group. Related descendant edit rows can change
+as compensation while their relative visual placement is preserved.
+
+Group handles and numeric Group delta use a shared pivot and shared axis basis.
+Centre unions active loaded bounds under every root; Origin and Local axes use
+the first normalized root. Custom is a shared world point. Move accepts metres,
+Rotate degrees, Scale a positive axis factor, and Uniform a positive factor on
+all three axes. Uniform is available numerically when axis scaling would require
+shear. The existing axis-scale shear guard remains in force. Numeric fields
+below continue to inspect a single current selection; Apply transform is blocked
+while a group is active to avoid applying those absolute values to everyone.
+Other single-object controls keep their labelled scope.
+
+Preview group delta freezes the original poses and pivot. Apply group delta
+(or handle release) saves all root/descendant rows in one atomic transaction and
+one Undo step. Cancel group draft/Undo-before-Apply abandons the live preview.
+No-op rows are skipped. Validation or persistence failure leaves the saved layer
+and history intact. Change numeric mode only after cancelling an existing group
+draft. Source geometry/assets are not rewritten. Physics replay and independent
+manual collider/light/emitter limitations below still apply.
+
+Save axes/pivot records World/Local, Origin/Centre/Custom and custom XYZ in the
+optional editor_tools metadata. This is a project-wide shared tool pivot, not a
+change to the authored GLB origin. Saving settings is undoable and Save Copy
+preserves them. The native renderer ignores this UI metadata; final transforms
+continue to use existing offset TRS.
 
 ## Objects, picking and transform handles
 
@@ -31,8 +73,10 @@ Choose Origin (imported model/node origin), Centre (world AABB centre), or Custo
 (world XYZ metres) as the handle pivot. Whole-model Centre unions active loaded
 catalog mesh bounds; the 4096-node catalog cap still applies. Enter a custom
 pivot and press Update handles to redraw. Changing tool settings does not edit
-the object or create history. These settings belong to the panel and reset when
-it is recreated; the resulting compensated transforms remain saved/exportable.
+the object or create history. Save axes/pivot persists axis space, pivot mode and custom world XYZ in the
+project edit layer, independently of the transformed geometry. Saved settings
+return on panel recreation, Save Copy/reimport and Undo/Redo; unsaved tool
+choices remain temporary. The resulting compensated transforms remain exportable.
 A custom world pivot stays fixed; Centre/Origin are evaluated for each new drag.
 
 Drag freezes the captured axes, pivot, origin and snap step. Rotate and Scale
@@ -308,6 +352,6 @@ accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
 MediaCodec export still require the installed phone APK. Mesa image checks are
 correctness checks, not Adreno performance claims. This is an integrated basic
 editor, not a production DCC editor. Exact triangle/pixel picking, editable skin/bones,
-multi-selection, node duplication, persistent/authored pivots, shear editing, custom Bezier easing, camera path
+node duplication, authored GLB pivots, shear editing, custom Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.
 

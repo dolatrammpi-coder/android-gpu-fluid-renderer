@@ -2,6 +2,12 @@ package com.shivakashyap.prismrender
 import org.json.JSONObject
 object EditorExtras {
     fun validate(doc: JSONObject,models: Int) {
+        doc.optJSONObject("editor_tools")?.let {tools->
+            require(tools.getString("space") in setOf("World","Local"))
+            require(tools.getString("pivot_mode") in setOf("Origin","Centre","Custom"))
+            val pivot=tools.getJSONArray("pivot");require(pivot.length()==3)
+            for(i in 0..2)require(pivot.get(i) is Number && pivot.getDouble(i).isFinite() && kotlin.math.abs(pivot.getDouble(i))<=1e6)
+        }
         fun model(index: Int) {require(index in 0 until models)}
         doc.optJSONArray("nodes")?.let { rows ->
             require(rows.length()<=4096);val seen=mutableSetOf<String>()

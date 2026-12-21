@@ -15,10 +15,11 @@ import kotlin.math.*
 /** Preview-only world-axis handles. Picking uses projected mesh bounds, not GPU pixel IDs. */
 class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>,private val mode: ()->String,
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
-    private val drag: (List<Double>,Boolean,Int)->Unit,private val cancel: ()->Unit,
+    private val drag: (List<Double>,Boolean,Int,Double)->Unit,private val cancel: ()->Unit,
     private val cameraStart: ()->SceneEditorSession.Camera,
     private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit,
-    private val spatialFrame: ()->EditorSpatial.Frame?) : View(context) {
+    private val spatialFrame: ()->EditorSpatial.Frame?,
+    private val groupKeys: ()->Set<String>) : View(context) {
     private var nodes=JSONArray()
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private var origin=Pair(0f,0f)
@@ -37,6 +38,7 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     }
     private var frozenFrame: EditorSpatial.Frame?=null
     private var rejectedGesture=false
+    private var latestAmount=0.0
     private val pickCycle=EditorSpatial.Cycle()
     private var snapshot=JSONObject()
     private var hasHandles=false
@@ -104,6 +106,17 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         hasHandles=false
+        val group=groupKeys()
+        paint.color=Color.CYAN;paint.style=Paint.Style.STROKE;paint.strokeWidth=2*density
+        for(i in 0 until nodes.length())runCatching {
+            val row=nodes.getJSONObject(i)
+            if(row.optBoolean("visible") && ("${row.getInt("model")}:${row.getInt("node")}" in group || ("${row.getInt("model")}:"+(-1)) in group)) {
+                val b=row.getJSONArray("bounds")
+                val lo=x(b.getDouble(0).coerceIn(-2.0,2.0));val hi=x(b.getDouble(2).coerceIn(-2.0,2.0))
+                canvas.drawRect(lo,y(b.getDouble(3).coerceIn(-2.0,2.0)),hi,y(b.getDouble(1).coerceIn(-2.0,2.0)),paint)
+            }
+        }
+        paint.style=Paint.Style.FILL
         val frame=runCatching {spatialFrame()}.getOrNull() ?: return
         val center=runCatching {EditorSpatial.project(frame.projection,frame.pivot)}.getOrNull() ?: return
         if(center[2] !in -1.0..1.0)return
@@ -161,7 +174,7 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                 if(axis>=0) {
                     try {
                         frozenFrame=spatialFrame() ?: error("Preview handles are not ready")
-                        before=start();latest=before;gestureAxis=axes[axis];gestureUnits=units[axis]
+                        before=start();latest=before;latestAmount=if(mode()=="Scale")1.0 else 0.0;gestureAxis=axes[axis];gestureUnits=units[axis]
                     }catch(e:Exception){rejectedGesture=true;Toast.makeText(context,e.message ?: "Cannot use this handle",Toast.LENGTH_LONG).show()}
                 }
                 parent?.requestDisallowInterceptTouchEvent(true);return true
@@ -181,14 +194,15 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                             "Scale" -> exp((delta/(100*density)).toDouble())
                             else -> (delta/gestureUnits.coerceAtLeast(2f)).coerceIn(-1000f,1000f).toDouble()
                         }
+                        latestAmount=amount
                         latest=EditorSpatial.transform(before,frozenFrame ?: error("Handles changed"),mode(),axis,amount)
-                        drag(latest,false,axis)
+                        drag(latest,false,axis,latestAmount)
                     }catch(e:Exception){rejectedGesture=true;cancel();Toast.makeText(context,e.message ?: "Invalid transform",Toast.LENGTH_LONG).show()}
                 };return true
             }
             MotionEvent.ACTION_UP -> {
                 if(rejectedGesture){axis=-1;parent?.requestDisallowInterceptTouchEvent(false);return true}
-                if(axis>=0 && latest.isNotEmpty()){if(latest!=before)drag(latest,true,axis)else cancel()}
+                if(axis>=0 && latest.isNotEmpty()){if(latest!=before)try {drag(latest,true,axis,latestAmount)}catch(e:Exception){cancel();Toast.makeText(context,e.message ?: "Group save failed",Toast.LENGTH_LONG).show()}else cancel()}
                 else if(hypot(event.x-downX,event.y-downY)<12*density) {
                     val candidates=EditorSpatial.hits(snapshot,(event.x/width*2-1).toDouble(),(1-event.y/height*2).toDouble())
                     val pickIndex=pickCycle.choose(candidates,event.x.toDouble(),event.y.toDouble(),event.eventTime,(12*density).toDouble())

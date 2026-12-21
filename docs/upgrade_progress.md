@@ -2,6 +2,27 @@
 
 ## Current release
 
+Prism 2.6.0, versionCode 19 adds atomic camera-range Move/Copy on top of
+2.5.0 at e4ca011c3ccfe24e1bc0810a20bf2649e68bf391. Timeline accepts inclusive
+start/end times and a signed shift, with selected-key endpoint shortcuts. Move
+vacates all selected source times; Copy retains originals. Stored shot pose,
+roll/up, lens, gaps and easing/legacy cut metadata are preserved. Resulting keys
+must remain within project duration, respect the 0.0001-second collision guard
+and the 512-key cap. The whole operation is persisted as one Undo/Redo step;
+zero-offset Move is a no-op. A selected shot follows its resulting time.
+Model/effect tracks are independent. Range fields remain as entered.
+
+Validation: 38 editor JVM tests pass, including six new range regressions for
+source overlap, copy/negative shifts, endpoint keys, metadata, save/reopen,
+Undo/Redo, no-op redo retention, collisions/invalid input, capacity and failed-save
+rollback. Editor Kotlin sources and Android UI wiring compile against Android
+API 35 framework classes. git diff --check passes. No native/schema change.
+Phone numeric keyboard, layout, touch and final MediaCodec export still require
+device validation. Moving ranges can change adjacent interpolation segments;
+this does not add animation/VFX creation tracks or arbitrary camera curves.
+
+## Previous release, 2.5.0
+
 Prism 2.5.0, versionCode 18 adds confirmed removal of editor-created whole-model
 copies, starting at c69754909da8822cac8d1b9e5dd006d46f526d31 (2.4.0).
 Source models and individual nodes cannot be deleted. Removing a copy atomically
@@ -260,3 +281,4 @@ Do not create or deliver new scene projects, GLB assets, ZIP packages or phone
 test folders unless the user asks. App source, documentation and necessary
 private automated-test data remain part of implementation. Keep a concise
 record here of later shipped changes and outstanding limitations.
+

@@ -18,6 +18,11 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private val until=number("Until seconds")
     private val animation=number("Animation start seconds")
     private val time=number("Camera key seconds")
+    private val rangeFrom=number("Range start seconds")
+    private val rangeUntil=number("Range end seconds")
+    private val rangeOffset=number("Shift by seconds (+ / −)").apply {
+        inputType=inputType or InputType.TYPE_NUMBER_FLAG_SIGNED
+    }
     private val easing=Spinner(context).apply {
         adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Smooth","Linear","Cut"))
         contentDescription="Camera key interpolation"
@@ -60,6 +65,22 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         val rows=session.extra.getJSONArray("camera_track")
         for(i in 0 until rows.length())if(kotlin.math.abs(rows.getJSONObject(i).getDouble("time")-destination)<=.0001){keys.setSelection(i);break}
     }
+    private fun relocateRange(copy: Boolean) {
+        val offset=rangeOffset.text.toString().toDoubleOrNull() ?: error("Enter signed shift seconds")
+        val start=seconds(rangeFrom);val end=seconds(rangeUntil)
+        val previous=session.extra.optJSONArray("camera_track")?.optJSONObject(keys.selectedItemPosition)?.getDouble("time")
+        val count=session.relocateCameraRange(start,end,offset,duration,copy)
+        if(count==0) {
+            Toast.makeText(context,"समय नहीं बदला।",Toast.LENGTH_SHORT).show();return
+        }
+        changed();refresh()
+        previous?.let {old ->
+            val destination=if(old in start..end)old+offset else old
+            val rows=session.extra.getJSONArray("camera_track")
+            for(i in 0 until rows.length())if(rows.getJSONObject(i).getDouble("time")==destination){keys.setSelection(i);break}
+        }
+        Toast.makeText(context,"$count camera keys ${if(copy) "copied / नकल हुई" else "moved / खिसकीं"}. Undo से वापस करें।",Toast.LENGTH_LONG).show()
+    }
     init {
         orientation=VERTICAL
         addView(TextView(context).apply {text="Timeline • मौजूदा tracks संपादित करें। Camera track fixed camera पर प्राथमिकता लेता है।"})
@@ -82,6 +103,14 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(action("Go to selected key") {
             goKey(selectedKey())
         })
+        addView(TextView(context).apply {text="Camera range / कई shots साथ खिसकाएँ • Start और End दोनों शामिल हैं। Shift: + आगे, − पीछे। Model/VFX times अलग रहेंगे।"})
+        row(rangeFrom,rangeUntil)
+        row(action("Start = selected key") {rangeFrom.setText(selectedKey().getDouble("time").toString())},
+            action("End = selected key") {rangeUntil.setText(selectedKey().getDouble("time").toString())})
+        addView(rangeOffset)
+        row(action("Move camera range / खिसकाएँ") {relocateRange(false)},
+            action("Copy camera range / नकल") {relocateRange(true)})
+        rangeFrom.setText("0.0");rangeUntil.setText(duration.toString());rangeOffset.setText("1.0")
         addView(action("Follow selected mesh (model = first mesh)") {
             val c=SceneEditorSession.Camera.fromJson(snapshot().getJSONObject("camera"))
             val nodes=snapshot().optJSONArray("nodes") ?: JSONArray()
@@ -144,3 +173,4 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     }
     fun updateTime() {if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
 }
+

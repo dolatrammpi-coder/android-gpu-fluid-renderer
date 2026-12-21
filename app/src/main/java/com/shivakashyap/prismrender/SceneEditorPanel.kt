@@ -77,6 +77,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Key का समय बदलना हो तो सूची से key चुनें, seconds में नया समय भरें और Move selected key दबाएँ। उसी stored shot की दूसरी key के लिए Copy selected key चुनें। Pose/easing सुरक्षित रहती हैं; occupied समय पर overwrite नहीं होगा।
 
+            कई camera shots साथ खिसकाने के लिए Camera range में Start/End भरें (दोनों शामिल)। Selected key से भी range के सिरे भर सकते हैं। Shift में +2 से दो seconds आगे, −2 से पीछे जाएँ। Move camera range या Copy camera range दबाएँ। Keys के बीच का अंतर, pose/lens/easing सुरक्षित रहेंगे। टकराव या project सीमा पार होने पर पूरा बदलाव रुकेगा। पूरा range एक Undo है; model/VFX समय अलग रहते हैं।
+
             Follow selected mesh camera को चुने हुए node के centre के साथ चलाता है। Whole model चुना हो तो उसका पहला loaded mesh इस्तेमाल होता है। Stop follow इसे रोकता है।
 
             Model times में visibility का From/Until और animation का start time बदलें। Particle VFX में मौजूदा emitter का start/end और enable बदलें। Water physics events की timing इस track से नहीं बदलती।
@@ -379,3 +381,4 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
 
 }
+

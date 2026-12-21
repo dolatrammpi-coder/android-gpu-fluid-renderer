@@ -1,4 +1,4 @@
-# Prism 2.5 integrated scene editor
+# Prism 2.6 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -118,6 +118,22 @@ Retiming changes neighbouring camera segments only; model/effect timing is not
 shifted. Terminal keys at project duration are allowed, although the preview
 seeks to the last available frame before the end. Phone layout still needs checks.
 
+Camera range moves or copies all stored camera keys between Range start and
+Range end, including both endpoints. Type the endpoints or use Start/End =
+selected key. Shift by seconds is signed: +2 moves later, -2 moves earlier.
+Move camera range vacates the selected source times before checking the result;
+Copy camera range retains every original key. Gaps, poses, roll/up, lens, easing
+and legacy cut metadata are preserved. A single-time range selects one key.
+
+Every resulting key must stay between zero and project duration (terminal keys
+are allowed). Keys within 0.0001 seconds of each other and copies exceeding 512
+keys reject the entire operation. A zero-offset Move is a no-op; zero-offset
+Copy collides and is rejected. Successful changes persist as one Undo/Redo step
+and survive Save Copy/reimport. The selected shot follows its moved/copied time
+when it belongs to the range. Range fields stay as entered for the next action.
+Camera fields are not sampled, and model/effect timing is not shifted. Adjacent
+camera interpolation segments can change when a range moves across other keys.
+
 Follow selected mesh replaces the editor camera track with a fixed camera offset
 following the selected node's world bounds centre. With a whole model selected,
 its first loaded mesh is used. This follows node/rig transforms, with approximate
@@ -211,3 +227,4 @@ correctness checks, not Adreno performance claims. This is an integrated basic
 editor, not a production DCC editor. Exact mesh picking, editable skin/bones,
 multi-selection, node duplication, pivot editing, custom Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.
+

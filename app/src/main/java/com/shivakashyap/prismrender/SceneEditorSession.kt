@@ -261,6 +261,27 @@ class SceneEditorSession(val root: File) {
         keys.add(moved);keys.sortBy {it.getDouble("time")}
         doc.put("camera_track",JSONArray(keys));change(state.copy(extras=doc.toString()))
     }
+    /** Retimes a closed range as one transaction; moving keys vacate their old times. */
+    fun relocateCameraRange(from: Double,until: Double,offset: Double,duration: Double,copy: Boolean=false): Int {
+        require(duration.isFinite() && duration>0 && duration<=7200) {"Invalid project duration"}
+        require(from.isFinite() && until.isFinite() && from>=0 && until>=from && until<=duration && offset.isFinite()) {"Enter a valid camera range and signed offset"}
+        val doc=extra;val rows=doc.optJSONArray("camera_track") ?: error("No camera keys")
+        val keys=(0 until rows.length()).map {rows.getJSONObject(it)}
+        val picked=keys.filter {it.getDouble("time") in from..until}
+        require(picked.isNotEmpty()) {"No camera keys inside range"}
+        if(!copy && offset==0.0)return 0
+        require(!copy || keys.size+picked.size<=512) {"Camera key limit reached"}
+        val shifted=picked.map {key ->
+            val time=key.getDouble("time")+offset
+            require(time.isFinite() && time in 0.0..duration) {"Shifted camera keys must stay inside project duration"}
+            JSONObject(key.toString()).put("time",time)
+        }
+        val retained=if(copy)keys else keys.filter {it.getDouble("time") !in from..until}
+        val result=(retained+shifted).sortedBy {it.getDouble("time")}
+        require(result.zipWithNext().all {(a,b)->b.getDouble("time")-a.getDouble("time")>.0001}) {"Camera keys would overlap (0.0001 s tolerance)"}
+        doc.put("camera_track",JSONArray(result));change(state.copy(extras=doc.toString()))
+        return picked.size
+    }
     fun draft(position: List<Double>?=null,rotation: List<Double>?=null,scale: List<Double>?=null,camera: Camera?=null): String {
         // Draft construction is pure: use a JSON patch, never mutate disk/history.
         val doc=JSONObject(serialize()).put("_live_geometry",position!=null)
@@ -305,3 +326,4 @@ class SceneEditorSession(val root: File) {
         } finally {temp.delete()}
     }
 }
+

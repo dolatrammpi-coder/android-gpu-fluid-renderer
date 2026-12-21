@@ -226,3 +226,9 @@ is available in Prism 1.7.0. Scene Editor → Camera sets world position, look-a
 target and perspective/orthographic framing for the whole video. Restore authored
 camera recovers the original camera. Camera/model edits share Undo/Redo and Save
 Copy. Gesture navigation, tracking and keyframe editing remain future work.
+
+
+Prism 1.8.0 adds fixed-camera Orbit, Pan and Zoom step buttons in Scene Editor.
+Apply a fixed camera first. Navigation uses the entered fields and supports
+Undo/Redo. See [camera navigation](docs/scene_editor.md#camera-navigation-in-prism-180)
+for step sizes, limits and the distinction from future gesture/keyframe editing.

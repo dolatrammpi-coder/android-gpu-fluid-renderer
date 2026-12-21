@@ -35,6 +35,15 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             }
         }
     }
+    private fun readCamera(): SceneEditorSession.Camera {
+        val v=cameraValues.map {it.text.toString().trim().toDoubleOrNull() ?: error("Enter finite camera numbers")}
+        return SceneEditorSession.Camera(v.subList(0,3),v.subList(3,6),v[6],v[7])
+    }
+    private fun navigate(operation: (SceneEditorSession.Camera) -> SceneEditorSession.Camera) {
+        require(session.camera!=null) { "Apply a fixed camera before navigating" }
+        session.applyCamera(operation(readCamera()))
+        changed();refresh()
+    }
     private fun fields(parent: LinearLayout, label: String, fields: List<EditText>, axes: Boolean=true) {
         parent.addView(TextView(context).apply {text=label})
         parent.addView(LinearLayout(context).apply {
@@ -82,10 +91,27 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             text="Apply fixes this shot for the entire video. Initial fields are a default pose, not the imported GLB view. World up is Y."
         })
         cameraControls.addView(action("Apply fixed camera") {
-            val v=cameraValues.map {it.text.toString().trim().toDoubleOrNull() ?: error("Enter finite camera numbers")}
-            session.applyCamera(SceneEditorSession.Camera(v.subList(0,3),v.subList(3,6),v[6],v[7]))
+            session.applyCamera(readCamera())
             changed();refresh()
         })
+        cameraControls.addView(TextView(context).apply {
+            text="Step controls apply the entered camera fields. Orbit 5°, pan 5% of distance/ortho height, zoom 10%. Apply a fixed camera first."
+        })
+        fun navigationRow(vararg buttons: Pair<String, () -> Unit>) {
+            cameraControls.addView(LinearLayout(context).apply {
+                buttons.forEach { (label,block) -> addView(action(label,block),LayoutParams(0,LayoutParams.WRAP_CONTENT,1f)) }
+            })
+        }
+        navigationRow("Orbit left" to {navigate {CameraNavigation.orbit(it,-5.0,0.0)}},
+            "Orbit right" to {navigate {CameraNavigation.orbit(it,5.0,0.0)}})
+        navigationRow("Orbit up" to {navigate {CameraNavigation.orbit(it,0.0,5.0)}},
+            "Orbit down" to {navigate {CameraNavigation.orbit(it,0.0,-5.0)}})
+        navigationRow("Pan left" to {navigate {CameraNavigation.pan(it,-.05,0.0)}},
+            "Pan right" to {navigate {CameraNavigation.pan(it,.05,0.0)}})
+        navigationRow("Pan up" to {navigate {CameraNavigation.pan(it,0.0,.05)}},
+            "Pan down" to {navigate {CameraNavigation.pan(it,0.0,-.05)}})
+        navigationRow("Zoom in" to {navigate {CameraNavigation.zoom(it,.9)}},
+            "Zoom out" to {navigate {CameraNavigation.zoom(it,1/.9)}})
         cameraControls.addView(action("Restore authored camera") {session.restoreAuthoredCamera();changed();refresh()})
         body.addView(modelControls);body.addView(cameraControls)
         val time=EditText(context).apply {

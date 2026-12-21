@@ -62,6 +62,28 @@ The existing renderer clip range remains 0.05–200 m for perspective and
 placement does not add orbit gestures, roll, tracking or camera keyframe editing.
 Authored focus/aperture animation is retained even while the shot is overridden.
 
+## Camera navigation in Prism 1.8.0
+
+Apply fixed camera first, then use the step buttons in the Camera tab. Each
+button uses the visible numeric fields, including any numbers you just entered,
+and immediately applies the result to preview and the saved edit layer. Undo
+reverts the whole operation. No source camera is overwritten.
+
+- Orbit left/right changes azimuth by 5 degrees about the look-at target.
+- Orbit up/down changes elevation by 5 degrees, clamped to ±85 degrees.
+- Pan moves camera and target together along view-relative right/up axes. The
+  step is 5% of target distance for perspective or 5% of orthographic height.
+- Zoom in multiplies perspective target distance or orthographic height by 0.9.
+  Zoom out divides by 0.9. Perspective FOV stays constant. Orthographic camera
+  position stays constant. Repeated zoom is bounded to 0.02–1000 m target distance
+  or 0.01–1000 m orthographic height. Existing render clipping still applies.
+
+Out-of-bounds results show an error and leave saved edits/history intact.
+Buttons require an active fixed camera to avoid replacing an authored animated
+camera accidentally. These are tap controls, with no drag/pinch gestures or
+capture of the active GLB view. The fixed shot applies throughout the video.
+Reloading preview replays physics, so allow time for larger scenes.
+
 ## Physics and camera scope
 
 Node-derived static colliders follow model transforms and editor visibility.
@@ -106,3 +128,6 @@ framing, and require an exact image match after restoring the authored camera.
 Run the full native suite with
 tests/run_native_tests.sh. Device interaction and SAF provider behaviour need
 the installed APK on the phone.
+
+CameraNavigationTest adds target/radius preservation, pole limits, view-relative
+pan, perspective/orthographic zoom, navigation bounds and saved-history checks.

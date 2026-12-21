@@ -13,7 +13,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private val changed: () -> Unit, private val selection: (Int) -> Unit,
     private val save: () -> Unit, private val done: () -> Unit,
     private val previewSeconds: Double, private val seek: (Double) -> Unit,
-    private val duration: Double,private val now: ()->Double,private val play: ()->Unit,
+    private val duration: Double,private val fps: Int,private val now: ()->Double,private val play: ()->Unit,
     private val live: (String)->Unit,private val cancelDraft: ()->Unit) : LinearLayout(context) {
     private val objects=Spinner(context)
     private val nodes=Spinner(context)
@@ -70,6 +70,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             Timeline कैसे इस्तेमाल करें
 
             Bar से समय चुनें और छोड़ें। Play/Pause से shots देखें। Camera tab में Use current view और sliders से pose चुनें, फिर यहाँ समय भरकर Add/Update key दबाएँ।
+
+            Start/End से पहला/आखिरी frame देखें। −1/+1 frame चुने FPS पर एक frame आगे/पीछे करता है। Previous/Next camera key से shots के बीच जाएँ। एक ही displayed frame में कई keys हों तो अलग key देखने के लिए सूची चुनें।
 
             हर destination key पर Smooth, Linear या Cut चुनें। Smooth धीरे शुरू/खत्म होता है, Linear समान गति रखता है, Cut उसी key पर shot बदलता है। Go to selected key उस key की pose fields में भी भरता है।
 
@@ -240,7 +242,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         navigationRow("Zoom in" to {navigate {CameraNavigation.zoom(it,.9)}},
             "Zoom out" to {navigate {CameraNavigation.zoom(it,1/.9)}})
         cameraControls.addView(action("Restore authored camera") {session.restoreAuthoredCamera();changed();refresh()})
-        timeline=EditorTimelinePanel(context,session,duration,now,seek,play,{snapshot},{readCamera()},{c ->lens=c;fillCamera(c)}) {changed();refresh()}
+        timeline=EditorTimelinePanel(context,session,duration,fps,now,seek,play,{snapshot},{readCamera()},{c ->lens=c;fillCamera(c)}) {changed();refresh()}
         timelineControls.addView(timeline)
         body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls)
         val time=EditText(context).apply {

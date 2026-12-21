@@ -8,7 +8,7 @@ import org.json.JSONObject
 
 /** Bounded timeline for existing model, camera and particle-emitter tracks. */
 class EditorTimelinePanel(context: Context,private val session: SceneEditorSession,
-    private val duration: Double,private val now: ()->Double,private val seek: (Double)->Unit,
+    private val duration: Double,private val fps: Int,private val now: ()->Double,private val seek: (Double)->Unit,
     private val play: ()->Unit,private val snapshot: ()->JSONObject,
     private val camera: ()->SceneEditorSession.Camera,private val loadCamera: (SceneEditorSession.Camera)->Unit,
     private val changed: ()->Unit) : LinearLayout(context) {
@@ -29,6 +29,19 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private val scrub=SeekBar(context).apply {max=10000;contentDescription="Timeline scrub"}
     private var seeking=false
     private var keySignature=""
+    private val clock=EditorFrameTime(duration,fps)
+    private fun goKey(key: JSONObject) {
+        loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString())
+        val curve=if(key.optBoolean("cut",false))"cut" else key.optString("easing","smooth")
+        easing.setSelection(listOf("smooth","linear","cut").indexOf(curve).coerceAtLeast(0))
+        seek(clock.seconds(clock.frame(key.getDouble("time"))))
+    }
+    private fun adjacentKey(direction: Int) {
+        val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
+        val index=clock.adjacentKey((0 until rows.length()).map {rows.getJSONObject(it).getDouble("time")},now(),direction)
+            ?: return
+        keys.setSelection(index);goKey(rows.getJSONObject(index))
+    }
     private fun number(label: String)=EditText(context).apply {
         hint=label;contentDescription=label;inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
         setSingleLine(true)
@@ -52,10 +65,13 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(TextView(context).apply {text="Timeline • मौजूदा tracks संपादित करें। Camera track fixed camera पर प्राथमिकता लेता है।"})
         addView(summary);addView(scrub)
         row(action("▶ / Pause",play),action("Use current time") {time.setText(now().toString())})
+        row(action("Start") {seek(0.0)},action("−1 frame") {seek(clock.step(now(),-1))},
+            action("+1 frame") {seek(clock.step(now(),1))},action("End") {seek(clock.seconds(clock.count-1))})
+        row(action("Previous camera key") {adjacentKey(-1)},action("Next camera key") {adjacentKey(1)})
         scrub.setOnSeekBarChangeListener(object: SeekBar.OnSeekBarChangeListener {
             override fun onStartTrackingTouch(bar: SeekBar){seeking=true}
             override fun onProgressChanged(bar: SeekBar,p: Int,user: Boolean){if(user){summary.text="${"%.3f".format(p*duration/10000)} s / $duration s"}}
-            override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek((bar.progress*duration/10000).coerceAtMost((duration-.0001).coerceAtLeast(0.0)))}
+            override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek(clock.seconds(clock.frame(bar.progress*duration/10000)))}
         })
         addView(TextView(context).apply {text="Camera keys • pose को Camera tab में बदलकर यहाँ add/update करें"})
         addView(keys);row(time,easing)
@@ -64,9 +80,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(TextView(context).apply {text="सूची से key चुनें → seconds में नया समय भरें → Move या Copy। Stored pose/easing बनी रहेगी; occupied time पर overwrite नहीं होगा।"})
         row(action("Move selected key") {relocate(false)},action("Copy selected key") {relocate(true)})
         addView(action("Go to selected key") {
-            val key=selectedKey();loadCamera(SceneEditorSession.Camera.fromJson(key));time.setText(key.getDouble("time").toString())
-            val curve=if(key.optBoolean("cut",false))"cut" else key.optString("easing","smooth")
-            easing.setSelection(listOf("smooth","linear","cut").indexOf(curve).coerceAtLeast(0));seek(key.getDouble("time").coerceAtMost(duration-.0001))
+            goKey(selectedKey())
         })
         addView(action("Follow selected mesh (model = first mesh)") {
             val c=SceneEditorSession.Camera.fromJson(snapshot().getJSONObject("camera"))
@@ -114,5 +128,5 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         if(effects.adapter?.count!=fx.length())effects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until fx.length()).map {"$it. ${fx.getJSONObject(it).optString("type")}"})
         updateTime()
     }
-    fun updateTime() {if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
+    fun updateTime() {if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
 }

@@ -2,6 +2,25 @@
 
 ## Current release
 
+Prism 2.3.0, versionCode 16 adds frame-accurate timeline navigation on top of
+2.2.0 (6775342a48e856c1f94e4cf23affa3804b54a8fd). Start/End, ±1-frame and
+Previous/Next camera-key controls share a validated frame-time mapper using
+the selected preview FPS and the export's rounded frame count. Exact n/fps
+seeks no longer truncate to the previous frame due to floating-point error.
+The timeline shows a one-based frame number/count and FPS. Scrub/key seeks
+clamp to valid rendered frames; keys sharing a displayed frame are skipped by
+adjacent-key navigation to avoid getting stuck. Stored key times remain exact.
+
+Validation passes 28 JVM tests, covering frame mapping/stepping at 24/30/48/60/120 FPS, long and
+fractional durations, endpoint/same-frame key navigation and existing editor
+history, plus Android Kotlin compilation. Native physics/renderer unchanged.
+These are inspection controls, not additional physics substeps or retimed
+animation. Seeking still replays simulation and can take time. Device layout,
+rapid-tap feel and MediaCodec validation remain phone checks. No new scene,
+asset, ZIP or phone test folder was created.
+
+## Previous release, 2.2.0
+
 Prism 2.2.0, versionCode 15 adds camera-key retiming/copying to the Timeline.
 Starting branch was 2.1.1 at 7219cb6e5d7c7667def55bd55b871cd3a9163ecd.
 Move selected key and Copy selected key use the stored shot, preserving pose,

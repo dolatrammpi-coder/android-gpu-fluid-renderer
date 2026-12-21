@@ -377,7 +377,7 @@ class MainActivity : AppCompatActivity() {
                 save={chooseEditorCopyName()},
                 done={closeSceneEditor()},
                 previewSeconds=editorPreviewFrame.toDouble()/previewFps,
-                duration=project.durationSeconds.toDouble(),now={editorPreviewFrame.toDouble()/previewFps},
+                duration=project.durationSeconds.toDouble(),fps=previewFps,now={editorPreviewFrame.toDouble()/previewFps},
                 play={
                     cancelEditorDraft();val playing=!previewPlaying.get();previewPlaying.set(playing)
                     handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(playing)handler.post(previewTick)else previewFrame=editorPreviewFrame
@@ -389,7 +389,7 @@ class MainActivity : AppCompatActivity() {
                 seek={seconds ->
                     cancelEditorDraft();stopPreview()
                     require(seconds.isFinite() && seconds>=0 && seconds<project.durationSeconds) {"Time must be inside the project duration"}
-                    editorPreviewFrame=(seconds*previewFps).toInt()
+                    editorPreviewFrame=EditorFrameTime(project.durationSeconds,previewFps).frame(seconds)
                     previewFrame=editorPreviewFrame
                     glView.requestRender()
                 })

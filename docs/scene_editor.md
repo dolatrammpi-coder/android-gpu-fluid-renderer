@@ -1,4 +1,4 @@
-# Prism 2.2 integrated scene editor
+# Prism 2.3 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -127,6 +127,15 @@ use numeric editing for supported views outside the navigation defaults.
 The scrub bar selects a time on release and Play/Pause previews the project.
 The time display reflects the actual displayed frame. Seeking can replay water
 and rigid-body simulation, so late times may take longer.
+
+Start/End jump to the first/last exportable frame. −1 frame and +1 frame step
+at the selected preview FPS; frame numbers in the display start at 1. Previous
+camera key and Next camera key select/load a stored editor key and seek to its
+displayed frame. A key between frame times maps to the preceding frame, while
+its original time remains in the key field. Keys in the same displayed frame
+are skipped by these navigation buttons; use the key list to inspect each one.
+Terminal keys at duration map to the last frame. At either end the controls
+remain bounded. They pause playback and cancel rendered drafts like other seeks.
 
 Read model times fills the currently selected whole model's visibility From,
 Until and animation start. Apply model times saves all three. Visibility Until

@@ -1,4 +1,6 @@
-# Prism Control API + MCP — 2.19.0 (33)
+# Prism Control API + MCP — introduced in 2.19.0 (33)
+
+2.19.1 adds [preview PNG screenshots and physics-state consistency](preview_png.md).
 
 On the phone import a project, open Scene Editor and let preview load. Toggle
 **Control API / MCP** ON. It listens on **127.0.0.1:8085**, without a token,
@@ -107,6 +109,7 @@ curl -s http://127.0.0.1:8085/v1/call -H 'Content-Type: application/json' \
 | scene.get | none |
 | scene.patch / scene.validate | revision:string, ops:array |
 | scene.select | model_key:string, optional node:integer/name:string |
+| preview.screenshot | optional max_width/max_height integers; PNG + frame metadata |
 | preview.seek | seconds:number within project |
 | preview.play | playing:boolean |
 | history.undo / history.redo | revision:string |

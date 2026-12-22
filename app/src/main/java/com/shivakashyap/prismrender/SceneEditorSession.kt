@@ -178,6 +178,8 @@ class SceneEditorSession(val root: File) {
         sources=models
         state=if(layer.exists()) decode(read(layer).toString()) else State(sources.indices.map { Entry(it) },extras="{\"physics_linked\":true}")
         initial=serialize()
+        // New-session defaults must reach the native loader before its next frame.
+        if(!layer.exists())persist()
     }
     fun label(i: Int): String {
         val e=state.entries[i];val source=sources[e.sourceIndex]

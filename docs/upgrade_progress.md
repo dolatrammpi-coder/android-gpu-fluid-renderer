@@ -2,6 +2,35 @@
 
 ## Current release
 
+Prism 2.19.1, versionCode 34 fixes linked-physics initial state and adds preview
+PNG screenshots, starting from 759518b7e06be0459b747c40c08b5b950c7c47d3 (2.19.0).
+
+- Root cause: new editor defaults held physics_linked=true only in memory,
+  while native preview read no sidecar and used false. New working layers now
+  persist immediately; opening editor reloads native state and clears stale
+  snapshots. Existing saved/legacy false modes are retained, not migrated.
+- Revision-tagged snapshots and API consistency/current flags distinguish
+  pending/old/draft frames from current saved physics. Native catalog values
+  remain actual rendered values; mismatches are not hidden by rewriting flags.
+- Save preview PNG button, preview.screenshot HTTP/MCP tool and Termux screenshot
+  helper capture the final GPU frame with exact time/frame/snapshot metadata.
+  GLES readback runs after rendering; RGBA row flip/ARGB conversion, bounded
+  resize and PNG compression run off the UI/GL threads. MCP emits image content.
+- Playback pauses, drafts must be applied/cancelled, capture is single-flight,
+  foreground/ready only, and errors/timeouts/lifecycle changes report failures.
+  Phone saving uses Android's document picker; CLI refuses file overwrite.
+  Default output fits 1024x1024; bounds <=2048, source <=4MP, PNG <=8MiB.
+
+Existing draft/restore test assertions now compare the persisted baseline; tests
+were not executed.
+
+Validation: Android Kotlin compilation, Python syntax and diff checks. No tests,
+live edits/captures or rendered-frame checks were run as requested. Phone
+physics/reload and screenshot appearance/frame/SAF/MCP image checks remain
+pending. This is not an APK/NDK link. See preview_png.md for full semantics.
+
+## Previous release, 2.19.0
+
 Prism 2.19.0, versionCode 33 adds Prism Control API + MCP on 127.0.0.1:8085,
 starting from 77bd07c7614fae4a3c333a73d71278ccc85ae2cf (2.18.0).
 

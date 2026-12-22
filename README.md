@@ -2,7 +2,7 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-The current Prism feature branch ships **2.19.0** with a separate
+The current Prism feature branch ships **2.19.1** with a separate
 `com.shivakashyap.prismrender` application package. The current editor workflow
 is in [scene_editor.md](docs/scene_editor.md). Timeline now authors whole-model
 position/rotation/scale keys with Smooth/Linear/Cut/custom Bezier easing, independent
@@ -21,7 +21,9 @@ Version **1.1.0** adds scene animation to the existing Real Water app. Previousl
 
 Prism Control API + MCP provides opt-in token-free Termux control on
 `127.0.0.1:8085`: read scene, validated batch edits, playback and shared history.
-See [control API and Termux commands](docs/control_api.md).
+See [control API and Termux commands](docs/control_api.md). Preview PNG capture
+is available through the phone, Termux and MCP image content
+([screenshot guide](docs/preview_png.md)).
 
 ## Install and render
 

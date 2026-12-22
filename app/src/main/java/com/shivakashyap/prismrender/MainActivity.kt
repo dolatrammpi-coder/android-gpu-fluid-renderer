@@ -47,6 +47,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainControls: View
     private lateinit var editorContainer: FrameLayout
     private var editorSession: SceneEditorSession? = null
+    private data class PngRequest(val id: String,val project: ImportedProject,val revision: Int,val epoch: Long,val maxWidth: Int,val maxHeight: Int,val complete: (JSONObject)->Unit)
+    private val pngBusy=AtomicBoolean(false)
+    private val pendingPng=AtomicReference<PngRequest?>(null)
+    private val pngExecutor=Executors.newSingleThreadExecutor()
+    private var pendingPngSave: ByteArray?=null
+    @Volatile private var resumedForCapture=false
+    private val pickPng=registerForActivityResult(ActivityResultContracts.CreateDocument("image/png")) {uri->
+        val bytes=pendingPngSave;pendingPngSave=null
+        if(uri!=null && bytes!=null)lifecycleScope.launch {
+            try {withContext(Dispatchers.IO){contentResolver.openOutputStream(uri,"w")?.use {it.write(bytes)} ?: error("Cannot write PNG")};statusText.text="PNG screenshot saved"}
+            catch(e: Exception){statusText.text="PNG save failed: ${e.message}"}
+        }
+    }
     private var controlServer: PrismControlServer?=null
     private var controlDocument=""
     private var controlProject=""
@@ -191,6 +204,7 @@ class MainActivity : AppCompatActivity() {
                         if(previewReloadRequested)glView.requestRender()
                         previewFrame = if(editorActive)editorPreviewFrame else 0
                         if (!previewReady) {
+                            pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Preview load failed"))
                             showPreviewError(NativeFluidRenderer.nativeLastError(false))
                             return
                         }
@@ -199,7 +213,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         announcePreviewReady = false
                     }
-                    if (!previewReady) return
+                    if (!previewReady) {pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Preview unavailable"));return}
                     editorDraft.getAndSet(null)?.let {layer ->
                         if(NativeFluidRenderer.nativePreviewLayer(layer))draftActive=true
                         else runOnUiThread {statusText.text="Draft rejected: ${NativeFluidRenderer.nativeLastError(false)}"}
@@ -207,15 +221,18 @@ class MainActivity : AppCompatActivity() {
                     NativeFluidRenderer.nativeSelectPreviewModel(editorSelection,editorNode,editorActive)
                     val renderedPickRevision=previewRevision
                     val renderedPickEpoch=editorPickEpoch
-                    if (!NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, previewFps.toFloat())) {
+                    val frameToRender=previewFrame;val renderedFps=previewFps
+                    if (!NativeFluidRenderer.nativeStepPreviewFrame(frameToRender, renderedFps.toFloat())) {
                         previewReady = false
+                        pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Preview render failed"))
                         showPreviewError(NativeFluidRenderer.nativeLastError(false))
                         return
                     }
                     if(editorActive && currentProject===project) {
-                        editorPreviewFrame=previewFrame
+                        editorPreviewFrame=frameToRender
                         val renderedSnapshot=NativeFluidRenderer.nativeEditorSnapshot()
-                        latestEditorSnapshot=renderedSnapshot
+                        if(previewRevision==renderedPickRevision && editorPickEpoch==renderedPickEpoch)
+                            latestEditorSnapshot=JSONObject(renderedSnapshot).put("_revision",renderedPickRevision).put("_pick_epoch",renderedPickEpoch).put("_draft",draftActive).toString()
                         if(snapshotPending.compareAndSet(false,true))runOnUiThread {
                             snapshotPending.set(false)
                             if(editorActive && currentProject===project)runCatching {
@@ -226,7 +243,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    if (previewPlaying.get()) previewFrame = (previewFrame + 1) % project.frameCount(previewFps)
+                    pendingPng.getAndSet(null)?.let {capture->readPngFrame(capture,project,frameToRender,renderedFps)}
+                    if (previewPlaying.get()) previewFrame = (frameToRender + 1) % project.frameCount(previewFps)
                 }
             })
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
@@ -330,6 +348,16 @@ class MainActivity : AppCompatActivity() {
             catch(e: Exception){statusText.text="Control server: ${e.message}"}
         }}
         root.addView(controlButton)
+        root.addView(Button(this).apply {text="Save preview PNG / फोटो सहेजें";setOnClickListener {
+            if(pendingPngSave!=null){statusText.text="Finish the existing PNG save first";return@setOnClickListener}
+            requestPng(JSONObject()) {result->handler.post {
+                if(destroyed.get() || !resumedForCapture)return@post
+                if(result.optBoolean("ok")) {
+                    pendingPngSave=android.util.Base64.decode(result.getString("png_base64"),android.util.Base64.DEFAULT)
+                    pickPng.launch("Prism_preview_${System.currentTimeMillis()}.png")
+                }else statusText.text="PNG: ${result.optString("error")}"
+            }}
+        }})
         root.addView(editorContainer)
         root.addView(controls)
         editorButton=Button(this).apply {
@@ -384,6 +412,9 @@ class MainActivity : AppCompatActivity() {
             if(!editorActive)editorPreviewFrame=previewFrame
             editorActive=true
             val session=editorSession ?: SceneEditorSession(project.rootDir).also {editorSession=it}
+            // The first session may have created scene_edits.json with linked defaults.
+            // Reload even if the old preview was already marked ready.
+            previewRevision++;previewReloadRequested=true;latestEditorSnapshot="{}"
             val panel=SceneEditorPanel(this,session,
                 changed={
                     editorDraft.set(null);draftActive=false;stopPreview()
@@ -452,7 +483,70 @@ class MainActivity : AppCompatActivity() {
         glView.requestRender()
     }
 
+    private fun requestPng(args: JSONObject,id: String=java.util.UUID.randomUUID().toString(),complete: (JSONObject)->Unit) {
+        try {
+            PrismControl.checkArguments("preview.screenshot",args)
+            check(resumedForCapture && !destroyed.get() && !isImporting.get() && !isExporting.get()) {"Resume Prism preview; import/export must be idle"}
+            val project=currentProject ?: error("Import a project first")
+            check(editorActive && previewReady && !previewReloadRequested) {"Open Scene Editor and wait for ready preview"}
+            check(activeEditorPanel?.hasControlDraft()!=true && !draftActive && editorDraft.get()==null) {"Apply/cancel draft before capture"}
+            val width=args.optInt("max_width",1024);val height=args.optInt("max_height",1024)
+            require(width in 64..2048 && height in 64..2048 && width.toLong()*height<=4194304) {"PNG bounds: 64–2048 pixels per side"}
+            check(pngBusy.compareAndSet(false,true)) {"A PNG capture is already in progress"}
+            stopPreview();previewFrame=editorPreviewFrame
+            val request=PngRequest(id,project,previewRevision,editorPickEpoch,width,height) {result->
+                pngBusy.set(false)
+                handler.post {controlLog.addLast(JSONObject().put("time_ms",System.currentTimeMillis()).put("command","preview.screenshot").put("ok",result.optBoolean("ok")));while(controlLog.size>100)controlLog.removeFirst()}
+                complete(result)
+            }
+            check(pendingPng.compareAndSet(null,request)) {"A screenshot is already pending"}
+            glView.requestRender()
+        }catch(e: Exception){complete(JSONObject().put("ok",false).put("error",e.message ?: "Screenshot failed"))}
+    }
+    private fun readPngFrame(request: PngRequest,project: ImportedProject,frame: Int,fps: Int) {
+        try {
+            check(editorActive && currentProject===request.project && project===request.project && previewRevision==request.revision && editorPickEpoch==request.epoch && !previewReloadRequested && !draftActive && resumedForCapture) {"Scene changed before capture; retry"}
+            val width=previewWidth;val height=previewHeight
+            require(width>0 && height>0 && width.toLong()*height<=4194304) {"Preview surface exceeds 4 megapixels"}
+            val rgba=java.nio.ByteBuffer.allocateDirect(width*height*4)
+            val old=IntArray(1);GLES30.glGetIntegerv(GLES30.GL_READ_FRAMEBUFFER_BINDING,old,0)
+            try {
+                GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER,0)
+                GLES30.glReadPixels(0,0,width,height,GLES30.GL_RGBA,GLES30.GL_UNSIGNED_BYTE,rgba)
+                check(GLES30.glGetError()==GLES30.GL_NO_ERROR) {"GPU readback failed"}
+            }finally {GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER,old[0])}
+            val snapshot=latestEditorSnapshot
+            pngExecutor.execute {
+                var bitmap: android.graphics.Bitmap?=null
+                try {
+                    val pixels=IntArray(width*height)
+                    for(y in 0 until height)for(x in 0 until width) {
+                        val i=((height-1-y)*width+x)*4
+                        pixels[y*width+x]=((rgba.get(i+3).toInt() and 255) shl 24) or ((rgba.get(i).toInt() and 255) shl 16) or ((rgba.get(i+1).toInt() and 255) shl 8) or (rgba.get(i+2).toInt() and 255)
+                    }
+                    bitmap=android.graphics.Bitmap.createBitmap(pixels,width,height,android.graphics.Bitmap.Config.ARGB_8888)
+                    val scale=minOf(1.0,request.maxWidth.toDouble()/width,request.maxHeight.toDouble()/height)
+                    val w=maxOf(1,(width*scale).toInt());val h=maxOf(1,(height*scale).toInt())
+                    if(w!=width || h!=height){val original=bitmap;bitmap=android.graphics.Bitmap.createScaledBitmap(original,w,h,true);if(bitmap!==original)original.recycle()}
+                    val out=java.io.ByteArrayOutputStream();check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out))
+                    check(out.size()<=8*1024*1024) {"PNG exceeds 8 MiB; lower output bounds"}
+                    request.complete(JSONObject().put("ok",true).put("mime_type","image/png").put("width",w).put("height",h).put("source_width",width).put("source_height",height)
+                        .put("frame",frame).put("seconds",frame.toDouble()/fps).put("project",project.name).put("render_revision",request.revision)
+                        .put("snapshot",JSONObject(snapshot)).put("png_base64",android.util.Base64.encodeToString(out.toByteArray(),android.util.Base64.NO_WRAP)))
+                }catch(e: Exception){request.complete(JSONObject().put("ok",false).put("error",e.message ?: "PNG encode failed"))}
+                finally {bitmap?.recycle()}
+            }
+        }catch(e: Exception){request.complete(JSONObject().put("ok",false).put("error",e.message ?: "PNG capture failed"))}
+    }
+
     private fun controlCall(name: String,args: JSONObject): JSONObject {
+        if(name=="preview.screenshot") {
+            val result=java.util.concurrent.atomic.AtomicReference(JSONObject().put("ok",false).put("error","Screenshot timed out; resume Prism and retry"))
+            val latch=CountDownLatch(1);val cancelled=AtomicBoolean(false);val id=java.util.UUID.randomUUID().toString()
+            handler.post {if(!cancelled.get())requestPng(args,id) {value->if(!cancelled.get()){result.set(value);latch.countDown()}}}
+            if(!latch.await(30,TimeUnit.SECONDS)){cancelled.set(true);val pending=pendingPng.get();if(pending?.id==id && pendingPng.compareAndSet(pending,null))pending.complete(result.get());return result.get()}
+            return result.get()
+        }
         val latch=java.util.concurrent.CountDownLatch(1);val state=java.util.concurrent.atomic.AtomicInteger(0)
         var answer=JSONObject().put("ok",false).put("error","Command cancelled before execution")
         handler.post {
@@ -476,7 +570,7 @@ class MainActivity : AppCompatActivity() {
         if(name=="server.log")return JSONObject().put("entries",org.json.JSONArray(controlLog.toList()))
         check(!isImporting.get() && !isExporting.get()) {"Import/export busy"}
         val project=currentProject ?: error("Import a project first")
-        if(name=="scene.get" && editorSession==null)openSceneEditor()
+        if(name=="scene.get" && !editorActive)openSceneEditor()
         val session=editorSession ?: error("Open Scene Editor on the phone first")
         fun revision(): String {
             val text=session.serialize();val id=project.rootDir.absolutePath
@@ -492,9 +586,15 @@ class MainActivity : AppCompatActivity() {
                 for(file in listOf("project.json","manifest.json","scene.json","timeline.json","environment.json","simulation.json","collision.json","water_material.json")) {
                     val f=java.io.File(project.rootDir,file);if(f.isFile && f.length()<=budget){budget-=f.length();runCatching {sources.put(file,JSONObject(f.readText()))}}
                 }
-                return JSONObject().put("revision",revision()).put("project",project.name).put("duration",project.durationSeconds).put("fps",previewFps)
+                val snapshot=JSONObject(latestEditorSnapshot)
+                val fresh=previewReady && !previewReloadRequested && snapshot.optInt("_revision",-1)==previewRevision && !snapshot.optBoolean("_draft")
+                val expectedLinked=session.extra.optBoolean("physics_linked",false)
+                val renderedLinked=snapshot.optJSONObject("physics")?.optBoolean("linked")
+                return JSONObject().put("snapshot_current",fresh).put("physics_linked_expected",expectedLinked)
+                    .put("physics_linked_rendered",renderedLinked ?: JSONObject.NULL).put("physics_linked_consistent",if(fresh && renderedLinked!=null)expectedLinked==renderedLinked else JSONObject.NULL)
+                    .put("revision",revision()).put("project",project.name).put("duration",project.durationSeconds).put("fps",previewFps)
                     .put("layer",JSONObject(session.serialize())).put("snapshot",JSONObject(latestEditorSnapshot)).put("source_configs",sources)
-                    .put("preview_ready",previewReady && !previewReloadRequested).put("preview_status",statusText.text.toString()).put("playing",previewPlaying.get())
+                    .put("preview_ready",fresh).put("preview_status",statusText.text.toString()).put("playing",previewPlaying.get())
                     .put("seconds",editorPreviewFrame.toDouble()/previewFps).put("draft",activeEditorPanel?.hasControlDraft()==true || draftActive || editorDraft.get()!=null)
             }
             "scene.patch","scene.validate"->{
@@ -839,9 +939,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        resumedForCapture=true
         if (::glView.isInitialized) { glView.onResume(); glView.requestRender() }
     }
     override fun onPause() {
+        resumedForCapture=false
+        pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Preview paused"))
         stopPreview()
         if (::glView.isInitialized) {
             // Export already released preview. Do not block the UI pause path
@@ -853,6 +956,8 @@ class MainActivity : AppCompatActivity() {
     }
     override fun onDestroy() {
         controlServer?.close();controlServer=null
+        pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Activity closed"))
+        pngExecutor.shutdown()
         destroyed.set(true)
         renderCancelled.set(true)
         renderPaused.set(false)

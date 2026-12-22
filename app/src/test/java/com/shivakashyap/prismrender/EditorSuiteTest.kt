@@ -66,7 +66,7 @@ class EditorSuiteTest {
     @Test fun restoreUnchangedTrackDoesNotWriteOrConsumeHistory() {
         val s=session()
         assertFalse(s.restoreModelTiming());assertFalse(s.restoreEffectTiming(0))
-        assertFalse(s.canUndo);assertFalse(File(s.root,"scene_edits.json").exists())
+        assertFalse(s.canUndo);assertEquals(s.serialize(),File(s.root,"scene_edits.json").readText())
         s.setTiming(SceneEditorSession.Timing(0.0,1.0,0.0));assertTrue(s.restoreModelTiming())
         assertFalse(s.restoreModelTiming());assertFalse(s.restoreEffectTiming(99))
         s.undo();assertNotNull(s.entries[0].timing)
@@ -132,7 +132,7 @@ class EditorSuiteTest {
         val s=session();val initial=s.serialize();s.selectedNode=3;s.selectedNodeName="Train"
         val draft=s.draft(listOf(1.0,2.0,3.0),listOf(0.0,90.0,0.0),listOf(2.0,2.0,2.0))
         assertEquals(3,JSONObject(draft).getJSONArray("nodes").getJSONObject(0).getInt("node"))
-        assertEquals(initial,s.serialize());assertFalse(s.canUndo);assertFalse(File(s.root,"scene_edits.json").exists())
+        assertEquals(initial,s.serialize());assertFalse(s.canUndo);assertEquals(s.serialize(),File(s.root,"scene_edits.json").readText())
         s.toggleVisibility();assertFalse(s.selectedEntry.visible);s.undo();assertEquals(initial,s.serialize())
         s.apply(listOf(1.0,2.0,3.0),listOf(0.0,90.0,0.0),listOf(2.0,2.0,2.0))
         s.toggleVisibility();s.undo();assertTrue(s.selectedEntry.visible);assertEquals(1.0,s.selectedEntry.position[0],0.0)

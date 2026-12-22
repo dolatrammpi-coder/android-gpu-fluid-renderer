@@ -4,6 +4,13 @@ Open a project and tap Scene Editor / बदलाव करें. Objects, Cam
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
 
+## Preview PNG and linked defaults (2.19.1)
+
+New working layers persist linked-physics defaults before the native preview
+reload. Existing layers retain their mode. Save preview PNG pauses a ready
+saved-state editor frame and opens the PNG destination picker. Termux/MCP can
+request the same GPU frame with image metadata; see [preview_png.md](preview_png.md).
+
 ## Termux / MCP control (2.19)
 
 Toggle Control API / MCP ON for local port 8085, without a token. Read saved and

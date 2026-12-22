@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Termux client: Python standard library only. No token/config dependency."""
+import base64
 import argparse
 import json
 import sys
@@ -24,10 +25,17 @@ def value(text):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', help='state, tools, patch, validate, set, object, camera, seek, play, pause, undo, redo, select, save-copy, log, call')
+    parser.add_argument('command', help='screenshot, state, tools, patch, validate, set, object, camera, seek, play, pause, undo, redo, select, save-copy, log, call')
     parser.add_argument('args', nargs='*')
     args = parser.parse_args()
     command, rest = args.command, args.args
+    if command == 'screenshot':
+        result = call('preview.screenshot')
+        png = base64.b64decode(result.pop('png_base64'), validate=True)
+        with open(rest[0], 'xb') as destination:
+            destination.write(png)
+        result['saved_to'] = rest[0]
+        return result
     if command == 'tools':
         with urllib.request.urlopen(BASE + '/v1/tools', timeout=10) as response:
             return json.load(response)

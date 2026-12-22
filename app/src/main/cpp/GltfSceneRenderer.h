@@ -29,6 +29,9 @@ public:
     void renderTransparent(const ProjectConfig&, const glm::mat4& view,
                            const glm::mat4& projection, const glm::vec3& cameraPosition,
                            GLuint wetnessTexture, float clayProgress = 1.0f);
+    std::string pickSurface(const ProjectConfig&,const glm::mat4&,const glm::mat4&,const glm::vec3&,
+                            GLuint wetness,float clay,GLuint bankColor,GLuint bankDepth,
+                            int width,int height,float x,float y,const std::string& excluded,float alpha,bool opaqueOnly);
     bool hasRiver() const;
     void renderRiver(const ProjectConfig&, const glm::mat4&, const glm::mat4&, const glm::vec3&,
                      GLuint wetness, float clayProgress, GLuint color, GLuint depth);

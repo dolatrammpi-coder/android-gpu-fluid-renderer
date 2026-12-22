@@ -12,15 +12,65 @@ import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.*
 
-/** Preview-only world-axis handles. Picking uses projected mesh bounds, not GPU pixel IDs. */
+/** Preview handles and on-demand GPU surface selection, with explicit bounds fallback. */
 class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>,private val mode: ()->String,
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
     private val drag: (List<Double>,Boolean,Int,Double)->Unit,private val cancel: ()->Unit,
     private val cameraStart: ()->SceneEditorSession.Camera,
     private val cameraDrag: (SceneEditorSession.Camera,Boolean)->Unit,
     private val spatialFrame: ()->EditorSpatial.Frame?,
-    private val groupKeys: ()->Set<String>) : View(context) {
+    private val groupKeys: ()->Set<String>,private val pickPolicy: ()->Int,
+    private val surfacePick: (Double,Double,String,Float,Boolean,(String)->Unit)->Unit) : View(context) {
+    override fun onSizeChanged(w: Int,h: Int,oldw: Int,oldh: Int) {
+        super.onSizeChanged(w,h,oldw,oldh)
+        surfaceSerial++;surfacePending=false;surfaceExcluded.clear();surfaceAt=Long.MIN_VALUE
+    }
+    override fun onDetachedFromWindow() {
+        surfaceSerial++;surfacePending=false;surfaceExcluded.clear();surfaceAt=Long.MIN_VALUE
+        super.onDetachedFromWindow()
+    }
     private var nodes=JSONArray()
+    private var surfacePending=false;private var surfaceSerial=0L
+    private var surfaceStamp="";private var surfacePolicy= -1
+    private var surfaceX=0f;private var surfaceY=0f;private var surfaceAt=Long.MIN_VALUE
+    private val surfaceExcluded=mutableListOf<Pair<Int,Int>>()
+    private fun selectSurface(event: MotionEvent) {
+        if(surfacePending || width<=0 || height<=0 || event.x<0 || event.y<0 || event.x>=width || event.y>=height)return
+        val policy=pickPolicy()
+        val repeat=surfaceAt!=Long.MIN_VALUE && event.eventTime>=surfaceAt && event.eventTime-surfaceAt<=1500 &&
+            hypot(event.x-surfaceX,event.y-surfaceY)<12*density && policy==surfacePolicy
+        if(!repeat || surfaceExcluded.size>=128)surfaceExcluded.clear()
+        surfaceX=event.x;surfaceY=event.y;surfaceAt=event.eventTime;surfacePolicy=policy
+        // Sample the centre of the touched Android pixel, avoiding float-NDC row-boundary drift.
+        val x=(floor(event.x.toDouble())+.5)/width*2-1
+        val y=1-(floor(event.y.toDouble())+.5)/height*2
+        val threshold=if(policy==1).001f else .05f
+        val token=++surfaceSerial;surfacePending=true
+        fun request(wrapped: Boolean) {
+            val excluded=JSONArray(surfaceExcluded.map {listOf(it.first,it.second)}).toString()
+            surfacePick(x,y,excluded,threshold,policy==2) {text->
+                if(token!=surfaceSerial)return@surfacePick
+                if(mode()=="Disabled" || mode()=="Camera" || policy!=pickPolicy()){surfacePending=false;return@surfacePick}
+                try {
+                    val result=JSONObject(text)
+                    if(result.has("error"))error(result.getString("error"))
+                    val row=result.optJSONObject("hit")
+                    if(row==null && surfaceExcluded.isNotEmpty() && !wrapped) {
+                        surfaceExcluded.clear();request(true);return@surfacePick
+                    }
+                    surfacePending=false
+                    if(row==null){surfaceExcluded.clear();Toast.makeText(context,"No selectable surface at this pixel",Toast.LENGTH_SHORT).show()}
+                    else {
+                        val identity=row.getInt("model") to if(row.optBoolean("editable",true))row.getInt("node")else -1
+                        surfaceExcluded.add(identity);surfaceAt=android.os.SystemClock.uptimeMillis();pick(row)
+                        Toast.makeText(context,"Surface ${surfaceExcluded.size}: ${row.optString("name")} • tap again to cycle",Toast.LENGTH_SHORT).show()
+                    }
+                }catch(e:Exception){surfacePending=false;surfaceExcluded.clear();Toast.makeText(context,e.message ?: "Surface selection failed",Toast.LENGTH_LONG).show()}
+            }
+        }
+        request(false)
+    }
+
     private val paint=Paint(Paint.ANTI_ALIAS_FLAG)
     private var origin=Pair(0f,0f)
     private var axes=List(3){Pair(0f,0f)}
@@ -50,7 +100,11 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     private var cameraX=0f;private var cameraY=0f;private var cameraDistance=1f
     private var cameraPointers=0;private var cameraMoved=false
     private val density=resources.displayMetrics.density
-    fun update(snapshot: JSONObject) {this.snapshot=snapshot;nodes=snapshot.optJSONArray("nodes") ?: JSONArray();invalidate()}
+    fun update(snapshot: JSONObject) {
+        val stamp="${snapshot.optInt("_revision",-1)}:${snapshot.optLong("_pick_epoch",-1)}:${snapshot.optInt("frame",-1)}:${snapshot.optDouble("time",-1.0)}:${snapshot.optJSONObject("camera")}"
+        if(stamp!=surfaceStamp){surfaceStamp=stamp;surfaceSerial++;surfacePending=false;surfaceExcluded.clear();surfaceAt=Long.MIN_VALUE}
+        this.snapshot=snapshot;nodes=snapshot.optJSONArray("nodes") ?: JSONArray();invalidate()
+    }
     private fun x(n: Double)=((n+1)*width*.5).toFloat()
     private fun y(n: Double)=((1-n)*height*.5).toFloat()
     private fun centroid(event: MotionEvent,count: Int=event.pointerCount): Pair<Float,Float> {
@@ -204,6 +258,7 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
                 if(rejectedGesture){axis=-1;parent?.requestDisallowInterceptTouchEvent(false);return true}
                 if(axis>=0 && latest.isNotEmpty()){if(latest!=before)try {drag(latest,true,axis,latestAmount)}catch(e:Exception){cancel();Toast.makeText(context,e.message ?: "Group save failed",Toast.LENGTH_LONG).show()}else cancel()}
                 else if(hypot(event.x-downX,event.y-downY)<12*density) {
+                    if(pickPolicy()!=3) {selectSurface(event);axis=-1;parent?.requestDisallowInterceptTouchEvent(false);performClick();return true}
                     val candidates=EditorSpatial.hits(snapshot,(event.x/width*2-1).toDouble(),(1-event.y/height*2).toDouble())
                     val pickIndex=pickCycle.choose(candidates,event.x.toDouble(),event.y.toDouble(),event.eventTime,(12*density).toDouble())
                     candidates.getOrNull(pickIndex)?.let {pick(it.row)}

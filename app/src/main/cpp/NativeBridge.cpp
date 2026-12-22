@@ -150,6 +150,17 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeEditorSnapshot(JNIEn
     std::lock_guard<std::mutex> lock(gPreviewMutex);
     return env->NewStringUTF(gPreview?gPreview->ssfr.editorSnapshot().c_str():"{}");
 }
+JNIEXPORT jstring JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePickPreview(JNIEnv* env,jobject,jfloat x,jfloat y,jstring excluded,jfloat alpha,jboolean opaqueOnly) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if(!gPreview || !gPreview->loaded || gPreview->ownerContext!=eglGetCurrentContext() || gPreview->ownerThread!=std::this_thread::get_id())
+        return env->NewStringUTF("{\"error\":\"Preview context is not ready\"}");
+    if(!excluded || env->GetStringUTFLength(excluded)>16384)return env->NewStringUTF("{\"error\":\"Invalid surface-cycle request\"}");
+    const char* bytes=env->GetStringUTFChars(excluded,nullptr);if(!bytes)return nullptr;
+    const auto result=gPreview->ssfr.pickSurface(gPreview->cfg,gPreview->scene,x,y,bytes,alpha,opaqueOnly==JNI_TRUE);
+    env->ReleaseStringUTFChars(excluded,bytes);return env->NewStringUTF(result.c_str());
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePreviewLayer(JNIEnv* env,jobject,jstring layer) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);
@@ -158,6 +169,7 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePreviewLayer(JNIEnv*
     ProjectConfig next;const bool ok=next.loadFromDirectory(gPreview->cfg.rootDir,gPreview->cfg.look,bytes);
     env->ReleaseStringUTFChars(layer,bytes);
     if(!ok){gPreviewError=next.getLastError();return JNI_FALSE;}
+    gPreview->ssfr.invalidateEditorPick();
     next.editorInspect=true;if(next.editorLive)gPreview->scene.editorGeometryChanged();gPreview->cfg=std::move(next);return JNI_TRUE;
 }
 

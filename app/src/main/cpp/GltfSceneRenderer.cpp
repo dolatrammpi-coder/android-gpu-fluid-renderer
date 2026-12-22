@@ -1,3 +1,5 @@
+#include "EditorPickState.h"
+#include <set>
 #define TINYGLTF_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -238,6 +240,12 @@ float number(const tinygltf::Value& value, const char* key, float fallback) {
 }
 
 struct GltfSceneRenderer::Impl {
+    GLuint pickProgram=0,pickFbo=0,pickTexture=0,pickDepth=0;
+    int pickWidth=0,pickHeight=0;
+    bool picking=false,pickOpaqueOnly=false;
+    float pickAlpha=.05f;
+    std::set<std::pair<int,int>> pickExcluded;
+    std::vector<std::pair<Asset*,int>> pickTargets;
     GLuint program = 0, white = 0, flatNormal = 0, dry = 0, hdri = 0, ibl = 0;
     GLuint shadowProgram = 0, shadowFbo = 0, shadowTex = 0;
     static constexpr GLsizei kShadowSize = 2048;
@@ -1727,15 +1735,20 @@ void main() {
             for (auto& primitive : asset.meshes[size_t(node.mesh)]) {
                 const bool river = natural && asset.waterNodes[i];
                 const bool refracting=river || primitive.material.layer.z>0;
-                if(refracting != (riverColor != 0)) continue;
-                if(!refracting && (primitive.material.alphaMode == 2) != transparent) continue;
+                if(picking) {
+                    if(pickOpaqueOnly && (refracting || primitive.material.alphaMode==2))continue;
+                    if(pickExcluded.count({int(asset.modelIndex),int(i)}) || pickExcluded.count({int(asset.modelIndex),-1}))continue;
+                } else {
+                    if(refracting != (riverColor != 0)) continue;
+                    if(!refracting && (primitive.material.alphaMode == 2) != transparent) continue;
+                }
                 const glm::vec3 center = glm::vec3(node.world * glm::vec4(primitive.center, 1));
                 const glm::vec3 delta = center - camera;
                 draws.push_back(Draw{&asset, &primitive, int(i), glm::dot(delta, delta)});
             }
         }
         if (transparent) std::stable_sort(draws.begin(), draws.end(), [](const Draw& a, const Draw& b) { return a.distance > b.distance; });
-        else if (!riverColor) renderShadowPass(cfg, draws);
+        else if (!riverColor && !picking) renderShadowPass(cfg, draws);
         glUseProgram(program);
         glEnable(GL_DEPTH_TEST); glDepthFunc(GL_LEQUAL);
         glDepthMask(transparent ? GL_FALSE : GL_TRUE);
@@ -1808,6 +1821,13 @@ void main() {
             // Zero scale is the glTF package's visibility switch. Never invert a
             // singular normal matrix or send NaNs into a full screen render.
             if (!std::isfinite(determinant) || std::fabs(determinant) < 1e-16f) continue;
+            if(picking) {
+                if(pickTargets.size()>=0xfffffffeu)continue;
+                pickTargets.emplace_back(&asset,draw.node);
+                const uint32_t id=uint32_t(pickTargets.size());
+                glUniform4f(uniform("uPrismEditorPickColor"),float(id&255)/255.f,float((id>>8)&255)/255.f,float((id>>16)&255)/255.f,float((id>>24)&255)/255.f);
+                glUniform1f(uniform("uPrismEditorPickAlpha"),pickAlpha);
+            }
             const glm::mat3 normal = glm::transpose(glm::inverse(glm::mat3(node.world)));
             glUniformMatrix4fv(uniform("uModel"), 1, GL_FALSE, glm::value_ptr(node.world));
             const bool isWater = asset.waterNodes[size_t(draw.node)];
@@ -2122,6 +2142,65 @@ void GltfSceneRenderer::renderOpaque(const ProjectConfig& cfg, const glm::mat4& 
 void GltfSceneRenderer::renderTransparent(const ProjectConfig& cfg, const glm::mat4& view, const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress) {
     impl_->render(true, cfg, view, projection, camera, wetness, clayProgress);
 }
+std::string GltfSceneRenderer::pickSurface(const ProjectConfig& cfg,const glm::mat4& view,const glm::mat4& projection,
+        const glm::vec3& camera,GLuint wetness,float clay,GLuint bankColor,GLuint bankDepth,
+        int width,int height,float x,float y,const std::string& excluded,float alpha,bool opaqueOnly) {
+    using json=nlohmann::json;
+    auto failure=[](const char* message){return json({{"error",message}}).dump();};
+    if(!std::isfinite(x) || !std::isfinite(y) || x< -1 || x>1 || y< -1 || y>1 || width<1 || height<1 ||
+        !std::isfinite(alpha) || alpha<.001f || alpha>1)return failure("Invalid surface-pick request");
+    const auto skip=json::parse(excluded,nullptr,false);
+    if(skip.is_discarded() || !skip.is_array() || skip.size()>128)return failure("Invalid surface-cycle list");
+    auto& state=*impl_;state.pickExcluded.clear();
+    for(const auto& item:skip) {
+        if(!item.is_array() || item.size()!=2 || !item[0].is_number_integer() || !item[1].is_number_integer())return failure("Invalid excluded identity");
+        const auto m=item[0].get<int64_t>(),n=item[1].get<int64_t>();
+        if(m<0 || m>1023 || n< -1 || n>1000000)return failure("Excluded identity outside scene limits");
+        state.pickExcluded.emplace(int(m),int(n));
+    }
+    EditorPickState restore;
+    if(!state.pickProgram)state.pickProgram=ShaderUtils::linkPickingProgram(bundledPbrPath(cfg,"vert"),bundledPbrPath(cfg,"frag"));
+    if(!state.pickProgram)return failure("Exact-pick shader unavailable. Project fragment shader must expose one vec4 output; use node list or explicit Bounds mode.");
+    if(!state.pickFbo || state.pickWidth!=width || state.pickHeight!=height) {
+        if(state.pickFbo)glDeleteFramebuffers(1,&state.pickFbo);
+        if(state.pickTexture)glDeleteTextures(1,&state.pickTexture);
+        if(state.pickDepth)glDeleteRenderbuffers(1,&state.pickDepth);
+        state.pickFbo=state.pickTexture=state.pickDepth=0;
+        glGenFramebuffers(1,&state.pickFbo);glBindFramebuffer(GL_FRAMEBUFFER,state.pickFbo);
+        glGenTextures(1,&state.pickTexture);glBindTexture(GL_TEXTURE_2D,state.pickTexture);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST);glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,state.pickTexture,0);
+        glGenRenderbuffers(1,&state.pickDepth);glBindRenderbuffer(GL_RENDERBUFFER,state.pickDepth);glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,width,height);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,state.pickDepth);
+        state.pickWidth=width;state.pickHeight=height;
+    } else glBindFramebuffer(GL_FRAMEBUFFER,state.pickFbo);
+    if(glCheckFramebufferStatus(GL_FRAMEBUFFER)!=GL_FRAMEBUFFER_COMPLETE)return failure("Surface-pick framebuffer unavailable");
+    const int px=std::min(width-1,std::max(0,int((x*.5f+.5f)*width)));
+    // Android taps use a top-left origin. Quantize that row before flipping it
+    // so integer screen coordinates do not read the neighbouring row.
+    const int topRow=std::min(height-1,std::max(0,int((.5-double(y)*.5)*height)));
+    const int py=height-1-topRow;
+    glViewport(0,0,width,height);glEnable(GL_SCISSOR_TEST);glScissor(px,py,1,1);
+    for(GLenum cap:{GL_DITHER,GL_BLEND,GL_STENCIL_TEST,GL_SAMPLE_ALPHA_TO_COVERAGE,GL_SAMPLE_COVERAGE,GL_POLYGON_OFFSET_FILL,GL_RASTERIZER_DISCARD})glDisable(cap);
+    glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);glDepthMask(GL_TRUE);glClearColor(0,0,0,0);glClearDepthf(1);glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    const auto visibleProgram=state.program;
+    decltype(state.uniformLocations) visibleUniforms;visibleUniforms.swap(state.uniformLocations);
+    state.program=state.pickProgram;state.picking=true;state.pickOpaqueOnly=opaqueOnly;state.pickAlpha=alpha;state.pickTargets.clear();
+    state.render(false,cfg,view,projection,camera,wetness,clay,bankColor,bankDepth);
+    state.program=visibleProgram;state.picking=false;state.uniformLocations.swap(visibleUniforms);
+    GLubyte pixel[4]={0,0,0,0};
+    glPixelStorei(GL_PACK_ALIGNMENT,1);glPixelStorei(GL_PACK_ROW_LENGTH,0);glPixelStorei(GL_PACK_SKIP_PIXELS,0);glPixelStorei(GL_PACK_SKIP_ROWS,0);
+    glReadPixels(px,py,1,1,GL_RGBA,GL_UNSIGNED_BYTE,pixel);
+    if(glGetError()!=GL_NO_ERROR)return failure("GPU surface-pick readback failed");
+    const uint32_t id=uint32_t(pixel[0])|(uint32_t(pixel[1])<<8)|(uint32_t(pixel[2])<<16)|(uint32_t(pixel[3])<<24);
+    if(!id)return json({{"hit",nullptr}}).dump();
+    if(id>state.pickTargets.size())return failure("Invalid surface-pick ID");
+    const auto selected=state.pickTargets[id-1];const auto& node=selected.first->timeline.nodes[size_t(selected.second)];
+    return json({{"hit",{{"model",selected.first->modelIndex},{"node",selected.second},{"name",node.name},{"editable",node.skin<0}}},
+                 {"pixel",{px,py}},{"exact",true}}).dump(-1,' ',true);
+}
+
 bool GltfSceneRenderer::hasRiver() const {
     if (!impl_->natural) return false;
     for (const auto& asset : impl_->assets)
@@ -2150,6 +2229,12 @@ void GltfSceneRenderer::release() {
     state.uniformLocations.clear();
     if (!state.textures.empty()) glDeleteTextures(GLsizei(state.textures.size()), state.textures.data());
     state.textures.clear();
+    if(state.pickProgram)glDeleteProgram(state.pickProgram);
+    if(state.pickFbo)glDeleteFramebuffers(1,&state.pickFbo);
+    if(state.pickTexture)glDeleteTextures(1,&state.pickTexture);
+    if(state.pickDepth)glDeleteRenderbuffers(1,&state.pickDepth);
+    state.pickProgram=state.pickFbo=state.pickTexture=state.pickDepth=0;state.pickWidth=state.pickHeight=0;
+    state.picking=false;state.pickTargets.clear();state.pickExcluded.clear();
     if (state.program) glDeleteProgram(state.program);
     if (state.shadowProgram) glDeleteProgram(state.shadowProgram);
     if (state.shadowTex) glDeleteTextures(1, &state.shadowTex);

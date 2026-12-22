@@ -2,6 +2,41 @@
 
 ## Current release
 
+Prism 2.11.0, versionCode 24 implements on-demand GPU surface picking, starting
+from 94ce9b8be70eb4de21d0a58fd4e7405d64387c4d (2.10.0).
+
+- Default tap selection renders mesh IDs through the actual project vertex shader
+  and a wrapper of its fragment entry point. Existing geometry/indices, skinning,
+  morphs, wind/water/shoreline displacement, UV transforms, alpha masks, discard,
+  culling and depth rules participate in the surface hit. Bounds are not used to
+  decide exact hits, including objects outside the bounds catalog cap.
+- Visible (5% final alpha), fine (0.1%) and solid/masked policies make transparency
+  selection explicit. Repeated taps exclude object identities and cycle through
+  qualifying surfaces, wrapping after the final layer (128-object limit).
+- The owning GL thread queries cached evaluated view/pose without stepping
+  physics. Preview revision/frame/draft guards reject stale requests and reset
+  cycles on scene changes. Skin hits still edit whole models.
+- A lazy project-specific ID shader and RGBA8/depth target run only on tap. GL
+  framebuffer/viewport/scissor/texture/buffer/program/depth/packing state is
+  restored afterward. Resource errors are explicit; approximate Bounds fallback
+  is available only when chosen by the user. No export or source-file edit.
+
+Per the user's standing instruction, no JVM/native/GLES/render tests were run.
+Verification is compile-only: Android Kotlin plus host C++ syntax, with JNI
+checked using host JNI headers/window forward declarations rather than an NDK
+APK link. GPU shader link/rasterization, phone latency/driver compatibility,
+alpha/animated scenes and final export require on-device review. Previous test
+counts are not validation of this release.
+
+Exact means a qualifying mesh surface at the unpostprocessed preview pixel, not
+blur/bloom coverage, a reflected/refracted object's image, particles or compute
+fluid without a mesh identity. Custom fragments require a compatible single-vec4
+output; arbitrary side-effect shaders are outside that contract. Tool bounds/
+pivots remain approximate for deformation and retain their 4096-row catalog cap.
+No new user scenes, GLBs, ZIPs or phone test folders are delivered.
+
+## Previous release, 2.10.0
+
 Prism 2.10.0, versionCode 23 implements the connected editor group milestone,
 starting from cc9c861da97f316b35ce950fa3eb666a4a8a56d9 (2.9.0).
 

@@ -54,7 +54,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var editorNode=-1
     @Volatile private var latestEditorSnapshot="{}"
     @Volatile private var draftActive=false
+    @Volatile private var editorPickEpoch=0L
     private fun cancelEditorDraft() {
+        if(draftActive || editorDraft.get()!=null)editorPickEpoch++
         editorDraft.set(null)
         if(draftActive){draftActive=false;previewRevision++;previewReloadRequested=true;glView.requestRender()}
     }
@@ -197,6 +199,8 @@ class MainActivity : AppCompatActivity() {
                         else runOnUiThread {statusText.text="Draft rejected: ${NativeFluidRenderer.nativeLastError(false)}"}
                     }
                     NativeFluidRenderer.nativeSelectPreviewModel(editorSelection,editorNode,editorActive)
+                    val renderedPickRevision=previewRevision
+                    val renderedPickEpoch=editorPickEpoch
                     if (!NativeFluidRenderer.nativeStepPreviewFrame(previewFrame, previewFps.toFloat())) {
                         previewReady = false
                         showPreviewError(NativeFluidRenderer.nativeLastError(false))
@@ -204,12 +208,15 @@ class MainActivity : AppCompatActivity() {
                     }
                     if(editorActive && currentProject===project) {
                         editorPreviewFrame=previewFrame
-                        latestEditorSnapshot=NativeFluidRenderer.nativeEditorSnapshot()
+                        val renderedSnapshot=NativeFluidRenderer.nativeEditorSnapshot()
+                        latestEditorSnapshot=renderedSnapshot
                         if(snapshotPending.compareAndSet(false,true))runOnUiThread {
                             snapshotPending.set(false)
                             if(editorActive && currentProject===project)runCatching {
-                                val snapshot=JSONObject(latestEditorSnapshot)
-                                activeEditorPanel?.updateScene(snapshot);editorHandles.update(snapshot)
+                                if(previewRevision==renderedPickRevision && editorPickEpoch==renderedPickEpoch) {
+                                    val snapshot=JSONObject(renderedSnapshot).put("_revision",renderedPickRevision).put("_pick_epoch",renderedPickEpoch)
+                                    activeEditorPanel?.updateScene(snapshot);editorHandles.update(snapshot)
+                                } else glView.requestRender()
                             }
                         }
                     }
@@ -227,7 +234,8 @@ class MainActivity : AppCompatActivity() {
             drag={values,commit,axis,amount ->activeEditorPanel?.handleDrag(values,commit,axis,amount)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
             cameraStart={activeEditorPanel?.cameraGestureStart() ?: error("Camera editor is closed")},
             cameraDrag={camera,finished ->activeEditorPanel?.cameraGesture(camera,finished)},
-            spatialFrame={activeEditorPanel?.spatialFrame()},groupKeys={activeEditorPanel?.groupKeys() ?: emptySet()})
+            spatialFrame={activeEditorPanel?.spatialFrame()},groupKeys={activeEditorPanel?.groupKeys() ?: emptySet()},
+            pickPolicy={activeEditorPanel?.surfacePickPolicy() ?: 0},surfacePick={x,y,excluded,alpha,opaque,reply->requestSurfacePick(x,y,excluded,alpha,opaque,reply)})
         editorHandles.visibility=View.GONE
         previewArea.addView(editorHandles,FrameLayout.LayoutParams(1,1))
         glView.addOnLayoutChangeListener {_,left,top,right,bottom,_,_,_,_ ->
@@ -384,7 +392,7 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(playing)handler.post(previewTick)else previewFrame=editorPreviewFrame
                 },
                 live={layer ->
-                    stopPreview();editorDraft.set(layer);glView.requestRender()
+                    stopPreview();editorPickEpoch++;editorDraft.set(layer);glView.requestRender()
                     statusText.text="Live draft • Apply to save • physics replays on Apply"
                 },cancelDraft={cancelEditorDraft()},
                 seek={seconds ->
@@ -407,6 +415,24 @@ class MainActivity : AppCompatActivity() {
         } catch(error:Exception) {
             statusText.text="Cannot open editor: ${error.message}"
         }
+    }
+
+    private fun requestSurfacePick(x: Double,y: Double,excluded: String,alpha: Float,opaqueOnly: Boolean,reply: (String)->Unit) {
+        val project=currentProject;val panel=activeEditorPanel
+        if(project==null || panel==null || !editorActive || !previewReady) {reply("{\"error\":\"Wait for editor preview\"}");return}
+        stopPreview()
+        val revision=previewRevision;val epoch=editorPickEpoch;val frame=editorPreviewFrame
+        glView.queueEvent {
+            val result=if(!editorActive || currentProject!==project || previewReloadRequested || previewRevision!=revision ||
+                editorPickEpoch!=epoch || editorDraft.get()!=null || !previewReady) "{\"error\":\"Preview changed; wait for reload and tap again\"}"
+                else NativeFluidRenderer.nativePickPreview(x.toFloat(),y.toFloat(),excluded,alpha,opaqueOnly)
+            runOnUiThread {
+                if(editorActive && currentProject===project && activeEditorPanel===panel && previewRevision==revision && editorPickEpoch==epoch && editorPreviewFrame==frame)
+                    reply(result)
+                else reply("{\"error\":\"Preview changed; tap again\"}")
+            }
+        }
+        glView.requestRender()
     }
 
     private fun closeSceneEditor() {

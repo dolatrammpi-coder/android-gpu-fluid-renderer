@@ -30,6 +30,13 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private lateinit var timeline: EditorTimelinePanel
     private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private val details=TextView(context)
+    private val pickPolicy=Spinner(context).apply {
+        adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf(
+            "Exact surface • alpha ≥5%","Exact fine transparency • alpha ≥0.1%","Exact solid/masked • skip Blend/transmission","Bounds • approximate fallback"))
+        contentDescription="Selection surface and transparency policy"
+    }
+    fun surfacePickPolicy()=pickPolicy.selectedItemPosition
+
     private val multiSelect=CheckBox(context).apply {text="Multi-select / Group handles";isChecked=session.groupSelection.isNotEmpty()}
     private val groupStatus=TextView(context)
     private var groupGesture: EditorGroupGesture?=null
@@ -213,7 +220,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
 
             Save axes/pivot से World/Local, pivot mode और Custom XYZ project में persist होते हैं; Save Copy/reimport और Undo/Redo भी इन्हें रखते हैं। Group membership इसी imported-project editor session तक है। Child के पुराने world-offset edits group के साथ rebase होते हैं; shear जरूरी होने पर पूरा group operation रुकेगा।
 
-            Tap अब view ray को transformed mesh bounds से जाँचता है और सामने के hit को चुनता है। एक जगह 1.5 second के अंदर जल्दी फिर tap करें तो overlapping objects में अगला चुनता है। यह triangle/alpha-hole exact picking नहीं है; skin/morph/wind/water की बदलती shape का bounds अनुमान है। जरूरत पर node list चुनें।
+            Tap का default Exact surface mode अब GPU पर actual mesh rasterization चुनता है: holes, alpha masks, skin/morph animation और wind/water mesh deformation उसी shader से आते हैं। Alpha ≥5% normal mode है; faint surfaces के लिए Fine transparency लें। Solid/masked mode Blend/transmission surfaces के पीछे चुनता है। 1.5 second के अंदर उसी जगह फिर tap से पीछे का अगला object मिलता है। GPU failure पर अपने-आप approximate selection नहीं होगी; चाहें तो Bounds mode या node list चुनें।
+
+            Surface picking current preview pixel पर है: blur/glow, reflection/refraction में दिखने वाली दूसरी object की image या particles/GPU-fluid को अलग mesh नहीं मानता। Skinned surface का hit exact है, editing अभी whole-model है। Pick pass सिर्फ tap पर चलता है और playback रोकता है। Shader पहली tap पर compile हो सकता है।
 
             Handles में World या Local चुनें। Local model/node की evaluated directions लेता है; numeric fields पुराने editor offsets ही हैं। Origin पर imported origin, Centre पर active catalog bounds का centre, या Custom में world XYZ pivot चुनें और Update handles दबाएँ। Pivot के चारों ओर Rotate/Scale से जरूरी Position compensation अपने आप save होगा। Pivot बदलने से अकेले object नहीं हिलता और Undo नहीं बनता। Save axes/pivot दबाने पर tool settings भी project में रहेंगी; किया हुआ transform Apply पर save रहता है।
 
@@ -289,6 +298,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val body=LinearLayout(context).apply { orientation=VERTICAL }
         modelControls.addView(TextView(context).apply { text="Object चुनें → slider खींचें या number भरें → Apply दबाएँ";textSize=14f })
         modelControls.addView(objects);modelControls.addView(nodes);modelControls.addView(details)
+        modelControls.addView(TextView(context).apply {text="Surface selection • exact at preview pixel. Quick repeated taps cycle objects behind the surface. Fine transparency selects faint layers; solid/masked clicks through Blend/transmission. Bounds mode is approximate."})
+        modelControls.addView(pickPolicy)
+
         modelControls.addView(multiSelect);modelControls.addView(groupStatus)
         multiSelect.setOnCheckedChangeListener {_,_->groupGesture=null;updateGroupStatus()}
         modelControls.addView(action("Choose group / कई objects चुनें") {chooseGroup()})
@@ -555,11 +567,15 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             if(session.camera==null && !session.hasCameraTrack)runCatching {lens=SceneEditorSession.Camera.fromJson(data.getJSONObject("camera"));fillCamera(lens)}
         }
         val array=data.optJSONArray("nodes") ?: JSONArray()
-        val rows=(0 until array.length()).map {array.getJSONObject(it)}.filter {it.getInt("model")==session.selected && it.optBoolean("editable",true)}
-        val signature=rows.joinToString {"${it.getInt("node")}:${it.optString("name")}"}
+        val rows=(0 until array.length()).map {array.getJSONObject(it)}.filter {it.getInt("model")==session.selected && it.optBoolean("editable",true)}.toMutableList()
+        // GPU ID hits can be outside the bounded CPU catalog. Keep the exact identity
+        // in the list so its asynchronous selection callback does not reset to model mode.
+        if(session.selectedNode>=0 && rows.none {it.getInt("node")==session.selectedNode})
+            rows.add(JSONObject().put("model",session.selected).put("node",session.selectedNode).put("name",session.selectedNodeName).put("editable",true).put("catalog_missing",true))
+        val signature=rows.joinToString {"${it.getInt("node")}:${it.optString("name")}:${it.optBoolean("catalog_missing")}"}
         if(signature!=nodeSignature) {
             nodeSignature=signature;nodeRows=rows;updatingNodes=true
-            nodes.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Whole model / पूरा model")+rows.map {"${it.getInt("node")}. ${it.optString("name").ifBlank {"Unnamed mesh"}}"})
+            nodes.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,listOf("Whole model / पूरा model")+rows.map {"${it.getInt("node")}. ${it.optString("name").ifBlank {"Unnamed mesh"}}${if(it.optBoolean("catalog_missing")) " (outside preview catalog)" else ""}"})
             nodes.setSelection((rows.indexOfFirst {it.getInt("node")==session.selectedNode}+1).coerceAtLeast(0));updatingNodes=false
         }
         if(::timeline.isInitialized){timeline.updateTime()}

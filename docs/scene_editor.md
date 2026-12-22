@@ -1,4 +1,4 @@
-# Prism 2.10 integrated scene editor
+# Prism 2.11 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -49,7 +49,7 @@ continue to use existing offset TRS.
 ## Objects, picking and transform handles
 
 Choose a whole imported model from the first list. Choose a static mesh node
-inside that GLB from the second list, or tap its bounds in the preview. Skinned
+inside that GLB from the second list, or tap its rendered surface in the preview. Skinned
 meshes select their whole model; joint/bone and skinned-mesh node editing are
 not exposed. No-mesh grouping nodes are not in the picker. Whole-model duplicate
 continues to reference the original asset. Node duplication is not supported.
@@ -124,20 +124,49 @@ not a world-space alignment tool. Different authored origins/parents can produce
 different world placements. Visual transform edits keep the existing physics
 scope described below.
 
-Picking now unprojects a clipped view ray through each active mesh's inverse
-world matrix and intersects its local bounding box. Candidates are sorted by
-entry/exit surface distance, replacing screen-rectangle and centre-depth sorting.
-This rejects common false hits around thin rotated boxes, handles near/far clipping
-and camera-inside-bounds exits, and separates hidden state from offscreen-centre
-clipping. Degenerate/singular/malformed catalog rows are skipped. Skinned rows
-still resolve to their whole model and are deduplicated among candidates.
+Exact surface picking is now the default. A tap pauses playback and queues an
+on-demand ID pass on the preview's owning GL thread, using cached evaluated
+camera/scene state. The pass draws the actual primitive modes/indices with the
+same project vertex shader, morph buffers, joint matrices, wind, water-wave and
+shoreline geometry. A wrapper calls the original fragment main, retaining its
+UV/material alpha masks, discard rules and depth writes, before replacing the
+final output with a per-draw ID. Triangle holes, backface culling, sidedness and
+animated silhouettes therefore affect the hit rather than a bounding proxy.
+GPU picking is not restricted by the 4096-row bounds-catalog cap; a hit outside
+that catalog can still be selected, but catalog-dependent handles/group tools
+retain their existing cap and availability guards.
 
-Tap again within 1.5 seconds and 12 dp with the same ordered candidates to cycle
-through overlapping picks; feedback shows the candidate index/count. This is
-oriented-bound picking, not triangles, alpha masks or exact GPU-deformed skin,
-morph, foliage/water vertices. Holes and intersecting transparent geometry remain
-approximate. The node list is the fallback. The catalog is limited to the first
-4096 mesh nodes; nodes outside a model visibility window are not loaded yet.
+Selection policies are Exact surface (final material alpha >=5%), Exact fine
+transparency (>=0.1%, still respecting the original shader's discard), and Exact
+solid/masked (skip BLEND and refracting/transmission draws). Nearest qualifying
+surface writes depth without colour blending. Quick nearby taps within 1.5 s
+exclude previously hit object identities and find the next qualifying surface;
+after the last layer the cycle wraps, with a 128-object cycle bound. Static hits
+select a node; skinned hits remain whole-model editing and exclude that model
+on the next cycle. Selection policy is temporary panel state.
+
+Picking uses a single-sample preview pixel, with the full-size viewport and a
+one-pixel scissor so alpha texture LOD/derivatives follow the preview projection.
+It selects geometry before postprocessing, not a blurred/bloomed edge or the
+image of an object reflected/refracted by another material. Particles, sky and
+compute-fluid surfaces have no GLB mesh identity and are not selectable meshes.
+Refraction/transmission geometry itself is selectable, or can be skipped by
+solid/masked policy. The picking program is lazily linked from the actual project
+shader pair; compatible custom fragments must expose one vec4 colour output.
+Unsupported/failed shader or framebuffer/readback returns an explicit error,
+never an automatic bounding-box substitute. Project fragments with unusual
+side effects or nonstandard output contracts need their own compatibility review.
+
+A separate RGBA8/depth target, disabled blend/dither/sample coverage, GL-state
+restoration and preview revision/frame/draft guards isolate picking from normal
+preview and export. Picks neither sample animation nor advance simulation.
+Resources are released with the scene/context. First-tap shader compilation and
+synchronous one-pixel readback can cause latency; phone measurements remain due.
+
+Bounds is an explicit approximate fallback. It retains clipped ray/local-box
+intersection, surface-distance ordering and overlap cycling. This fallback,
+selection outlines and tool pivots remain approximate for GPU-deformed geometry;
+the node list is also available. No exact mode silently falls back to these.
 
 Static mesh-node offsets are composed after authored animation in hierarchy
 order, before rigid-body integration. Child nodes inherit parent edits. Node
@@ -351,7 +380,7 @@ Android Kotlin compilation and JNI C++ syntax are checked locally. Device multi-
 accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
 MediaCodec export still require the installed phone APK. Mesa image checks are
 correctness checks, not Adreno performance claims. This is an integrated basic
-editor, not a production DCC editor. Exact triangle/pixel picking, editable skin/bones,
+editor, not a production DCC editor. GPU driver/runtime picking validation, editable skin/bones,
 node duplication, authored GLB pivots, shear editing, custom Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.
 

@@ -12,6 +12,9 @@ public:
     bool renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
                      int frameIdx, float timeSec, GLuint targetFbo = 0);
     void release();
+    void invalidateEditorPick() {pickReady_=false;}
+    std::string pickSurface(const ProjectConfig&,GltfSceneRenderer&,float x,float y,const std::string& excluded,float alpha,bool opaqueOnly);
+
     std::string editorSnapshot() const {return editorSnapshot_;}
     // CPU submission duration; this is not a hardware GPU timer query.
     float getLastGpuMs() const { return lastGpuMs_; }
@@ -21,6 +24,9 @@ private:
     bool createTargets(const GpuCapabilities& caps);
     void destroyTargets();
 
+    bool pickReady_=false;
+    glm::mat4 pickView_{1},pickProjection_{1};glm::vec3 pickCamera_{0};
+    GLuint pickWetness_=0;float pickClay_=1;
     int width_ = 720, height_ = 1280;
     int fluidW_ = 360, fluidH_ = 640;
 

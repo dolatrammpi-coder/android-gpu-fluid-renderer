@@ -119,6 +119,19 @@ internal object StudioEdits {
             checkModel(p);target(0)
             require(bones.add(getString("model_key") to getInt("node"))) {"Duplicate joint"}
             val chain=if(has("ik_chain"))id("ik_chain",0,8) else 0
+            for(key in listOf("limits_min","limits_max","pole"))if(has(key))vec(key,if(key=="pole")-1e6 else -180.0,if(key=="pole")1e6 else 180.0)
+            if(has("limits_min") || has("limits_max")) {
+                val a=getJSONArray("limits_min");val b=getJSONArray("limits_max")
+                require((0..2).all {a.getDouble(it)<=b.getDouble(it)}) {"Joint min exceeds max"}
+            }
+            if(has("smooth"))require(get("smooth") is Boolean)
+            for(key in listOf("weight","lag_strength"))if(has(key))num(key)
+            if(has("lag"))num("lag",0.0,.3)
+            if(has("fade"))num("fade",0.0,2.0)
+            if(has("lock_from") || has("lock_until")) {
+                val from=num("lock_from",0.0,7200.0);val until=num("lock_until",0.0,7200.0)
+                require(chain>0 && until>from) {"Foot lock needs IK and an increasing interval"}
+            }
             vec("rotation_deg");if(chain>0 || has("target"))vec("target")
             keys {vec("rotation_deg");if(chain>0 || has("target"))vec("target")}
         }

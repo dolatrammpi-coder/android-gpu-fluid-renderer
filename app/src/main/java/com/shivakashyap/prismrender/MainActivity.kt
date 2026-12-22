@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainControls: View
     private lateinit var editorContainer: FrameLayout
     private var editorSession: SceneEditorSession? = null
-    private data class PngRequest(val id: String,val project: ImportedProject,val revision: Int,val epoch: Long,val maxWidth: Int,val maxHeight: Int,val complete: (JSONObject)->Unit)
+    private data class PngRequest(val id: String,val project: ImportedProject,val revision: Int,val epoch: Long,val maxWidth: Int,val maxHeight: Int,val captureWidth: Int,val captureHeight: Int,val complete: (JSONObject)->Unit)
     private val pngBusy=AtomicBoolean(false)
     private val pendingPng=AtomicReference<PngRequest?>(null)
     private val pngExecutor=Executors.newSingleThreadExecutor()
@@ -398,6 +398,18 @@ class MainActivity : AppCompatActivity() {
                 }else statusText.text="PNG: ${result.optString("error")}"
             }}
         }})
+        root.addView(Button(this).apply {
+            text="Save 1080p PNG"
+            setOnClickListener {
+                if(pendingPngSave!=null)return@setOnClickListener
+                requestPng(JSONObject().put("resolution","1080p")) {result->handler.post {
+                    if(result.optBoolean("ok") && resumedForCapture && !destroyed.get()) {
+                        pendingPngSave=android.util.Base64.decode(result.getString("png_base64"),android.util.Base64.DEFAULT)
+                        pickPng.launch("Prism_1080p_${System.currentTimeMillis()}.png")
+                    }else statusText.text="PNG: ${result.optString("error")}"
+                }}
+            }
+        })
         root.addView(editorContainer)
         root.addView(controls)
         editorButton=Button(this).apply {
@@ -540,11 +552,15 @@ class MainActivity : AppCompatActivity() {
             val project=currentProject ?: error("Import a project first")
             check(editorActive && previewReady && !previewReloadRequested) {"Open Scene Editor and wait for ready preview"}
             check(activeEditorPanel?.hasControlDraft()!=true && !draftActive && editorDraft.get()==null) {"Apply/cancel draft before capture"}
-            val width=args.optInt("max_width",1024);val height=args.optInt("max_height",1024)
+            val full=args.optString("resolution","preview")=="1080p"
+            val landscape=previewWidth>previewHeight
+            val cw=if(full) {if(landscape)1920 else 1080} else 0
+            val ch=if(full) {if(landscape)1080 else 1920} else 0
+            val width=args.optInt("max_width",if(full)cw else 1024);val height=args.optInt("max_height",if(full)ch else 1024)
             require(width in 64..2048 && height in 64..2048 && width.toLong()*height<=4194304) {"PNG bounds: 64–2048 pixels per side"}
             check(pngBusy.compareAndSet(false,true)) {"A PNG capture is already in progress"}
             stopPreview();previewFrame=editorPreviewFrame
-            val request=PngRequest(id,project,previewRevision,editorPickEpoch,width,height) {result->
+            val request=PngRequest(id,project,previewRevision,editorPickEpoch,width,height,cw,ch) {result->
                 pngBusy.set(false)
                 handler.post {controlLog.addLast(JSONObject().put("time_ms",System.currentTimeMillis()).put("command","preview.screenshot").put("ok",result.optBoolean("ok")));while(controlLog.size>100)controlLog.removeFirst()}
                 complete(result)
@@ -556,16 +572,21 @@ class MainActivity : AppCompatActivity() {
     private fun readPngFrame(request: PngRequest,project: ImportedProject,frame: Int,fps: Int) {
         try {
             check(editorActive && currentProject===request.project && project===request.project && previewRevision==request.revision && editorPickEpoch==request.epoch && !previewReloadRequested && !draftActive && resumedForCapture) {"Scene changed before capture; retry"}
-            val width=previewWidth;val height=previewHeight
+            val full=request.captureWidth>0
+            val width=if(full)request.captureWidth else previewWidth
+            val height=if(full)request.captureHeight else previewHeight
             require(width>0 && height>0 && width.toLong()*height<=4194304) {"Preview surface exceeds 4 megapixels"}
-            val rgba=java.nio.ByteBuffer.allocateDirect(width*height*4)
+            val rgba=if(full)java.nio.ByteBuffer.wrap(NativeFluidRenderer.nativeCaptureFrame(width,height,frame,fps.toFloat())
+                ?: error(NativeFluidRenderer.nativeLastError(false))) else java.nio.ByteBuffer.allocateDirect(width*height*4)
             val old=IntArray(1);GLES30.glGetIntegerv(GLES30.GL_READ_FRAMEBUFFER_BINDING,old,0)
             try {
+                if(!full) {
                 GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER,0)
                 GLES30.glReadPixels(0,0,width,height,GLES30.GL_RGBA,GLES30.GL_UNSIGNED_BYTE,rgba)
                 check(GLES30.glGetError()==GLES30.GL_NO_ERROR) {"GPU readback failed"}
+                }
             }finally {GLES30.glBindFramebuffer(GLES30.GL_READ_FRAMEBUFFER,old[0])}
-            val snapshot=latestEditorSnapshot
+            val snapshot=if(full)NativeFluidRenderer.nativeCaptureSnapshot() else latestEditorSnapshot
             pngExecutor.execute {
                 var bitmap: android.graphics.Bitmap?=null
                 try {

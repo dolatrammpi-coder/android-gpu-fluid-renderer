@@ -921,6 +921,13 @@ struct GltfSceneRenderer::Impl {
     }
     bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds,const Asset* source=nullptr) {
         if(!sampleTimeline(cfg,source?*source:a,a.timeline,seconds))return false;
+        for(const auto& e:cfg.jointEdits)if(e.model==int(a.modelIndex) && e.lag>0 && e.lagStrength>0 &&
+                size_t(e.node)<a.timeline.nodes.size() && a.timeline.nodes[e.node].name==e.name) {
+            auto delayed=a.timeline;
+            if(!sampleTimeline(cfg,source?*source:a,delayed,std::max(0.f,seconds-e.lag)))return false;
+            auto& pose=a.timeline.nodes[e.node].pose;
+            if(!pose.hasMatrix)pose.rotation=glm::slerp(pose.rotation,delayed.nodes[e.node].pose.rotation,e.lagStrength);
+        }
         studio::pose(cfg,int(a.modelIndex),a.timeline,seconds);
         auto& nodes=a.timeline.nodes;
         const bool any=std::any_of(cfg.editorNodes.begin(),cfg.editorNodes.end(),[&](const EditorNodeEdit& n){return n.model==int(a.modelIndex);});

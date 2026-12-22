@@ -14,7 +14,7 @@ object PrismControl {
         spec("scene.patch","Atomic add/replace/remove JSON Pointer operations on the edit layer. One Undo. Validate before persist; apply asynchronously reloads GPU. Objects/camera/lighting/camera_track/vfx/materials/poses and other editor fields supported.",JSONObject().put("revision",revision).put("ops",field("array").put("maxItems",256).put("items",JSONObject().put("type","object").put("properties",JSONObject().put("op",field("string").put("enum",JSONArray(listOf("add","replace","remove")))).put("path",field("string")).put("value",JSONObject())).put("required",JSONArray(listOf("op","path"))).put("additionalProperties",false))),listOf("revision","ops")),
         spec("scene.validate","Dry run the same ops as scene.patch; no save/history/preview change.",JSONObject().put("revision",revision).put("ops",field("array").put("items",field("object"))),listOf("revision","ops")),
         spec("scene.select","Select stable model key and optional catalog mesh node index/name.",JSONObject().put("model_key",field("string")).put("node",field("integer")).put("name",field("string")),listOf("model_key")),
-        spec("preview.screenshot","Capture a fresh GPU preview frame as PNG. Pauses playback; foreground ready editor required, no draft. Returns png_base64 and exact frame metadata. Excludes Android UI. Default fit 1024x1024.",JSONObject().put("max_width",field("integer")).put("max_height",field("integer"))),
+        spec("preview.screenshot","Capture a fresh GPU preview frame as PNG. Pauses playback; foreground ready editor required, no draft. Returns png_base64 and exact frame metadata. Excludes Android UI. Default fit 1024x1024.",JSONObject().put("resolution",field("string").put("enum",JSONArray(listOf("preview","1080p")))).put("max_width",field("integer")).put("max_height",field("integer"))),
         spec("preview.fullscreen","Show the GPU preview across the phone display while MCP edits continue. Preserves project aspect ratio. Exit using Back or enabled=false.",JSONObject().put("enabled",field("boolean")),listOf("enabled")),
         spec("preview.seek","Seek saved scene to project seconds; pauses playback.",JSONObject().put("seconds",field("number")),listOf("seconds")),
         spec("preview.play","Set saved-scene playback explicitly; UI must be resumed for rendering.",JSONObject().put("playing",field("boolean")),listOf("playing")),
@@ -25,6 +25,7 @@ object PrismControl {
     ))
     fun checkArguments(name: String,args: JSONObject) {
         val spec=(0 until tools.length()).map {tools.getJSONObject(it)}.firstOrNull {it.getString("name")==name} ?: error("Unknown command: $name")
+        if(name=="preview.screenshot" && args.has("resolution"))require(args.getString("resolution") in setOf("preview","1080p"))
         val schema=spec.getJSONObject("inputSchema");val props=schema.getJSONObject("properties");val required=schema.getJSONArray("required")
         for(i in 0 until required.length())require(args.has(required.getString(i))) {"Missing ${required.getString(i)}"}
         for(k in args.keys()) {

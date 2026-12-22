@@ -487,6 +487,20 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             lens=SceneEditorSession.Camera.fromJson(snapshot.getJSONObject("camera"));fillCamera(lens)
         })
         cameraControls.addView(TextView(context).apply {text="Slider या preview gesture से camera live बदलेगा। 1 finger = Orbit, 2 fingers = Pan, pinch = Zoom. Save के लिए Apply fixed camera या Timeline key दबाएँ।"})
+        cameraControls.addView(action("Ease camera moves • keep cuts") {
+            require(!hasDraft) {"Apply or cancel the draft first"}
+            require(session.hasCameraTrack) {"Create camera keys in Timeline first"}
+            session.editExtra {doc->
+                val rows=doc.getJSONArray("camera_track")
+                for(i in 0 until rows.length()) {
+                    val key=rows.getJSONObject(i)
+                    if(!key.optBoolean("cut") && key.optString("easing")!="cut") {
+                        key.put("easing","smooth");key.remove("curve")
+                    }
+                }
+            }
+            changed();refresh()
+        })
         fields(cameraControls,"Camera position (world metres)",cameraValues.slice(0..2))
         fields(cameraControls,"Look-at target (world metres)",cameraValues.slice(3..5))
         fields(cameraControls,"Vertical FOV (degrees)",listOf(cameraValues[6]),false)

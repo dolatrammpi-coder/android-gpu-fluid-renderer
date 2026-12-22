@@ -2,7 +2,7 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-The current Prism feature branch ships **2.20.1** with a separate
+The current Prism feature branch ships **2.21.0** with a separate
 `com.shivakashyap.prismrender` application package. The current editor workflow
 is in [scene_editor.md](docs/scene_editor.md). Timeline now authors whole-model
 position/rotation/scale keys with Smooth/Linear/Cut/custom Bezier easing, independent
@@ -285,3 +285,6 @@ Gestures remain live drafts until Apply fixed camera or Add/Update key.
 
 Fullscreen preview hides app controls while MCP edits continue. Use the app button,
 Back to exit, or preview.fullscreen through the control API.
+
+[Realistic motion controls and true 1080p GPU PNG](docs/realistic_motion.md)
+add joint constraints, pole targets, authored foot contacts and rotation delay.

@@ -94,3 +94,10 @@ Existing native renderer code is unchanged in this
 release. Phone validation of initial-layer reload/legacy layers, PNG orientation,
 color/alpha, exact frame matching, lifecycle/errors, SAF saving and real MCP
 image clients remains pending. No complete Android APK/NDK link is claimed.
+
+## 2.21.0 full-resolution mode
+
+Use resolution 1080p on preview.screenshot or the Save 1080p PNG button.
+It redraws the current scene into a 1080×1920 or 1920×1080 target, independent
+of the displayed preview size. Default preview mode follows the earlier rules.
+[Capture details](realistic_motion.md) describe memory and device limits.

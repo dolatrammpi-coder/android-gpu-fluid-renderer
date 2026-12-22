@@ -2,6 +2,22 @@
 
 ## Current release
 
+Prism 2.21.0, versionCode 38 adds explicit full-resolution 1080p GPU capture,
+joint limits, two-parent pole targets, authored plant intervals with fades,
+pose/IK blending, smooth pose keys and sampled secondary rotation delay.
+
+The shared pose renderer and version-1 edit layer support preview, manual
+export, history, copies and MCP. See [motion and capture usage](realistic_motion.md).
+Foot contacts require authored targets and times. Secondary delay is a clip
+rotation effect. Automatic terrain/gait handling, cloth simulation and arbitrary
+per-bone clip mixing remain outside this release.
+
+Validation covers production Kotlin compilation, host native syntax checks,
+JNI syntax with Android host stubs, Python syntax and diff review. Tests were
+not executed. APK/NDK build and device PNG/motion/export checks remain pending.
+
+## Previous release, 2.20.1
+
 Prism 2.20.1, versionCode 37 adds app fullscreen GPU preview and the independent
 MCP preview.fullscreen command. The renderer stays in the same view hierarchy
 while controls hide, preserving the editing session. Back or the overlay button

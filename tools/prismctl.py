@@ -30,7 +30,7 @@ def main():
     args = parser.parse_args()
     command, rest = args.command, args.args
     if command == 'screenshot':
-        result = call('preview.screenshot')
+        result = call('preview.screenshot', {'resolution':'1080p'} if len(rest)>1 and rest[1]=='1080p' else {})
         png = base64.b64decode(result.pop('png_base64'), validate=True)
         with open(rest[0], 'xb') as destination:
             destination.write(png)

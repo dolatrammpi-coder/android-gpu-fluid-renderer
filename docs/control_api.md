@@ -200,3 +200,8 @@ python prismctl.py call preview.fullscreen '{"enabled":false}'
 Wait for scene.get preview_ready after resizing. Its preview_width and
 preview_height describe the actual surface. This feature does not add an
 independent fixed-resolution PNG renderer.
+
+## Motion and 1080p capture in 2.21.0
+
+See [joint constraints, authored contacts and capture commands](realistic_motion.md).
+The preview.screenshot resolution argument accepts preview or 1080p.

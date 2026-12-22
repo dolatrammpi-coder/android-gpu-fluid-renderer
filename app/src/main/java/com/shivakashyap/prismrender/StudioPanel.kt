@@ -54,7 +54,7 @@ internal class KeyControls(context: Context,label: String,private val end: Doubl
 }
 
 internal class StudioPanel(context: Context,private val session: SceneEditorSession,
-    private val bones: Boolean,duration: Double,private val now: ()->Double,
+    private val bones: Boolean,private val duration: Double,private val now: ()->Double,
     private val snapshot: ()->JSONObject,private val dirty: ()->Unit,
     private val preview: (String)->Unit,private val commit: ()->Unit,
     private val cancel: ()->Unit): LinearLayout(context) {
@@ -67,6 +67,10 @@ internal class StudioPanel(context: Context,private val session: SceneEditorSess
     private var selected: JSONObject?=null
     private var clipboard: JSONObject?=null
     private var track=JSONObject()
+    private val limits=CheckBox(context).apply {text="Joint limits • local degrees relative to bind pose"}
+    private val pole=CheckBox(context).apply {text="Use pole target • two-parent IK"}
+    private val lock=CheckBox(context).apply {text="Plant foot / hold world target during interval"}
+    private val smooth=CheckBox(context).apply {text="Smooth pose keys"}
     private var filling=false
     private var edited=false
     private var signature=""
@@ -100,13 +104,17 @@ internal class StudioPanel(context: Context,private val session: SceneEditorSess
         val src=target()
         val out=JSONObject()
         for((name,controls) in fields) {
-            if(key && name=="ik_chain")continue
+            if(key && name !in setOf("rotation_deg","target"))continue
+            if(name in setOf("limits_min","limits_max") && !limits.isChecked)continue
+            if(name=="pole" && !pole.isChecked)continue
+            if(name in setOf("lock_from","lock_until") && !lock.isChecked)continue
             val numbers=controls.map {it.text.toString().toDoubleOrNull()?.takeIf(Double::isFinite) ?: error("Enter $name")}
             if(name=="ik_chain")require(numbers.first()%1==0.0 && numbers.first() in 0.0..src.getInt("max_chain").toDouble()) {"Choose 0–${src.getInt("max_chain")} parent joints"}
             if(name=="ik_chain")out.put(name,numbers.first().toInt())
             else if(numbers.size==1)out.put(name,numbers.first()) else out.put(name,JSONArray(numbers))
         }
         if(!key) {
+            if(bones)out.put("smooth",smooth.isChecked)
             for(k in listOf("model_key",index,"name"))out.put(k,src.get(k))
             out.putRows("keys",track.studioRows("keys"))
         }
@@ -122,6 +130,9 @@ internal class StudioPanel(context: Context,private val session: SceneEditorSess
         filling=true;selected=src;edited=false
         val saved=session.extra.studioRows(section).firstOrNull {same(it,src)}
         track=saved ?: JSONObject()
+        limits.isChecked=track.has("limits_min");pole.isChecked=track.has("pole")
+        lock.isChecked=track.has("lock_from");smooth.isChecked=track.optBoolean("smooth")
+
         fields.values.flatten().forEach {it.isEnabled=src!=null;it.setText("")}
         info.text=when {
             src==null -> if(bones)"No skin joints on the selected model. Choose a rigged GLB in Objects." else "Select a loaded model in Objects."
@@ -130,6 +141,9 @@ internal class StudioPanel(context: Context,private val session: SceneEditorSess
         }
         if(src!=null) {
             if(bones)fill(JSONObject().put("rotation_deg",JSONArray(listOf(0,0,0))).put("ik_chain",0).put("target",src.getJSONArray("position")))
+            if(bones)fill(JSONObject().put("limits_min",JSONArray(listOf(-180,-180,-180))).put("limits_max",JSONArray(listOf(180,180,180)))
+                .put("pole",src.getJSONArray("position")).put("lock_from",now()).put("lock_until",(now()+1).coerceAtMost(duration))
+                .put("weight",1).put("fade",.1).put("lag",0).put("lag_strength",0))
             fill(saved ?: src.optJSONObject("authored") ?: src)
         }
         keys?.refresh();filling=false
@@ -169,6 +183,15 @@ internal class StudioPanel(context: Context,private val session: SceneEditorSess
                 val current=snapshot().getJSONObject("studio").studioRows("bones").first {same(it,target())}
                 fill(JSONObject().put("target",current.getJSONArray("position")))
             })
+            addView(TextView(context).apply {text="Set limits on each parent joint used by IK. Plant uses the static Target field. Secondary delay samples the imported clip, with no random motion."})
+            addView(smooth);field("weight","Pose / IK blend weight 0–1",1)
+            addView(limits);field("limits_min","Minimum local XYZ degrees");field("limits_max","Maximum local XYZ degrees")
+            addView(pole);field("pole","Pole XYZ • world bend direction")
+            addView(lock);field("lock_from","Plant start seconds",1);field("lock_until","Plant end seconds",1)
+            field("fade","Plant blend in/out seconds",1)
+            field("lag","Secondary rotation delay • 0–0.3 seconds",1)
+            field("lag_strength","Secondary rotation blend • 0–1",1)
+            for(box in listOf(limits,pole,lock,smooth))box.setOnCheckedChangeListener {_,_->mark()}
             keys=KeyControls(context,"Pose keys • rotation and target. Keys take priority over static values.",duration,now,
                 {track},{read(true)},{fill(it)},::mark)
             addView(keys)

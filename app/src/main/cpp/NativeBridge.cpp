@@ -23,6 +23,7 @@ struct RenderSession {
     std::thread::id ownerThread = std::this_thread::get_id();
     int lastSimulationFrame = -1;
     float lastFrameDt = 0.0f;
+    std::string captureSnapshot;
     bool loaded = false;
 };
 
@@ -136,6 +137,53 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeStepPreviewFrame(
     std::lock_guard<std::mutex> lock(gPreviewMutex);
     if (!gPreview) return JNI_FALSE;
     return drawFrame(*gPreview, frameIdx, fps, gPreviewError) ? JNI_TRUE : JNI_FALSE;
+}
+
+// Render the same sampled scene into a temporary full-resolution target.
+// Existing preview simulation state is reused at the exact displayed timestamp.
+JNIEXPORT jbyteArray JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeCaptureFrame(
+        JNIEnv* env,jobject,jint width,jint height,jint frame,jfloat fps) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    if(!gPreview || !gPreview->loaded || width<64 || height<64 || width>1920 || height>1920 ||
+            int64_t(width)*height>2073600 || fps<1 || fps>240 || !std::isfinite(fps) || frame<0 ||
+            gPreview->ownerContext!=eglGetCurrentContext())return nullptr;
+    auto& session=*gPreview;session.captureSnapshot.clear();
+    GLint oldDraw=0,oldRead=0,viewport[4];
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING,&oldDraw);glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING,&oldRead);
+    glGetIntegerv(GL_VIEWPORT,viewport);
+    GLuint fbo=0,texture=0;glGenFramebuffers(1,&fbo);glGenTextures(1,&texture);
+    glBindTexture(GL_TEXTURE_2D,texture);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,width,height,0,GL_RGBA,GL_UNSIGNED_BYTE,nullptr);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glBindFramebuffer(GL_FRAMEBUFFER,fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER,GL_COLOR_ATTACHMENT0,GL_TEXTURE_2D,texture,0);
+    SSFRRenderer capture;
+    bool ok=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+    if(ok)ok=capture.init(session.cfg,session.caps,width,height,.5f);
+    if(ok)ok=capture.renderFrame(session.cfg,session.fluid,session.scene,frame,frame/fps,fbo);
+    std::vector<unsigned char> pixels;
+    if(ok) {
+        pixels.resize(size_t(width)*height*4);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,fbo);
+        glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels.data());
+        ok=glGetError()==GL_NO_ERROR;
+        if(ok)session.captureSnapshot=capture.editorSnapshot();
+    }
+    if(!ok)gPreviewError="Full-resolution capture failed: "+capture.getLastError();
+    capture.release();glDeleteFramebuffers(1,&fbo);glDeleteTextures(1,&texture);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER,GLuint(oldDraw));glBindFramebuffer(GL_READ_FRAMEBUFFER,GLuint(oldRead));
+    glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+    if(!ok)return nullptr;
+    auto result=env->NewByteArray(jsize(pixels.size()));
+    if(result)env->SetByteArrayRegion(result,0,jsize(pixels.size()),reinterpret_cast<const jbyte*>(pixels.data()));
+    return result;
+}
+JNIEXPORT jstring JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeCaptureSnapshot(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gPreviewMutex);
+    return env->NewStringUTF(gPreview?gPreview->captureSnapshot.c_str():"{}");
 }
 
 JNIEXPORT void JNICALL

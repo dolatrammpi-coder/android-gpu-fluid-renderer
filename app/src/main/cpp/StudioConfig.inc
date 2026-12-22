@@ -49,6 +49,21 @@ struct StudioReader {
         list(doc,"poses",512,[&](const json& row){
             JointEdit e;e.model=model(row);e.node=r.integer(row,"node",-1);e.name=r.text(row,"name");e.chain=r.integer(row,"ik_chain",0);
             if(e.node<0 || !joints.emplace(e.model,e.node).second || !member(row,"name").is_string() || e.chain<0 || e.chain>8)r.fail("Invalid/duplicate pose joint or IK chain");
+            if(row.contains("limits_min") || row.contains("limits_max")) {
+                e.minimum=vector(row,"limits_min",-180,180);e.maximum=vector(row,"limits_max",-180,180);e.limits=true;
+                if(glm::any(glm::greaterThan(e.minimum,e.maximum)))r.fail("Joint min exceeds max");
+            }
+            e.usePole=row.contains("pole");if(e.usePole)e.pole=vector(row,"pole");
+            e.smooth=r.boolean(row,"smooth",false);
+            if(row.contains("weight"))e.weight=scalar(row,"weight");
+            if(row.contains("lag"))e.lag=scalar(row,"lag",0,.3f);
+            if(row.contains("lag_strength"))e.lagStrength=scalar(row,"lag_strength");
+            if(row.contains("lock_from") || row.contains("lock_until")) {
+                e.lockFrom=scalar(row,"lock_from",0,cfg.durationSec);
+                e.lockUntil=scalar(row,"lock_until",0,cfg.durationSec);
+                if(e.lockUntil<=e.lockFrom || !e.chain)r.fail("Foot lock needs a chain and increasing interval");
+            }
+            if(row.contains("fade"))e.fade=scalar(row,"fade",0,2);
             const auto pose=[&](const json& v,float t){
                 PoseKey k;k.time=t;k.degrees=vector(v,"rotation_deg");if(e.chain)k.target=vector(v,"target");return k;
             };

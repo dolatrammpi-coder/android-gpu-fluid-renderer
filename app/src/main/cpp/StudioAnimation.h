@@ -48,9 +48,11 @@ inline void pose(const ProjectConfig& cfg,int model,gltfruntime::SceneAnimation&
         if(e.model!=model || !bones.count(e.node) || t.nodes[e.node].name!=e.name)continue;
         auto q=glm::quat(glm::radians(e.degrees));auto target=e.target;
         sample(e.keys,seconds,[&](const auto& a,const auto& b,float u){
+            if(e.smooth)u=u*u*(3-2*u);
             q=glm::slerp(glm::quat(glm::radians(a.degrees)),glm::quat(glm::radians(b.degrees)),u);
             target=glm::mix(a.target,b.target,u);
         });
+        q=glm::slerp(glm::quat(1,0,0,0),q,e.weight);
         auto& p=t.nodes[e.node].pose;
         if(p.hasMatrix)p.matrix*=glm::mat4_cast(q);
         else p.rotation=glm::normalize(p.rotation*q);
@@ -59,27 +61,56 @@ inline void pose(const ProjectConfig& cfg,int model,gltfruntime::SceneAnimation&
     }
     if(!changed)return;
     t.updateWorld();
-    // Bounded CCD in joint-local coordinates. Stop at a non-joint ancestor
-    // instead of turning the imported scene root. Only propagate down the limb.
-    std::vector<int> stack;
-    for(const auto& [edit,target]:targets) {
-        const auto& tip=t.nodes[edit->node];
-        for(int pass=0;pass<12;++pass) {
-            if(glm::distance(target,glm::vec3(tip.world[3]))<.0001f)break;
+    auto limit=[&](int index,glm::quat rotation) {
+        const auto& bind=t.nodes[index].bindPose.rotation;
+        for(const auto& e:cfg.jointEdits)if(e.model==model && e.node==index && e.name==t.nodes[index].name && e.limits) {
+            const auto angles=glm::degrees(glm::eulerAngles(glm::inverse(bind)*rotation));
+            return glm::normalize(bind*glm::quat(glm::radians(glm::clamp(angles,e.minimum,e.maximum))));
+        }
+        return glm::normalize(rotation);
+    };
+    // Constraints apply both to sampled clips and IK corrections. Matrix nodes
+    // cannot be constrained as TRS without decomposing their authored matrix.
+    for(int i:bones)if(!t.nodes[i].pose.hasMatrix)t.nodes[i].pose.rotation=limit(i,t.nodes[i].pose.rotation);
+    t.updateWorld();
+    auto rotate=[&](int i,glm::quat q) {
+        auto& p=t.nodes[i].pose;
+        if(p.hasMatrix)return;
+        p.rotation=limit(i,p.rotation*q);t.updateWorld();
+    };
+    for(const auto& [edit,keyTarget]:targets) {
+        auto& tip=t.nodes[edit->node];
+        float weight=edit->weight;
+        if(edit->lockUntil>edit->lockFrom) {
+            if(seconds<edit->lockFrom || seconds>edit->lockUntil)continue;
+            if(edit->fade>0)weight*=glm::smoothstep(0.f,edit->fade,seconds-edit->lockFrom)*
+                glm::smoothstep(0.f,edit->fade,edit->lockUntil-seconds);
+        }
+        // A lock holds the static world target, independently of clip motion.
+        const auto requested=edit->lockUntil>edit->lockFrom?edit->target:keyTarget;
+        const auto target=glm::mix(glm::vec3(tip.world[3]),requested,weight);
+        for(int pass=0;pass<16;++pass) {
             int joint=tip.parent;
             for(int depth=0;depth<edit->chain && bones.count(joint);++depth) {
-                auto& bone=t.nodes[joint];joint=bone.parent;
+                auto& bone=t.nodes[joint];
+                const int current=joint;joint=bone.parent;
                 if(std::fabs(glm::determinant(bone.world))<1e-12f)continue;
                 const auto inv=glm::inverse(bone.world);
                 const glm::vec3 a(inv*tip.world[3]),b(inv*glm::vec4(target,1));
-                if(glm::length(a)<1e-6f || glm::length(b)<1e-6f)continue;
-                const auto delta=bone.world*glm::mat4_cast(between(glm::normalize(a),glm::normalize(b)))*inv;
-                bone.world=delta*bone.world;
-                stack.assign(bone.children.begin(),bone.children.end());
-                while(!stack.empty()) {
-                    auto& child=t.nodes[stack.back()];stack.pop_back();
-                    child.world=delta*child.world;
-                    stack.insert(stack.end(),child.children.begin(),child.children.end());
+                if(glm::length(a)>1e-6f && glm::length(b)>1e-6f)
+                    rotate(current,between(glm::normalize(a),glm::normalize(b)));
+            }
+            // Two-bone pole correction rotates the limb plane about root-tip.
+            const int mid=tip.parent,root=mid>=0?t.nodes[mid].parent:-1;
+            if(edit->usePole && edit->chain==2 && bones.count(root) && std::fabs(glm::determinant(t.nodes[root].world))>1e-12f) {
+                const auto& r=t.nodes[root];const auto inv=glm::inverse(r.world);
+                const glm::vec3 axis=glm::vec3(inv*tip.world[3]);
+                if(glm::length(axis)>1e-6f) {
+                    const auto n=glm::normalize(axis);
+                    auto a=glm::vec3(inv*t.nodes[mid].world[3]);a-=n*glm::dot(a,n);
+                    auto b=glm::vec3(inv*glm::vec4(edit->pole,1));b-=n*glm::dot(b,n);
+                    if(glm::length(a)>1e-6f && glm::length(b)>1e-6f)
+                        rotate(root,glm::angleAxis(std::atan2(glm::dot(n,glm::cross(a,b)),glm::dot(a,b)),n));
                 }
             }
         }

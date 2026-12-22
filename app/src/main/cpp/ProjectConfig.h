@@ -179,6 +179,9 @@ struct PoseKey {
     glm::vec3 degrees{0},target{0};
 };
 struct JointEdit : PoseKey {
+    glm::vec3 minimum{-180},maximum{180},pole{0};
+    bool limits=false,usePole=false,smooth=false;
+    float weight=1,lockFrom=0,lockUntil=0,fade=.1f,lag=0,lagStrength=0;
     int model=-1,node=-1,chain=0;
     std::string name;
     std::vector<PoseKey> keys;

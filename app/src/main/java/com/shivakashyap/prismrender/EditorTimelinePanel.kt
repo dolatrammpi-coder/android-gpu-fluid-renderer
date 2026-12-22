@@ -17,6 +17,8 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private lateinit var modelAnimation: ModelTimelinePanel
     private val keys=Spinner(context)
     private val effects=Spinner(context)
+    private var effectKeys=emptyList<String>()
+    private var effectSignature=""
     private val from=number("From seconds")
     private val until=number("Until seconds")
     private val animation=number("Animation start seconds")
@@ -140,18 +142,11 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         addView(TextView(context).apply {text="Existing particle VFX • start/end and enable (not water/physics events)"})
         addView(effects);row(effectFrom,effectUntil);addView(enabled)
         row(action("Read effect") {readEffect()},action("Apply effect") {
-            require(effects.selectedItemPosition>=0) {"No particle effects in this project"}
-            val index=effects.selectedItemPosition;val start=seconds(effectFrom);val end=seconds(effectUntil);require(end>start)
-            session.editExtra {doc ->
-                val rows=doc.optJSONArray("effects") ?: JSONArray();val next=JSONArray()
-                for(i in 0 until rows.length())if(rows.getJSONObject(i).getInt("index")!=index)next.put(rows.getJSONObject(i))
-                next.put(JSONObject().put("index",index).put("from",start).put("until",end).put("enabled",enabled.isChecked));doc.put("effects",next)
-            };changed();refresh()
+            val effect=selectedEffect();val start=seconds(effectFrom);val end=seconds(effectUntil);require(end>start)
+            session.applyVfxTiming(effect,start,end,enabled.isChecked);changed();refresh()
         })
         addView(action("Restore selected effect / मूल VFX") {
-            val index=effects.selectedItemPosition
-            require(index>=0 && snapshot().optJSONArray("effects")?.optJSONObject(index)!=null) {"No selected particle effect"}
-            if(session.restoreEffectTiming(index)) {
+            if(session.restoreVfxTiming(selectedEffect())) {
                 changed();refresh();effectFrom.text.clear();effectUntil.text.clear()
                 Toast.makeText(context,"Effect timing/enable restored. Preview load होने पर Read effect दबाएँ।",Toast.LENGTH_LONG).show()
             } else Toast.makeText(context,"Effect पहले से original settings इस्तेमाल कर रहा है।",Toast.LENGTH_SHORT).show()
@@ -163,6 +158,17 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         val row=rows.optJSONObject(session.selected) ?: return
         from.setText(row.optDouble("from",0.0).toString());until.setText(row.optDouble("until",duration).coerceAtMost(duration).toString())
         animation.setText(row.optDouble("animation_start",0.0).toString())
+    }
+    private fun selectedEffect(): JSONObject = snapshot().optJSONArray("effects")?.optJSONObject(effects.selectedItemPosition) ?: error("No selected particle effect")
+    private fun refreshEffects() {
+        val fx=snapshot().optJSONArray("effects") ?: JSONArray()
+        val rows=(0 until fx.length()).map {fx.getJSONObject(it)}
+        val signature=rows.joinToString {"${it.optString("key")}:${it.optString("name")}:${it.optString("type")}"}
+        if(signature==effectSignature)return
+        val selected=effectKeys.getOrNull(effects.selectedItemPosition)
+        effectSignature=signature;effectKeys=rows.map {it.optString("key","source:${it.getInt("index")}")}
+        effects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,rows.map {"${it.optString("name",it.optString("type"))} • ${it.optString("key")}"})
+        if(rows.isNotEmpty())effects.setSelection(effectKeys.indexOf(selected).coerceAtLeast(0))
     }
     private fun readEffect() {
         val row=snapshot().optJSONArray("effects")?.optJSONObject(effects.selectedItemPosition) ?: return
@@ -179,10 +185,8 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
             keys.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until rows.length()).map {val k=rows.getJSONObject(it);val curve=if(k.optBoolean("cut"))"cut" else k.optString("easing","smooth");"${k.getDouble("time")}s $curve"})
             if(rows.length()>0)keys.setSelection(previous.coerceIn(0,rows.length()-1))
         }
-        val fx=snapshot().optJSONArray("effects") ?: JSONArray()
-        if(effects.adapter?.count!=fx.length())effects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until fx.length()).map {"$it. ${fx.getJSONObject(it).optString("type")}"})
         updateTime()
     }
-    fun updateTime() {if(::clipPanel.isInitialized)clipPanel.refresh();if(::sequencePanel.isInitialized)sequencePanel.refresh();if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
+    fun updateTime() {refreshEffects();if(::clipPanel.isInitialized)clipPanel.refresh();if(::sequencePanel.isInitialized)sequencePanel.refresh();if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
 }
 

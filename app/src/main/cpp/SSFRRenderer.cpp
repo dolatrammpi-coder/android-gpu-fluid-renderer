@@ -168,7 +168,25 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         auto v=[](glm::vec3 p){return json::array({p.x,p.y,p.z});};
         json models=json::array(),effects=json::array();
         for(size_t i=0;i<cfg.models.size();++i){const auto& m=cfg.models[i];models.push_back({{"index",i},{"from",m.visibleFrom},{"until",m.visibleUntil},{"animation_start",m.animationStart}});}
-        for(size_t i=0;i<cfg.particleEmitters.size();++i){const auto& e=cfg.particleEmitters[i];effects.push_back({{"index",i},{"type",e.type},{"from",e.startTime},{"until",e.endTime},{"enabled",e.count>0}});}
+        const auto emitterJson=[](const ParticleEmitterConfig& e) {
+            auto v=[](glm::vec3 value){return json::array({value.x,value.y,value.z});};
+            return json({{"key",e.editorKey},{"name",e.editorName},{"type",e.type},{"enabled",e.editorEnabled},{"position",v(e.position)},
+                {"emitter_velocity",v(e.emitterVelocity)},{"velocity",v(e.velocity)},{"start_time",e.startTime},{"end_time",e.endTime},
+                {"count",std::clamp(e.editorConfiguredCount>=0?e.editorConfiguredCount:e.count,0,640)},{"spread",e.spread},{"gravity",e.gravity},{"drag",e.drag},{"floor_y",e.floorY},
+                {"color",json::array({e.color.r,e.color.g,e.color.b,e.color.a})},{"size",e.size},{"lifetime",e.lifetime}});
+        };
+        json vfxEmitters=json::array();size_t sourceBudget=768;
+        for(size_t i=0;i<cfg.particleEmitters.size();++i) {
+            const auto& e=cfg.particleEmitters[i];const bool source=i<cfg.authoredParticleEmitters.size();
+            if(source && !sourceBudget)continue;if(source)--sourceBudget;
+            auto effective=emitterJson(e);json authored=source?emitterJson(cfg.authoredParticleEmitters[i]):json(nullptr);
+            vfxEmitters.push_back({{"key",e.editorKey},{"removed",e.editorRemoved},{"source",source},{"settings",effective},{"authored",authored}});
+            if(!e.editorRemoved)effects.push_back({{"index",i},{"key",e.editorKey},{"name",e.editorName},{"type",e.type},{"from",e.startTime},
+                {"until",e.endTime},{"enabled",e.editorEnabled}});
+        }
+        json vfxState={{"emitters",vfxEmitters},{"ambient_pollen",std::clamp(cfg.ambientPollenCount,0,256)},
+            {"authored_ambient_pollen",std::clamp(cfg.authoredAmbientPollenCount,0,256)},{"source_count",cfg.authoredParticleEmitters.size()},
+            {"catalog_truncated",cfg.authoredParticleEmitters.size()>768}};
         auto matrix=[](const glm::mat4& m){json values=json::array();for(int c=0;c<4;++c)for(int r=0;r<4;++r)values.push_back(m[c][r]);return values;};
         auto lighting=[&](const SceneLighting& l) {
             json lamps=json::array();for(const auto& lamp:l.lights)lamps.push_back({{"type",lamp.outerCos>-1?"spot":"point"},{"position",v(lamp.position)},
@@ -179,7 +197,7 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         };
         json lightState={{"current",lighting(cfg.currentLighting())},{"authored",lighting(cfg.authoredLighting)},
             {"override",cfg.editorLightingEnabled},{"gpu",json::parse(scene.editorLightingStatus())},{"exposure_supported",glGetUniformLocation(progPostAA_,"uExposure")>=0}};
-        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"lighting",lightState},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
+        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"vfx",vfxState},{"lighting",lightState},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
             {"up",v(glm::normalize(glm::vec3(inverse[1])))},{"fov_deg",orthographic?42.f:glm::degrees(2*std::atan(1/proj[1][1]))},
             {"ortho_height",orthographic?2/proj[1][1]:0},{"near",std::max(.00001f,near)},{"far",far},
             {"aspect",proj[1][1]/proj[0][0]}}}, {"nodes",json::parse(scene.editorCatalog(view,proj))}}).dump();

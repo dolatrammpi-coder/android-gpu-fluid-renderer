@@ -391,6 +391,11 @@ class MainActivity : AppCompatActivity() {
                     cancelEditorDraft();val playing=!previewPlaying.get();previewPlaying.set(playing)
                     handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(playing)handler.post(previewTick)else previewFrame=editorPreviewFrame
                 },
+                isPlaying={previewPlaying.get()},
+                playDraft={
+                    val playing=!previewPlaying.get();previewPlaying.set(playing)
+                    handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(playing)handler.post(previewTick)else previewFrame=editorPreviewFrame
+                },
                 live={layer ->
                     stopPreview();editorPickEpoch++;editorDraft.set(layer);glView.requestRender()
                     statusText.text="Live draft • Apply to save • physics replays on Apply"

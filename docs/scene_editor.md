@@ -1,8 +1,23 @@
-# Prism 2.16 integrated scene editor
+# Prism 2.17 integrated scene editor
 
-Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
+Open a project and tap Scene Editor / बदलाव करें. Objects, Camera, Timeline, Lighting and VFX
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
+
+## VFX emitters (2.17)
+
+Scene Editor → VFX (swipe the tab strip on narrow phones). Choose an existing
+emitter or New Smoke/Dust/Sparks/Embers/Pollen, then edit world position, emitter
+movement velocity, initial particle velocity, RGBA, total particle budget,
+spread, gravity/drag/floor, size/lifetime and start/end/enable. Preview here
+shows an unsaved draft at the current time; Play VFX preview advances it.
+Apply emitter is one shared Undo step, including changed ambient pollen.
+Save Copy keeps the layer. Duplicate/Remove target saved emitters. Restore
+selected authored emitter restores the whole source emitter; Timeline Restore
+selected effect restores only its timing/enable. Restore ALL authored VFX also
+removes editor-created emitters and restores ambient pollen.
+See [vfx_editor.md](vfx_editor.md) for bounds, legacy compatibility, identity,
+particle semantics, live-draft cancellation and compile-only validation.
 
 ## Lighting & Shadows (2.16)
 

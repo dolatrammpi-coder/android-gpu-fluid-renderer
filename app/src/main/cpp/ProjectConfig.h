@@ -118,6 +118,10 @@ struct WaterCurrentConfig {
 };
 
 struct ParticleEmitterConfig {
+    std::string editorKey,editorName;
+    bool editorEnabled=true,editorRemoved=false,editorStableSeed=false;
+    uint32_t editorSeed=0;
+    int editorConfiguredCount=-1;
     std::string type = "dust";
     glm::vec3 position{0.0f};
     glm::vec3 emitterVelocity{0.0f};
@@ -238,7 +242,8 @@ struct ProjectConfig {
     std::vector<StaticColliderConfig> staticColliders;
     WaterWaveConfig waterWaves;
     WaterCurrentConfig waterCurrent;
-    std::vector<ParticleEmitterConfig> particleEmitters;
+    std::vector<ParticleEmitterConfig> particleEmitters,authoredParticleEmitters;
+    int authoredAmbientPollenCount=0;
     std::vector<ModelEntry> models;
 
     // Cinema post-processing & Clay-to-Code reveal (v1.3.0)

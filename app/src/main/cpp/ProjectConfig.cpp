@@ -1,4 +1,5 @@
 #include <unordered_set>
+#include <unordered_map>
 #include "ProjectConfig.h"
 #include "json.hpp"
 #include <glm/gtc/matrix_transform.hpp>
@@ -244,6 +245,52 @@ void readCinema(Reader& r, const json& c, ProjectConfig& cfg) {
         r.fail("Invalid cinema clay reveal settings");
 }
 
+ParticleEmitterConfig readParticleEmitter(Reader& r,const json& item) {
+    ParticleEmitterConfig c;
+    c.type = r.text(item, "type", c.type);
+    if (c.type == "smoke") {
+        c.velocity = glm::vec3(0.0f, 0.85f, 0.0f);
+        c.gravity = 0.25f;
+        c.color = glm::vec4(0.75f, 0.75f, 0.75f, 0.45f);
+        c.size = 0.28f;
+        c.lifetime = 2.2f;
+    } else if (c.type == "embers" || c.type == "sparks") {
+        c.velocity = glm::vec3(0.0f, 1.4f, 0.0f);
+        c.gravity = -0.6f;
+        c.color = glm::vec4(1.0f, 0.58f, 0.16f, 0.95f);
+        c.size = 0.045f;
+        c.lifetime = 1.1f;
+    } else if (c.type == "pollen") {
+        c.velocity = glm::vec3(0.2f, 0.1f, 0.15f);
+        c.gravity = 0.0f;
+        c.color = glm::vec4(1.0f, 0.92f, 0.65f, 0.50f);
+        c.size = 0.035f;
+        c.lifetime = 3.0f;
+    }
+    c.position = r.vec3(item, "position", c.position);
+    c.emitterVelocity = r.vec3(item, "emitter_velocity", c.emitterVelocity);
+    c.startTime = r.number(item, "start_time", c.startTime);
+    c.endTime = r.number(item, "end_time", c.endTime);
+    c.count = r.integer(item, "count", c.count);
+    c.velocity = r.vec3(item, "velocity", c.velocity);
+    c.spread = r.number(item, "spread", c.spread);
+    c.gravity = r.number(item, "gravity", c.gravity);
+    c.drag = r.number(item, "drag", c.drag);
+    c.floorY = r.number(item, "floor_y", c.floorY);
+    c.size = r.number(item, "size", c.size);
+    c.lifetime = r.number(item, "lifetime", c.lifetime);
+    const auto col = member(item, "color");
+    if (col.is_array() && col.size() == 4) {
+        float rgba[4];
+        if (r.values(col, "color", rgba, 4)) c.color = glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]);
+    } else if (col.is_array() && col.size() == 3) {
+        float rgb[3];
+        if (r.values(col, "color", rgb, 3)) c.color = glm::vec4(rgb[0], rgb[1], rgb[2], c.color.a);
+    }
+    c.editorName=r.text(item,"name","");
+    return c;
+}
+
 void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
     if (!r.object(ph, "physics")) return;
     const auto current = member(ph, "water_current");
@@ -379,48 +426,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
     if (em.is_array()) {
         for (const auto& item : em) {
             if (!r.object(item, "emitter", true)) continue;
-            ParticleEmitterConfig c;
-            c.type = r.text(item, "type", c.type);
-            if (c.type == "smoke") {
-                c.velocity = glm::vec3(0.0f, 0.85f, 0.0f);
-                c.gravity = 0.25f;
-                c.color = glm::vec4(0.75f, 0.75f, 0.75f, 0.45f);
-                c.size = 0.28f;
-                c.lifetime = 2.2f;
-            } else if (c.type == "embers" || c.type == "sparks") {
-                c.velocity = glm::vec3(0.0f, 1.4f, 0.0f);
-                c.gravity = -0.6f;
-                c.color = glm::vec4(1.0f, 0.58f, 0.16f, 0.95f);
-                c.size = 0.045f;
-                c.lifetime = 1.1f;
-            } else if (c.type == "pollen") {
-                c.velocity = glm::vec3(0.2f, 0.1f, 0.15f);
-                c.gravity = 0.0f;
-                c.color = glm::vec4(1.0f, 0.92f, 0.65f, 0.50f);
-                c.size = 0.035f;
-                c.lifetime = 3.0f;
-            }
-            c.position = r.vec3(item, "position", c.position);
-            c.emitterVelocity = r.vec3(item, "emitter_velocity", c.emitterVelocity);
-            c.startTime = r.number(item, "start_time", c.startTime);
-            c.endTime = r.number(item, "end_time", c.endTime);
-            c.count = r.integer(item, "count", c.count);
-            c.velocity = r.vec3(item, "velocity", c.velocity);
-            c.spread = r.number(item, "spread", c.spread);
-            c.gravity = r.number(item, "gravity", c.gravity);
-            c.drag = r.number(item, "drag", c.drag);
-            c.floorY = r.number(item, "floor_y", c.floorY);
-            c.size = r.number(item, "size", c.size);
-            c.lifetime = r.number(item, "lifetime", c.lifetime);
-            const auto col = member(item, "color");
-            if (col.is_array() && col.size() == 4) {
-                float rgba[4];
-                if (r.values(col, "color", rgba, 4)) c.color = glm::vec4(rgba[0], rgba[1], rgba[2], rgba[3]);
-            } else if (col.is_array() && col.size() == 3) {
-                float rgb[3];
-                if (r.values(col, "color", rgb, 3)) c.color = glm::vec4(rgb[0], rgb[1], rgb[2], c.color.a);
-            }
-            cfg.particleEmitters.push_back(std::move(c));
+            cfg.particleEmitters.push_back(readParticleEmitter(r,item));
         }
     }
 }
@@ -692,7 +698,52 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             auto& effect=cfg.particleEmitters[i];effect.startTime=r.number(row,"from",effect.startTime);
             effect.endTime=r.number(row,"until",effect.endTime);
             if(effect.startTime<0 || effect.endTime<=effect.startTime || effect.endTime>cfg.durationSec)r.fail("Invalid editor effect window");
-            if(!r.boolean(row,"enabled",true))effect.count=0;
+            effect.editorConfiguredCount=effect.count;effect.editorEnabled=r.boolean(row,"enabled",true);if(!effect.editorEnabled)effect.count=0;
+        }
+    }
+    const auto& vfx=member(doc,"vfx");
+    if(!vfx.is_null() && r.object(vfx,"Editor VFX",true)) {
+        if(!member(vfx,"ambient_pollen").is_null()) {
+            cfg.ambientPollenCount=r.integer(vfx,"ambient_pollen",cfg.ambientPollenCount);
+            if(cfg.ambientPollenCount<0 || cfg.ambientPollenCount>256)r.fail("Ambient pollen must be 0-256");
+        }
+        const auto& emitters=member(vfx,"emitters");
+        if(!emitters.is_null()) {
+            if(!emitters.is_array() || emitters.size()>256)r.fail("At most 256 VFX editor entries");
+            else {std::unordered_set<std::string> seen;std::unordered_map<std::string,size_t> sources;
+                for(size_t i=0;i<cfg.authoredParticleEmitters.size();++i)sources.emplace("source:"+std::to_string(i),i);
+                for(const auto& row:emitters) {
+                    if(!r.object(row,"VFX emitter",true))continue;
+                    const auto key=r.text(row,"key");const auto source=sources.find(key);const bool copy=key.rfind("copy:",0)==0;
+                    if(key.empty() || key.size()>125 || (source==sources.end() && (!copy || key.size()<=5)) || !seen.insert(key).second){r.fail("Invalid/duplicate VFX emitter identity");continue;}
+                    const bool removed=r.boolean(row,"removed",false);
+                    if(removed) {
+                        if(source==sources.end()){r.fail("Only source VFX supports removal tombstones");continue;}
+                        auto& emitter=cfg.particleEmitters[source->second];emitter.editorRemoved=true;emitter.editorEnabled=false;continue;
+                    }
+                    for(const char* field:{"type","position","emitter_velocity","velocity","start_time","end_time","count","spread","gravity","drag","floor_y","color","size","lifetime","enabled"})
+                        if(member(row,field).is_null())r.fail(std::string("Missing VFX field: ")+field);
+                    auto c=readParticleEmitter(r,row);c.editorKey=key;c.editorEnabled=r.boolean(row,"enabled",true);
+                    if(c.editorName.size()>120 || (c.type!="smoke" && c.type!="dust" && c.type!="sparks" && c.type!="embers" && c.type!="pollen") ||
+                        c.startTime<0 || c.endTime<=c.startTime || c.endTime>cfg.durationSec || c.count<0 || c.count>640 ||
+                        c.spread<0 || c.spread>10000 || std::fabs(c.gravity)>1000 || c.drag<0 || c.drag>100 || std::fabs(c.floorY)>1e6f ||
+                        c.size<.001f || c.size>1000 || c.lifetime<.1f || c.lifetime>7200 ||
+                        glm::any(glm::greaterThan(glm::abs(c.position),glm::vec3(1e6f))) || glm::any(glm::greaterThan(glm::abs(c.velocity),glm::vec3(10000))) ||
+                        glm::any(glm::greaterThan(glm::abs(c.emitterVelocity),glm::vec3(10000))) ||
+                        glm::any(glm::lessThan(c.color,glm::vec4(0))) || glm::any(glm::greaterThan(glm::vec3(c.color),glm::vec3(1e6f))) || c.color.a>1)
+                        r.fail("Invalid VFX emitter parameters");
+                    if(!member(row,"color").is_array() || member(row,"color").size()!=4)r.fail("Editor VFX color must be RGBA");
+                    if(r.boolean(row,"use_authored_timing",false)) {
+                        if(source==sources.end()){r.fail("Created VFX has no authored timing");continue;}
+                        const auto& original=cfg.authoredParticleEmitters[source->second];c.startTime=original.startTime;c.endTime=original.endTime;c.editorEnabled=original.count>0;
+                    }
+                    if(source!=sources.end())cfg.particleEmitters[source->second]=std::move(c);
+                    else {
+                        c.editorStableSeed=true;c.editorSeed=2166136261u;for(unsigned char ch:key){c.editorSeed^=ch;c.editorSeed*=16777619u;}
+                        cfg.particleEmitters.push_back(std::move(c));
+                    }
+                }
+            }
         }
     }
     if(cfg.editorCameraEnabled)cfg.useEmbeddedCamera=false;
@@ -998,6 +1049,8 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style,c
             if (cells * maxParticlesPerCell * sizeof(uint32_t) > 512.0 * 1024 * 1024) r.fail("Fluid grid requires over 512 MiB; increase grid_cell_size_m or reduce domain bounds");
         }
     }
+    for(size_t i=0;i<particleEmitters.size();++i){auto& e=particleEmitters[i];e.editorKey="source:"+std::to_string(i);e.editorEnabled=e.count>0;if(e.editorName.empty())e.editorName=e.type+" "+std::to_string(i+1);}
+    authoredParticleEmitters=particleEmitters;authoredAmbientPollenCount=ambientPollenCount;
     authoredLighting=currentLighting();
     if(r.ok())readSceneEdits(r,*this,editorLayer);
     for(const auto& body:rigidBodies)if(!body.modelId.empty() && body.editorModelKey.empty()) {

@@ -2,6 +2,52 @@
 
 ## Current release
 
+Prism 2.17.0, versionCode 31 adds the VFX Emitter Editor bundle, starting
+from 73fe29956d3305f33a0e0ab8143073d421ec4610 (2.16.0).
+
+- The VFX tab creates Smoke/Dust/Sparks/Embers/Pollen preset drafts and edits
+  saved emitters: name, enable, world position, straight emitter velocity,
+  particle velocity, linear RGBA, total Count, Spread, Size, Lifetime, gravity,
+  drag, horizontal floor and emission Start/End. Selected mesh centre can fill
+  Position once. Ambient forest pollen has independent Apply/Restore controls.
+- Preview here and optional 250 ms auto-preview use an unsaved effective layer.
+  Play/Pause VFX preview advances that draft without the normal transport's
+  draft cancellation. Invalid input keeps the last valid preview. Apply saves
+  one Undo step, including changed ambient count. Cancel, tab changes, Undo of
+  a draft and panel detachment cancel scheduled callbacks. Save Copy requires
+  applied/cancelled drafts. Physics follows its normal replay path for VFX.
+- Duplicate/Remove operate on saved emitters. Source removal keeps a reversible
+  tombstone and original vector slot; copies have stable IDs/particle seeds.
+  Unrelated add/remove operations preserve retained particle trajectories.
+  Restore selected authored emitter restores full source settings; Restore ALL
+  authored VFX also removes created emitters/legacy timing and restores ambient.
+- Timeline now resolves source/created emitters by key, including after removal.
+  Timing/enable edits preserve the remaining settings. Source timing-only
+  restore uses authored timing/enable while keeping other VFX overrides; created
+  emitters explicitly have no authored timing. Zero Count preserves Enable.
+- Optional version-1 `vfx` metadata persists through Undo/Redo, Discard and Save
+  Copy/reimport. Legacy `effects` overrides remain compatible, including their
+  configured particle budget when muted. Source parser defaults and original
+  slot seeds remain; positive sub-50 ms windows now use their actual span.
+  Editor bounds reject malformed/new out-of-range overrides without rewriting
+  untouched source values. UI catalogs the first 768 source rows plus copies;
+  source effects beyond that budget still render. Sidecar entry limit is 256.
+
+Validation: Android Kotlin compilation, host C++ syntax compilation for the
+renderer/configuration and `git diff --check` pass. Per the explicit instruction,
+no tests or rendered-frame checks were run. This is not an Android APK/NDK link.
+Phone UI/preview playback and cancellation, VFX appearance, history/save/reimport
+and export remain pending. Earlier test passes do not validate this release.
+
+These are deterministic point particles, with a total emission budget and
+lifetime tail, not volumetric fire/smoke. Arbitrary VFX curves, model attachments,
+mesh collisions and particle lighting are outside this bundle. Emitters remain
+scene-wide and independent of model copy/removal; source files are unchanged.
+No new user scene, GLB, ZIP or phone test folder is delivered.
+See [vfx_editor.md](vfx_editor.md) for exact controls, bounds and schema.
+
+## Previous release, 2.16.0
+
 Prism 2.16.0, versionCode 30 adds the Lighting & Shadows Editor bundle, starting
 from 80e96a3593e7a3461a38c5be9cefe6f61ab55a52 (2.15.0).
 

@@ -435,14 +435,14 @@ void main() {
         // 2. Custom deterministic VFX emitters (dust puffs, smoke, fire embers, sparks)
         for (size_t eIdx = 0; eIdx < cfg.particleEmitters.size(); ++eIdx) {
             const auto& em = cfg.particleEmitters[eIdx];
-            if(em.count<=0)continue; // Editor-muted VFX retains its stable track index.
+            if(em.count<=0 || !em.editorEnabled || em.editorRemoved)continue; // Retain source slots and stable copy seeds.
             const float life = std::max(em.lifetime, 0.1f);
             if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
             const int count = std::clamp(em.count, 1, 640);
-            const float emitDur = std::max(em.endTime - em.startTime, 0.05f);
+            const float emitDur = std::max(em.endTime - em.startTime, 1e-6f);
             const bool isSmoke = (em.type == "smoke");
             for (int i = 0; i < count; ++i) {
-                const uint32_t seed = uint32_t(eIdx * 997u + size_t(i) * 131u + 17u);
+                const uint32_t seed = (em.editorStableSeed?em.editorSeed:uint32_t(eIdx * 997u)) + uint32_t(i) * 131u + 17u;
                 // Evenly stratified spawn times for smooth continuous smoke trails + subtle jitter
                 const float frac = isSmoke
                     ? (float(i) + hash01(seed) * 0.85f) / float(count)

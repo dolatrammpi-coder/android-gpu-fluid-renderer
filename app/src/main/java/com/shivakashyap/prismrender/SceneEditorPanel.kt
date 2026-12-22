@@ -14,7 +14,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private val save: () -> Unit, private val done: () -> Unit,
     private val previewSeconds: Double, private val seek: (Double) -> Unit,
     private val duration: Double,private val fps: Int,private val now: ()->Double,private val play: ()->Unit,
-    private val live: (String)->Unit,private val cancelDraft: ()->Unit) : LinearLayout(context) {
+    private val live: (String)->Unit,private val cancelDraft: ()->Unit,
+    private val isPlaying: ()->Boolean,private val playDraft: ()->Unit) : LinearLayout(context) {
     private val objects=Spinner(context)
     private val nodes=Spinner(context)
     private var nodeRows=emptyList<JSONObject>()
@@ -57,6 +58,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private var seededCamera=false
     private var hasDraft=false
     var handleMode="Move";private set
+    private var vfxMode=false
+    private lateinit var vfxPanel: VfxEmitterPanel
+    private val vfxControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private var lightingMode=false
     private lateinit var lightingPanel: LightingEditorPanel
     private val lightingControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
@@ -191,6 +195,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             .setPositiveButton("लागू करें / Apply") { _,_ -> perform(block) }.show()
     }
     private fun showHelp() {
+        if(vfxMode){AlertDialog.Builder(context).setTitle("VFX Emitter Editor")
+            .setMessage("Preset से नया emitter draft बनाएँ या saved emitter चुनें। Position/velocity, particle count, size/color, spread, gravity/drag/floor, lifetime और emission time edit करें। Preview here वर्तमान समय पर दिखाता है; Play VFX preview draft को चलाता है। Apply emitter एक Undo step save करता है, फिर Save Copy करें। Count पूरे window का particle budget है; End के बाद पुराने particles Lifetime तक रहते हैं। Duplicate/Remove saved emitters पर काम करते हैं। Restore authored source settings लौटाता है; Timeline restore सिर्फ timing/enable लौटाता है। Emitters world-space हैं; mesh centre एक बार position भरता है।")
+            .setPositiveButton("OK",null).show();return}
         if(lightingMode){AlertDialog.Builder(context).setTitle("Lighting & Shadows")
             .setMessage("Sun direction/color/intensity, exposure, shadow controls और अधिकतम 4 point/spot lights edit करें। Auto preview valid edits के बाद चलता है; Preview nonpersistent है। Apply एक Undo step save करता है। Restore केवल authored lighting लौटाता है। Save Copy से layer रखें। Softness PCF radius है; bias light-depth units में है। Point/spot के अलग shadow maps नहीं हैं। Custom shader controls ignore कर सकता है—status देखें।")
             .setPositiveButton("OK",null).show();return}
@@ -324,17 +331,21 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val cameraTab=RadioButton(context).apply {id=View.generateViewId();text="Camera"}
         val timelineTab=RadioButton(context).apply {id=View.generateViewId();text="Timeline"}
         val lightingTab=RadioButton(context).apply {id=View.generateViewId();text="Lighting"}
-        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.addView(lightingTab);tabs.check(modelTab.id)
+        val vfxTab=RadioButton(context).apply {id=View.generateViewId();text="VFX"}
+        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.addView(lightingTab);tabs.addView(vfxTab);tabs.check(modelTab.id)
         addView(HorizontalScrollView(context).apply {isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(action("कैसे इस्तेमाल करें? / Help") {showHelp()})
         tabs.setOnCheckedChangeListener { _, id ->
             if(::lightingPanel.isInitialized)lightingPanel.cancelPending()
-            cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id;lightingMode=id==lightingTab.id
+            if(::vfxPanel.isInitialized)vfxPanel.cancelPending()
+            cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id;lightingMode=id==lightingTab.id;vfxMode=id==vfxTab.id
             if(lightingMode)lightingPanel.refresh()
+            if(vfxMode)vfxPanel.refresh()
             modelControls.visibility=if(!handlesEnabled())View.GONE else View.VISIBLE
             cameraControls.visibility=if(cameraMode)View.VISIBLE else View.GONE
             timelineControls.visibility=if(timelineMode)View.VISIBLE else View.GONE
             lightingControls.visibility=if(lightingMode)View.VISIBLE else View.GONE
+            vfxControls.visibility=if(vfxMode)View.VISIBLE else View.GONE
             timeline.refresh();selection(if(!handlesEnabled())-1 else session.selected)
         }
         val body=LinearLayout(context).apply { orientation=VERTICAL }
@@ -526,7 +537,14 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             cancel={cancelDraft();refresh()},
             dirty={if(lightingMode){hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false}})
         lightingControls.addView(lightingPanel)
-        body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls);body.addView(lightingControls)
+        vfxPanel=VfxEmitterPanel(context,session,duration,now,{snapshot},
+            preview={value,ambient->if(vfxMode){val layer=session.vfxDraft(value,ambient);hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)}},
+            apply={value,ambient->session.setVfxEmitter(value,ambient);changed();refresh()},
+            changed={changed();refresh()},cancel={cancelDraft();refresh()},
+            dirty={if(vfxMode){hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false}},
+            playing=isPlaying,playDraft=playDraft)
+        vfxControls.addView(vfxPanel)
+        body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls);body.addView(lightingControls);body.addView(vfxControls)
         val time=EditText(context).apply {
             inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true);setText(previewSeconds.toString())
@@ -580,6 +598,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     fun refresh() {
         hasDraft=false;groupGesture=null;numericGroupMode=null
         if(::lightingPanel.isInitialized)lightingPanel.refresh()
+        if(::vfxPanel.isInitialized)vfxPanel.refresh()
         loadTools();updateGroupStatus()
         updating=true
         objects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,session.entries.indices.map {session.label(it)})
@@ -623,6 +642,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     fun updateScene(data: JSONObject) {
         snapshot=data
         if(::lightingPanel.isInitialized)lightingPanel.updateSnapshot()
+        if(::vfxPanel.isInitialized)vfxPanel.updateSnapshot()
         refreshPhysics()
         if(!seededCamera && data.optJSONObject("camera")!=null) {
             seededCamera=true
@@ -653,8 +673,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         }
         nodeSignature="";refresh();updateScene(snapshot)
     }
-    fun handlesEnabled()= !cameraMode && !timelineMode && !lightingMode
-    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode || lightingMode)"Disabled" else handleMode
+    fun handlesEnabled()= !cameraMode && !timelineMode && !lightingMode && !vfxMode
+    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode || lightingMode || vfxMode)"Disabled" else handleMode
     fun cameraGestureStart()=readCamera()
     fun cameraGesture(camera: SceneEditorSession.Camera,finished: Boolean) {
         perform {

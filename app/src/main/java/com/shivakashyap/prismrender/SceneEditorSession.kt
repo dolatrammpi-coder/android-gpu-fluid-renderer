@@ -188,6 +188,8 @@ class SceneEditorSession(val root: File) {
             .put("visible",e.visible).apply {e.timing?.let {put("timing",it.json())}}.put("transform",JSONObject()
                 .put("translation",JSONArray(e.position)).put("rotation_deg",JSONArray(e.rotation)).put("scale",JSONArray(e.scale)))) }
     }).put("camera",state.camera?.json() ?: JSONObject.NULL).toString(2)
+    fun validateControl(text: String) { decode(text) }
+    fun applyControl(text: String) { val next=decode(text);if(JSONObject(text).toString()!=JSONObject(serialize()).toString())change(next);selected=selected.coerceAtMost(state.entries.lastIndex) }
     private fun decode(text: String): State {
         require(text.toByteArray(Charsets.UTF_8).size<=4_194_304) {"Editor layer exceeds 4 MiB"}
         val doc=JSONObject(text)

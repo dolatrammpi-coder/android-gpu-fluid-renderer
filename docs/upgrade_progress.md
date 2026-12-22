@@ -2,6 +2,33 @@
 
 ## Current release
 
+Prism 2.19.0, versionCode 33 adds Prism Control API + MCP on 127.0.0.1:8085,
+starting from 77bd07c7614fae4a3c333a73d71278ccc85ae2cf (2.18.0).
+
+- Explicit server On/Off, no token/login/pairing, IPv4 loopback only. Termux
+  HTTP commands and stateless MCP initialize/ping/tools discovery/call share a
+  serialized control dispatcher and in-memory outcome log. Destroy closes it.
+- Read saved layer, project, source config subset, evaluated catalog, effective
+  lighting/VFX and renderer status. Batch add/replace/remove JSON Pointer edits
+  target existing camera/model/node/light/VFX/track/physics-link schemas.
+- Revision checks prevent stale writes. Kotlin and native configuration
+  validation precede one saved Undo step; dry-run validation changes nothing.
+  UI drafts/import/export block conflicting commands. GPU reload remains async.
+- Select, seek/play/pause, Undo/Redo and interactive Android Save Copy included.
+  Termux Python standard-library client includes stable-ID object transforms,
+  fixed camera, set/patch/dry-run and command forwarding. Full curl/MCP examples
+  and scope/lifecycle details are in control_api.md.
+- Android INTERNET permission is added for local sockets. No LAN/public binding,
+  arbitrary filesystem/shell API, unattended export or source-file editing.
+  Background GPU preview is released as before; resume for current rendering.
+
+Validation: Android Kotlin, native helper/config syntax, Python syntax and diff
+checks. Per request, no tests, live HTTP/MCP calls or rendered frames were run.
+This is not APK/NDK linking or MCP interoperability certification. Device
+Termux/port/lifecycle, real clients, history/Save Copy and preview remain pending.
+
+## Previous release, 2.18.0
+
 Prism 2.18.0, versionCode 32 adds VFX Animation & Model Linking, starting
 from 4c7bb163141c7aea78b89a92976f9199c4ee2ba3 (2.17.0).
 

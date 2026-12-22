@@ -673,6 +673,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         }
         nodeSignature="";refresh();updateScene(snapshot)
     }
+    fun hasControlDraft()=hasDraft
     fun handlesEnabled()= !cameraMode && !timelineMode && !lightingMode && !vfxMode
     fun previewMode()=if(cameraMode)"Camera" else if(timelineMode || lightingMode || vfxMode)"Disabled" else handleMode
     fun cameraGestureStart()=readCamera()

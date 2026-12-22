@@ -9,6 +9,7 @@ object NativeFluidRenderer {
     external fun nativeSelectPreviewModel(modelIndex: Int,node: Int=-1,inspect: Boolean=false)
     external fun nativeEditorSnapshot(): String
     external fun nativePickPreview(x: Float,y: Float,excluded: String,alpha: Float,opaqueOnly: Boolean): String
+    external fun nativeValidateControl(root: String,layer: String,look: Int): String
     external fun nativePreviewLayer(layer: String): Boolean
     external fun nativeStepPreviewFrame(frameIdx: Int, fps: Float): Boolean
     external fun nativeGetTimings(isExport: Boolean): FloatArray

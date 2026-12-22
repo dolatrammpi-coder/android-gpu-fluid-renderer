@@ -161,6 +161,16 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePickPreview(JNIEnv* 
     env->ReleaseStringUTFChars(excluded,bytes);return env->NewStringUTF(result.c_str());
 }
 
+JNIEXPORT jstring JNICALL
+Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativeValidateControl(JNIEnv* env,jobject,jstring root,jstring layer,jint look) {
+    if(!root || !layer || env->GetStringUTFLength(layer)>4194304)return env->NewStringUTF("Invalid control layer");
+    const char* dir=env->GetStringUTFChars(root,nullptr);if(!dir)return nullptr;
+    const char* bytes=env->GetStringUTFChars(layer,nullptr);if(!bytes){env->ReleaseStringUTFChars(root,dir);return nullptr;}
+    ProjectConfig config;const bool ok=config.loadFromDirectory(dir,look,bytes);
+    env->ReleaseStringUTFChars(root,dir);env->ReleaseStringUTFChars(layer,bytes);
+    return env->NewStringUTF(ok?"":config.getLastError().c_str());
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePreviewLayer(JNIEnv* env,jobject,jstring layer) {
     std::lock_guard<std::mutex> lock(gPreviewMutex);

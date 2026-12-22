@@ -1,8 +1,15 @@
-# Prism 2.18 integrated scene editor
+# Prism 2.19 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera, Timeline, Lighting and VFX
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
+
+## Termux / MCP control (2.19)
+
+Toggle Control API / MCP ON for local port 8085, without a token. Read saved and
+evaluated scene state, apply revision-checked batch edits, select/seek/play, use
+history and open Save Copy. Phone drafts must be applied/cancelled before control
+mutations. See [control_api.md](control_api.md) for commands and limitations.
 
 ## VFX animation and linking (2.18)
 

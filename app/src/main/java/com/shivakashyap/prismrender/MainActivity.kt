@@ -47,6 +47,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mainControls: View
     private lateinit var editorContainer: FrameLayout
     private var editorSession: SceneEditorSession? = null
+    private var controlServer: PrismControlServer?=null
+    private var controlDocument=""
+    private var controlProject=""
+    private var controlRevision=java.util.UUID.randomUUID().toString()
+    private val controlLog=java.util.ArrayDeque<JSONObject>()
+    private lateinit var controlButton: Button
     private var activeEditorPanel: SceneEditorPanel? = null
     private lateinit var editorHandles: EditorHandlesView
     private val editorDraft=AtomicReference<String?>(null)
@@ -318,6 +324,12 @@ class MainActivity : AppCompatActivity() {
         val controls=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
         mainControls=controls
         editorContainer=FrameLayout(this).apply {visibility=View.GONE}
+        controlButton=Button(this).apply {text="Control API / MCP • OFF • 8085";setOnClickListener {
+            if(controlServer!=null){controlServer?.close();controlServer=null;text="Control API / MCP • OFF • 8085"}
+            else try {controlServer=PrismControlServer {name,args->controlCall(name,args)};text="Control API / MCP • ON • 127.0.0.1:8085"}
+            catch(e: Exception){statusText.text="Control server: ${e.message}"}
+        }}
+        root.addView(controlButton)
         root.addView(editorContainer)
         root.addView(controls)
         editorButton=Button(this).apply {
@@ -438,6 +450,71 @@ class MainActivity : AppCompatActivity() {
             }
         }
         glView.requestRender()
+    }
+
+    private fun controlCall(name: String,args: JSONObject): JSONObject {
+        val latch=java.util.concurrent.CountDownLatch(1);val state=java.util.concurrent.atomic.AtomicInteger(0)
+        var answer=JSONObject().put("ok",false).put("error","Command cancelled before execution")
+        handler.post {
+            if(state.compareAndSet(0,1))try {
+                PrismControl.checkArguments(name,args)
+                answer=controlExecute(name,args).put("ok",true)
+            }catch(e: Exception){answer=JSONObject().put("ok",false).put("error",e.message ?: "Control command failed")}
+            finally {
+                controlLog.addLast(JSONObject().put("time_ms",System.currentTimeMillis()).put("command",name).put("ok",answer.optBoolean("ok")).put("error",answer.optString("error")))
+                while(controlLog.size>100)controlLog.removeFirst();latch.countDown()
+            }else latch.countDown()
+        }
+        if(!latch.await(15,java.util.concurrent.TimeUnit.SECONDS)) {
+            if(state.compareAndSet(0,2))return answer.put("error","UI busy; command cancelled before execution")
+            latch.await() // Once executing, return the actual outcome instead of reporting a false timeout.
+        }
+        return answer
+    }
+    private fun controlExecute(name: String,args: JSONObject): JSONObject {
+        check(!destroyed.get()) {"Activity closed"}
+        if(name=="server.log")return JSONObject().put("entries",org.json.JSONArray(controlLog.toList()))
+        check(!isImporting.get() && !isExporting.get()) {"Import/export busy"}
+        val project=currentProject ?: error("Import a project first")
+        if(name=="scene.get" && editorSession==null)openSceneEditor()
+        val session=editorSession ?: error("Open Scene Editor on the phone first")
+        fun revision(): String {
+            val text=session.serialize();val id=project.rootDir.absolutePath
+            if(text!=controlDocument || id!=controlProject){controlDocument=text;controlProject=id;controlRevision=java.util.UUID.randomUUID().toString()}
+            return controlRevision
+        }
+        fun clean(){check(activeEditorPanel?.hasControlDraft()!=true && !draftActive && editorDraft.get()==null) {"Apply/cancel the phone editor draft first"}}
+        fun lease(){require(args.getString("revision")==revision()) {"Stale revision; read scene.get again"}}
+        fun reload(){cancelEditorDraft();stopPreview();previewRevision++;previewReloadRequested=true;previewFrame=editorPreviewFrame;activeEditorPanel?.refresh();glView.requestRender()}
+        when(name) {
+            "scene.get"->{
+                val sources=JSONObject();var budget=4194304L
+                for(file in listOf("project.json","manifest.json","scene.json","timeline.json","environment.json","simulation.json","collision.json","water_material.json")) {
+                    val f=java.io.File(project.rootDir,file);if(f.isFile && f.length()<=budget){budget-=f.length();runCatching {sources.put(file,JSONObject(f.readText()))}}
+                }
+                return JSONObject().put("revision",revision()).put("project",project.name).put("duration",project.durationSeconds).put("fps",previewFps)
+                    .put("layer",JSONObject(session.serialize())).put("snapshot",JSONObject(latestEditorSnapshot)).put("source_configs",sources)
+                    .put("preview_ready",previewReady && !previewReloadRequested).put("preview_status",statusText.text.toString()).put("playing",previewPlaying.get())
+                    .put("seconds",editorPreviewFrame.toDouble()/previewFps).put("draft",activeEditorPanel?.hasControlDraft()==true || draftActive || editorDraft.get()!=null)
+            }
+            "scene.patch","scene.validate"->{
+                clean();lease();val text=PrismControl.patch(session.serialize(),args.getJSONArray("ops"));session.validateControl(text)
+                val error=NativeFluidRenderer.nativeValidateControl(project.rootDir.absolutePath,text,previewLook);require(error.isEmpty()){error}
+                if(name=="scene.patch"){session.applyControl(text);controlRevision=java.util.UUID.randomUUID().toString();reload()}
+                return JSONObject().put("revision",revision()).put("validated",true).put("saved",name=="scene.patch").put("gpu_reload_pending",name=="scene.patch")
+            }
+            "scene.select"->{clean();val key=args.getString("model_key");val index=session.entries.indices.firstOrNull {session.modelKey(it)==key} ?: error("Unknown model key")
+                val node=args.optInt("node",-1);require(node>= -1)
+                if(node>=0){val rows=JSONObject(latestEditorSnapshot).optJSONArray("nodes") ?: error("Wait for preview");require((0 until rows.length()).any {val r=rows.getJSONObject(it);r.getInt("model")==index && r.getInt("node")==node && r.optString("name")==args.optString("name")}) {"Node identity absent from current catalog"}}
+                session.selected=index;session.selectedNode=node;session.selectedNodeName=args.optString("name","");editorSelection=index;editorNode=node;activeEditorPanel?.refresh();glView.requestRender()
+            }
+            "preview.seek"->{clean();val seconds=args.getDouble("seconds");require(seconds>=0 && seconds<project.durationSeconds);stopPreview();editorPreviewFrame=EditorFrameTime(project.durationSeconds,previewFps).frame(seconds);previewFrame=editorPreviewFrame;glView.requestRender()}
+            "preview.play"->{clean();check(editorActive) {"Open editor first"};previewPlaying.set(args.getBoolean("playing"));handler.removeCallbacks(previewTick);nextPreviewTickNs=0L;if(previewPlaying.get())handler.post(previewTick)}
+            "history.undo","history.redo"->{clean();lease();if(name=="history.undo")session.undo()else session.redo();controlRevision=java.util.UUID.randomUUID().toString();reload()}
+            "project.save_copy"->{clean();chooseEditorCopyName();return JSONObject().put("requires_user_action",true).put("message","Choose copy name and destination on the phone")}
+            else->error("Unknown command")
+        }
+        return JSONObject().put("revision",revision()).put("accepted",true)
     }
 
     private fun closeSceneEditor() {
@@ -775,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
     override fun onDestroy() {
+        controlServer?.close();controlServer=null
         destroyed.set(true)
         renderCancelled.set(true)
         renderPaused.set(false)

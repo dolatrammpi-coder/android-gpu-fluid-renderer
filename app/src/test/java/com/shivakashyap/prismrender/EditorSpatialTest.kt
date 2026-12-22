@@ -148,7 +148,7 @@ class EditorSpatialTest {
         val s=SceneEditorSession(root);val before=s.serialize()
         val transformed=EditorSpatial.transform(values,frame(origin=listOf(2.0,0.0,0.0),pivot=zero),"Rotate",2,90.0)
         s.draft(transformed.take(3),transformed.subList(3,6),transformed.takeLast(3))
-        assertEquals(before,s.serialize());assertFalse(File(root,"scene_edits.json").exists())
+        assertEquals(before,s.serialize());assertEquals(before,File(root,"scene_edits.json").readText());assertFalse(s.canUndo)
         s.apply(transformed.take(3),transformed.subList(3,6),transformed.takeLast(3));val after=s.serialize()
         assertEquals(after,SceneEditorSession(root).serialize());s.undo();assertEquals(before,s.serialize());s.redo();assertEquals(after,s.serialize())
     }

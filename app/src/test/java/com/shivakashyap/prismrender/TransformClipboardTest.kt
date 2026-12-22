@@ -25,7 +25,7 @@ class TransformClipboardTest {
     @Test fun copyIsDetachedAndDoesNotSaveOrCreateHistory() {
         val s=session();val before=s.serialize()
         s.copySelectedTransform();assertTrue(s.canPasteTransform);assertFalse(s.canUndo)
-        assertEquals(before,s.serialize());assertFalse(File(s.root,"scene_edits.json").exists())
+        assertEquals(before,s.serialize());assertEquals(before,File(s.root,"scene_edits.json").readText())
         copy(s);val copied=s.transformClipboardSource
         s.apply(zero,zero,one);s.selected=1
         assertTrue(s.pasteTransform(SceneEditorSession.TransformPart.ALL))
@@ -81,7 +81,7 @@ class TransformClipboardTest {
     @Test fun emptyClipboardAndNoOpsLeaveDiskAndRedoIntact() {
         val s=session();val initial=s.serialize()
         try{s.pasteTransform(SceneEditorSession.TransformPart.ALL);fail("Empty clipboard accepted")}catch(expected:IllegalStateException){}
-        assertEquals(initial,s.serialize());assertFalse(s.canUndo);assertFalse(File(s.root,"scene_edits.json").exists())
+        assertEquals(initial,s.serialize());assertFalse(s.canUndo);assertEquals(initial,File(s.root,"scene_edits.json").readText())
         s.copySelectedTransform();s.apply(position,rotation,scale);s.undo();assertTrue(s.canRedo)
         s.selectedNode=12;s.selectedNodeName="untouched"
         val before=s.serialize();val disk=File(s.root,"scene_edits.json").readText()

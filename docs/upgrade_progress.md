@@ -2,6 +2,29 @@
 
 ## Current release
 
+Prism 2.19.2, versionCode 35 fixes the three stale JVM assertions blocking the
+2.19.1 build, starting from 33da4ec7ea4bebbabe167ed63a362dca9cc03d24.
+
+GitHub run 51043172950 completed native validation, Android Kotlin compilation
+and both ABI native build steps. The failure was :app:testDebugUnitTest: 75 tests
+completed, three failed at EditorSpatialTest.kt:151 and TransformClipboardTest.kt
+lines 28/84. Those tests still expected scene_edits.json to be absent after
+session creation, although 2.19.1 intentionally persists linked-physics defaults.
+
+The spatial-draft, clipboard-copy and empty-clipboard/no-op assertions now verify
+that the initial persisted document remains unchanged. Existing state/history,
+clipboard isolation and redo assertions remain; spatial draft additionally
+checks that no Undo entry is created. Test discovery/execution in CI is retained.
+No runtime physics or screenshot behavior is changed by this correction.
+
+Validation: Kotlin unit-test sources compiled without executing tests; diff
+review and repository-wide search for remaining obsolete missing-sidecar
+assertions. Per the previous instruction, no tests or rendered frames were run
+locally. The failed CI results above are existing evidence, not results for this
+release. New CI build and phone physics/PNG checks remain pending.
+
+## Previous release, 2.19.1
+
 Prism 2.19.1, versionCode 34 fixes linked-physics initial state and adds preview
 PNG screenshots, starting from 759518b7e06be0459b747c40c08b5b950c7c47d3 (2.19.0).
 

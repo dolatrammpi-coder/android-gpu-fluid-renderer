@@ -1,4 +1,5 @@
 #pragma once
+#include "ParticleMesh.h"
 
 #include "GltfRuntime.h"
 #include "ProjectConfig.h"
@@ -67,6 +68,7 @@ struct ParticleVertex {
     glm::vec3 position;
     float size;
     glm::vec4 color;
+    glm::vec2 style{0};
 };
 
 inline float hash01(uint32_t x) {
@@ -78,6 +80,15 @@ inline float hash01(uint32_t x) {
     return float(x & 0x00FFFFFFu) / float(0x01000000u);
 }
 
+inline uint32_t birthSeed(const ParticleEmitterConfig& e,size_t index,int i) {
+    return (e.editorStableSeed?e.editorSeed:uint32_t(index*997u))+uint32_t(i)*131u+17u;
+}
+inline float birthTime(const ParticleEmitterConfig& e,size_t index,int i) {
+    const float jitter=hash01(birthSeed(e,index,i));
+    const float fraction=(e.type=="smoke" || e.type=="fire")?
+        (float(i)+jitter*.85f)/float(std::clamp(e.count,1,640)):jitter;
+    return e.startTime+fraction*std::max(e.endTime-e.startTime,1e-6f);
+}
 class ScenePhysicsSystem {
 public:
     void resetSimulation() {
@@ -320,6 +331,8 @@ precision highp float;
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in float aSize;
 layout(location = 2) in vec4 aColor;
+layout(location = 3) in vec2 aStyle;
+out vec2 vStyle;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform float uViewportHeight;
@@ -329,13 +342,14 @@ void main() {
     gl_Position = uProjection * viewPos;
     float dist = max(-viewPos.z, 0.25);
     gl_PointSize = clamp(aSize * uViewportHeight / dist, 1.5, 240.0);
-    vColor = aColor;
+    vColor = aColor;vStyle=aStyle;
 }
 )GLSL";
 
         static constexpr const char* kParticleFrag = R"GLSL(#version 310 es
 precision highp float;
 in vec4 vColor;
+in vec2 vStyle;
 layout(location = 0) out vec4 outColor;
 void main() {
     vec2 p = gl_PointCoord * 2.0 - 1.0;
@@ -349,6 +363,21 @@ void main() {
     vec3 shadowCol = vColor.rgb * vec3(0.68, 0.76, 0.92);
     vec3 litCol = vColor.rgb * vec3(1.12, 1.10, 1.06);
     vec3 col = mix(shadowCol, litCol, sunLit);
+    if(vStyle.x>0.5) {
+        float t=vStyle.y;
+        float eddy=sin(6.0*p.x+3.0*p.y+t)*cos(7.0*p.y-1.3*t)
+                  +0.4*sin(14.0*p.x-9.0*p.y+2.0*t);
+        if(vStyle.x>1.5) {
+            float width=1.4-0.55*p.y;
+            vec2 flame=vec2((p.x+0.1*eddy)*width,p.y-0.16);
+            float heat=clamp(1.0-length(flame)+0.10*eddy,0.0,1.0);
+            col=vColor.rgb*mix(vec3(1.4,0.18,0.04),vec3(3.0,3.5,4.0),heat*heat);
+            soft=heat*(1.0-smoothstep(0.7,1.0,r));
+        } else {
+            soft*=clamp(1.4+eddy*0.52,0.3,2.0);
+            col*=1.0+0.2*eddy;
+        }
+    }
     outColor = vec4(col, clamp(vColor.a * soft * 1.35, 0.0, 1.0));
 }
 )GLSL";
@@ -388,6 +417,8 @@ void main() {
         glEnableVertexAttribArray(1);
         glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, sizeof(ParticleVertex), reinterpret_cast<const void*>(offsetof(ParticleVertex, size)));
         glEnableVertexAttribArray(2);
+        glEnableVertexAttribArray(3);
+        glVertexAttribPointer(3,2,GL_FLOAT,GL_FALSE,sizeof(ParticleVertex),reinterpret_cast<const void*>(offsetof(ParticleVertex,style)));
         glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, sizeof(ParticleVertex), reinterpret_cast<const void*>(offsetof(ParticleVertex, color)));
         glBindVertexArray(0);
         return true;
@@ -396,7 +427,8 @@ void main() {
     // Deterministic particle evaluation & rendering (ambient forest pollen + project VFX emitters)
     void renderParticles(const ProjectConfig& cfg, float timeSec, const glm::mat4& view,
                          const glm::mat4& projection, const glm::vec3& cameraPos,
-                         const std::function<bool(const ParticleEmitterConfig&,glm::mat4&)>& attachment = {}) {
+                         const std::function<bool(size_t,int,glm::mat4&)>& attachment = {},
+                         const std::function<const studio::ParticleMesh*(const ParticleEmitterConfig&,glm::mat4&)>& collider = {}) {
         if (!particleProg_ || !particleVao_) return;
         const int pollenN = std::clamp(cfg.ambientPollenCount, 0, 256);
         if (pollenN == 0 && cfg.particleEmitters.empty()) return;
@@ -438,9 +470,11 @@ void main() {
             const auto& em = cfg.particleEmitters[eIdx];
             if(em.count<=0 || !em.editorEnabled || em.editorRemoved)continue; // Retain source slots and stable copy seeds.
             glm::mat4 frame(1);
-            if(!em.modelKey.empty() && (!attachment || !attachment(em,frame)))continue;
+            if(!em.worldTrail && !em.modelKey.empty() && (!attachment || !attachment(eIdx,-1,frame)))continue;
+            glm::mat4 inverse(1);
+            const auto* mesh=em.collisionModel>=0 && collider?collider(em,inverse):nullptr;
             const glm::mat4 rotation=glm::mat4_cast(glm::quat(glm::radians(em.localRotation)));
-            const glm::mat4 local=frame*glm::translate(glm::mat4(1),em.localOffset)*rotation;
+            const glm::mat4 offset=glm::translate(glm::mat4(1),em.localOffset)*rotation;
             const auto animate=[&](float t) {
                 VfxKey value;value.size=em.size;value.color=em.color;value.velocity=em.velocity;
                 if(em.keys.empty())return value;
@@ -455,15 +489,10 @@ void main() {
             const float life = std::max(em.lifetime, 0.1f);
             if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
             const int count = std::clamp(em.count, 1, 640);
-            const float emitDur = std::max(em.endTime - em.startTime, 1e-6f);
-            const bool isSmoke = (em.type == "smoke");
-            for (int i = 0; i < count; ++i) {
-                const uint32_t seed = (em.editorStableSeed?em.editorSeed:uint32_t(eIdx * 997u)) + uint32_t(i) * 131u + 17u;
-                // Evenly stratified spawn times for smooth continuous smoke trails + subtle jitter
-                const float frac = isSmoke
-                    ? (float(i) + hash01(seed) * 0.85f) / float(count)
-                    : hash01(seed);
-                const float spawnT = em.startTime + frac * emitDur;
+            const bool isSmoke=em.type=="smoke",fire=em.type=="fire";
+            for (int i=0;i<count;++i) {
+                const auto seed=birthSeed(em,eIdx,i);
+                const float spawnT=birthTime(em,eIdx,i);
                 const float age = timeSec - spawnT;
                 if (age < 0.0f || age > life) continue;
                 const float normAge = age / life;
@@ -475,19 +504,49 @@ void main() {
                 );
                 const auto birth=animate(spawnT);
                 if(birth.intensity<=0 || (birth.intensity<1 && hash01(seed+101u)>=birth.intensity))continue;
+                if(em.worldTrail && (!attachment || !attachment(eIdx,i,frame)))continue;
+                const auto local=frame*offset;
                 const glm::vec3 v0 = glm::vec3(local*glm::vec4(birth.velocity + randDir * em.spread,0));
                 const float drag = std::max(em.drag, 0.0f);
-                const float dragFactor = drag > 1e-3f ? (1.0f - std::exp(-drag * age)) / drag : age;
-                const glm::vec3 origin = glm::vec3(local*glm::vec4((em.modelKey.empty()?em.position:glm::vec3(0)) + em.emitterVelocity * (spawnT - em.startTime),1));
-                glm::vec3 pos = origin + v0 * dragFactor;
-                if (isSmoke) {
-                    // Gentle organic billowing curl in world space
-                    const float phase = float(seed & 255u) * 0.13f + age * 1.4f;
-                    pos.x += std::sin(phase) * 0.35f * normAge;
-                    pos.z += std::cos(phase * 0.85f) * 0.55f * normAge;
+                const glm::vec3 origin(local*glm::vec4((em.modelKey.empty()?em.position:glm::vec3(0))+em.emitterVelocity*(spawnT-em.startTime),1));
+                const auto flight=[&](float t) {
+                    const float f=drag>1e-3f?(1-std::exp(-drag*t))/drag:t;
+                    auto p=origin+v0*f;
+                    if(isSmoke || fire) {
+                        const float phase=float(seed&255u)*.13f+t*(fire?6.f:1.4f);
+                        const float curl=(fire?.15f:1.f)*t/life;
+                        p.x+=std::sin(phase)*.35f*curl;
+                        p.z+=std::cos(phase*.85f)*.55f*curl;
+                    }
+                    p.y+=.5f*em.gravity*t*t;
+                    return p;
+                };
+                auto pos=flight(age);
+                if(mesh) {
+                    // Replay the same bounded arc segments at every output FPS.
+                    const float step=std::max(1.f/60,life/64);
+                    glm::vec3 from=origin;
+                    for(int j=1;j<=64;++j) {
+                        const float t=std::min(age,j*step);
+                        const auto to=flight(t);float k;glm::vec3 n;
+                        if(mesh->hit(inverse,from,to,k,n)) {
+                            const auto point=glm::mix(from,to,k);
+                            const float contact=glm::mix((j-1)*step,t,k);
+                            const auto rest=pos-point;
+                            pos=point+n*.0001f;
+                            if(em.bounce>0) {
+                                const auto v=v0*std::exp(-drag*contact)+glm::vec3(0,em.gravity*contact,0);
+                                const float dt=age-contact;
+                                const float rebound=glm::dot(glm::reflect(v,n),n)*em.bounce*dt+.5f*em.gravity*n.y*dt*dt;
+                                pos+=rest-n*glm::dot(rest,n)+n*std::max(0.f,rebound);
+                            }
+                            break;
+                        }
+                        if(t>=age)break;
+                        from=to;
+                    }
                 }
-                pos.y += 0.5f * em.gravity * age * age;
-                if (pos.y < em.floorY) pos.y = em.floorY;
+                pos.y=std::max(pos.y,em.floorY);
 
                 const float fadeIn = std::clamp(normAge * (isSmoke ? 7.0f : 5.0f), 0.0f, 1.0f);
                 const float fadeOut = 1.0f - normAge;
@@ -495,11 +554,23 @@ void main() {
                 const float size = isSmoke
                     ? visual.size * (0.55f + 1.95f * std::pow(normAge, 0.75f))
                     : visual.size * (0.7f + 0.9f * normAge);
-                particles_.push_back(ParticleVertex{
-                    pos,
-                    size,
-                    glm::vec4(glm::vec3(visual.color), alpha)
-                });
+                ParticleLifeKey curve;
+                if(!em.lifeCurve.empty()) {
+                    auto it=std::upper_bound(em.lifeCurve.begin(),em.lifeCurve.end(),normAge,
+                        [](float a,const auto& k){return a<k.age;});
+                    if(it==em.lifeCurve.begin())curve=*it;
+                    else if(it==em.lifeCurve.end())curve=em.lifeCurve.back();
+                    else {
+                        const auto& a=*(it-1);const float f=(normAge-a.age)/(it->age-a.age);
+                        curve.size=glm::mix(a.size,it->size,f);curve.opacity=glm::mix(a.opacity,it->opacity,f);
+                        curve.tint=glm::mix(a.tint,it->tint,f);
+                    }
+                }
+                if(curve.size<=0 || curve.opacity<=0)continue;
+                const auto tint=fire?glm::mix(glm::vec3(1.4f,1.3f,1),glm::vec3(.7f,.12f,.02f),normAge):glm::vec3(1);
+                particles_.push_back(ParticleVertex{pos,size*curve.size,
+                    glm::vec4(glm::vec3(visual.color)*curve.tint*tint,alpha*curve.opacity),
+                    glm::vec2(fire?2.f:isSmoke?1.f:0.f,float(seed&255u)+age*(fire?8.f:2.f))});
             }
         }
 

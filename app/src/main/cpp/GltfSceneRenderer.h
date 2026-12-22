@@ -24,6 +24,9 @@ public:
     std::string editorCatalog(const glm::mat4& view,const glm::mat4& projection) const;
     bool editorTarget(int model,int node,glm::vec3& out) const;
     void editorGeometryChanged();
+    void evaluateLights(ProjectConfig&,float) const;
+    std::string studioCatalog(const ProjectConfig&) const;
+    bool prepareDraft(const ProjectConfig& old,const ProjectConfig& next);
     bool getCamera(float aspect, glm::mat4& view, glm::mat4& projection,
                    glm::vec3& cameraPosition) const;
     void renderOpaque(const ProjectConfig&, const glm::mat4& view,

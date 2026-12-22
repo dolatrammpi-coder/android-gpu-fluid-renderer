@@ -58,6 +58,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private var seededCamera=false
     private var hasDraft=false
     var handleMode="Move";private set
+    private var studio: StudioPanel?=null
+    private lateinit var materialPanel: StudioPanel
+    private lateinit var bonePanel: StudioPanel
     private var vfxMode=false
     private lateinit var vfxPanel: VfxEmitterPanel
     private val vfxControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
@@ -195,8 +198,14 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             .setPositiveButton("लागू करें / Apply") { _,_ -> perform(block) }.show()
     }
     private fun showHelp() {
+        if(studio!=null) {
+            AlertDialog.Builder(context).setTitle(if(studio===bonePanel)"Bones" else "Materials").setMessage(
+                if(studio===bonePanel)"Objects में rigged model चुनें। Joint rotation clip के ऊपर लगेगा। हाथ या पैर चुनकर IK में parent count और world target दें। 0 से IK बंद होगा। Key बनाने के बाद Apply करें।"
+                else "Objects में model चुनें। Material slot बदलने से उसी model के सभी जुड़े meshes बदलेंगे। Copy और Paste केवल values लेते हैं। Preview देखें और Apply से save करें।"
+            ).setPositiveButton("OK",null).show();return
+        }
         if(vfxMode){AlertDialog.Builder(context).setTitle("VFX Emitter Editor")
-            .setMessage("Preset से नया emitter draft बनाएँ या saved emitter चुनें। Position/velocity, particle count, size/color, spread, gravity/drag/floor, lifetime और emission time edit करें। Preview here वर्तमान समय पर दिखाता है; Play VFX preview draft को चलाता है। Apply emitter एक Undo step save करता है, फिर Save Copy करें। Count पूरे window का particle budget है; End के बाद पुराने particles Lifetime तक रहते हैं। Duplicate/Remove saved emitters पर काम करते हैं। Restore authored source settings लौटाता है; Timeline restore सिर्फ timing/enable लौटाता है। बिना link emitters world-space हैं। Link selected model/mesh से local system साथ चलता है; offset/rotation भरें। Existing particles भी target के साथ चलते हैं। VFX key time पर color/size/velocity/intensity भरकर Add/update key करें, फिर Apply emitter से save करें।")
+            .setMessage("Preset से नया emitter draft बनाएँ या saved emitter चुनें। Position/velocity, particle count, size/color, spread, gravity/drag/floor, lifetime और emission time edit करें। Preview here वर्तमान समय पर दिखाता है; Play VFX preview draft को चलाता है। Apply emitter एक Undo step save करता है, फिर Save Copy करें। Count पूरे window का particle budget है; End के बाद पुराने particles Lifetime तक रहते हैं। Duplicate/Remove saved emitters पर काम करते हैं। Restore authored source settings लौटाता है; Timeline restore सिर्फ timing/enable लौटाता है। बिना link emitters world-space हैं। Link selected model/mesh से local system साथ चलता है; offset/rotation भरें। World trail से पुराने particles पीछे रहते हैं। Life curve particle की उम्र पर लगता है। Collision के लिए Objects में rigid mesh चुनें। VFX key time पर color/size/velocity/intensity भरकर Add/update key करें, फिर Apply emitter से save करें।")
             .setPositiveButton("OK",null).show();return}
         if(lightingMode){AlertDialog.Builder(context).setTitle("Lighting & Shadows")
             .setMessage("Sun direction/color/intensity, exposure, shadow controls और अधिकतम 4 point/spot lights edit करें। Auto preview valid edits के बाद चलता है; Preview nonpersistent है। Apply एक Undo step save करता है। Restore केवल authored lighting लौटाता है। Save Copy से layer रखें। Softness PCF radius है; bias light-depth units में है। Point/spot के अलग shadow maps नहीं हैं। Custom shader controls ignore कर सकता है—status देखें।")
@@ -332,13 +341,19 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val timelineTab=RadioButton(context).apply {id=View.generateViewId();text="Timeline"}
         val lightingTab=RadioButton(context).apply {id=View.generateViewId();text="Lighting"}
         val vfxTab=RadioButton(context).apply {id=View.generateViewId();text="VFX"}
-        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.addView(lightingTab);tabs.addView(vfxTab);tabs.check(modelTab.id)
+        val materialsTab=RadioButton(context).apply {id=View.generateViewId();text="Materials"}
+        val bonesTab=RadioButton(context).apply {id=View.generateViewId();text="Bones"}
+        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.addView(lightingTab);tabs.addView(vfxTab);tabs.addView(materialsTab);tabs.addView(bonesTab);tabs.check(modelTab.id)
         addView(HorizontalScrollView(context).apply {isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(action("कैसे इस्तेमाल करें? / Help") {showHelp()})
         tabs.setOnCheckedChangeListener { _, id ->
             if(::lightingPanel.isInitialized)lightingPanel.cancelPending()
             if(::vfxPanel.isInitialized)vfxPanel.cancelPending()
             cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id;lightingMode=id==lightingTab.id;vfxMode=id==vfxTab.id
+            studio=when(id){materialsTab.id->materialPanel;bonesTab.id->bonePanel;else->null}
+            materialPanel.visibility=if(studio===materialPanel)View.VISIBLE else View.GONE
+            bonePanel.visibility=if(studio===bonePanel)View.VISIBLE else View.GONE
+            studio?.refresh()
             if(lightingMode)lightingPanel.refresh()
             if(vfxMode)vfxPanel.refresh()
             modelControls.visibility=if(!handlesEnabled())View.GONE else View.VISIBLE
@@ -530,7 +545,12 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         cameraControls.addView(action("Restore authored camera") {session.restoreAuthoredCamera();changed();refresh()})
         timeline=EditorTimelinePanel(context,session,duration,fps,now,seek,play,{snapshot},{readCamera()},{c ->lens=c;fillCamera(c)}) {changed();refresh()}
         timelineControls.addView(timeline)
-        lightingPanel=LightingEditorPanel(context,session,{snapshot},
+        fun studioPanel(bones: Boolean)=StudioPanel(context,session,bones,duration,now,{snapshot},
+            dirty={hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false},
+            preview=live,commit={changed();refresh()},cancel={cancelDraft();refresh()}).apply {visibility=View.GONE}
+        materialPanel=studioPanel(false);bonePanel=studioPanel(true)
+        body.addView(materialPanel);body.addView(bonePanel)
+        lightingPanel=LightingEditorPanel(context,session,duration,now,{snapshot},
             preview={value->if(lightingMode){val layer=session.lightingDraft(value);hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)}},
             apply={value->session.applyLighting(value);changed();refresh()},
             restore={cancelDraft();session.restoreLighting();changed();refresh()},
@@ -597,6 +617,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     fun refresh() {
         hasDraft=false;groupGesture=null;numericGroupMode=null
+        studio?.refresh()
         if(::lightingPanel.isInitialized)lightingPanel.refresh()
         if(::vfxPanel.isInitialized)vfxPanel.refresh()
         loadTools();updateGroupStatus()
@@ -641,6 +662,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     fun updateScene(data: JSONObject) {
         snapshot=data
+        studio?.refresh(false)
         if(::lightingPanel.isInitialized)lightingPanel.updateSnapshot()
         if(::vfxPanel.isInitialized)vfxPanel.updateSnapshot()
         refreshPhysics()
@@ -674,8 +696,15 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         nodeSignature="";refresh();updateScene(snapshot)
     }
     fun hasControlDraft()=hasDraft
-    fun handlesEnabled()= !cameraMode && !timelineMode && !lightingMode && !vfxMode
-    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode || lightingMode || vfxMode)"Disabled" else handleMode
+    fun handlesEnabled()=studio==null && !cameraMode && !timelineMode && !lightingMode && !vfxMode
+    fun previewMode()=when {
+        cameraMode->"Camera"
+        lightingMode->"Lighting"
+        studio!=null && studio===bonePanel->"Bones"
+        timelineMode || vfxMode || studio!=null->"Disabled"
+        else->handleMode
+    }
+    fun moveLight(index: Int,position: List<Double>) {if(lightingMode)lightingPanel.moveLight(index,position)}
     fun cameraGestureStart()=readCamera()
     fun cameraGesture(camera: SceneEditorSession.Camera,finished: Boolean) {
         perform {

@@ -6,6 +6,7 @@ import kotlin.math.sqrt
 
 object EditorLighting {
     fun validate(value: JSONObject) {
+        StudioEdits.lighting(value)
         fun number(o: JSONObject,key: String,min: Double,max: Double): Double {
             require(o.get(key) is Number);return o.getDouble(key).also {require(it.isFinite() && it in min..max) {"Invalid lighting $key ($min–$max)"}}
         }

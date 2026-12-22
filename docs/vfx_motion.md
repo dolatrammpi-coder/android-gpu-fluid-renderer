@@ -1,5 +1,7 @@
 # VFX Animation & Model Linking — Prism 2.18.0 (32)
 
+**2.20.0** · [World trails, life curves and triangle collisions](studio_tools.md)
+
 Objects selection supplies the target for VFX → Link selected model / mesh.
 The link is a draft until Apply emitter. Offset is local metres, Rotation is
 XYZ Euler degrees. Position is retained for later Detach but ignored while
@@ -8,9 +10,8 @@ affects origins/velocity but not sprite size. Node links use node index + name,
 including skinned mesh-node frames (not individual deformed triangles/bones).
 Model links use model root transforms; choose the body's mesh node for physics.
 
-This is an attached local particle system: the current evaluated target frame
-moves/rotates all particles, including particles already alive. It does not
-sample historical target poses to leave a detached exhaust trail. Gravity,
+By default the current evaluated target frame moves all particles, including
+particles already alive. Enable World trail to sample the birth pose. Gravity,
 horizontal floor and smoke curl remain world-space. Hidden/unloaded targets
 suppress their system; changed/missing node identity suppresses it until relinked.
 Detach uses the retained world Position fields rather than converting the

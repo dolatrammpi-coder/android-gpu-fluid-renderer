@@ -1,3 +1,4 @@
+#include <set>
 #include <unordered_set>
 #include <unordered_map>
 #include "ProjectConfig.h"
@@ -475,6 +476,8 @@ CameraKeyframe readEditorCamera(Reader& r,const json& camera) {
         r.fail("Invalid editor camera pose or lens");
     return c;
 }
+#include "StudioConfig.inc"
+
 // Optional editor layer. Source files and their authored animation stay intact.
 void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLayer) {
     json doc;
@@ -549,6 +552,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             else r.fail("Physics link index is outside source configuration");
         }}
     }
+    StudioReader studio{r,cfg,edited};studio.read(doc);
     const auto& lighting=member(doc,"lighting");
     if(!lighting.is_null()) {
         if(r.object(lighting,"Editor lighting",true)) {
@@ -565,6 +569,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             cfg.sunDir=next.sunDir;cfg.sunColor=next.sunColor;cfg.sunIntensity=next.sunIntensity;cfg.exposure=next.exposure;
             cfg.shadowsEnabled=next.shadowsEnabled;cfg.shadowSoftness=next.shadowSoftness;cfg.shadowBias=next.shadowBias;cfg.shadowSlopeBias=next.shadowSlopeBias;
             cfg.lights=std::move(next.lights);cfg.editorLightingEnabled=true;
+            studio.lighting(lighting);
         }
     }
     const auto& sequences=member(doc,"clip_sequences");
@@ -724,7 +729,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
                     for(const char* field:{"type","position","emitter_velocity","velocity","start_time","end_time","count","spread","gravity","drag","floor_y","color","size","lifetime","enabled"})
                         if(member(row,field).is_null())r.fail(std::string("Missing VFX field: ")+field);
                     auto c=readParticleEmitter(r,row);c.editorKey=key;c.editorEnabled=r.boolean(row,"enabled",true);
-                    if(c.editorName.size()>120 || (c.type!="smoke" && c.type!="dust" && c.type!="sparks" && c.type!="embers" && c.type!="pollen") ||
+                    if(c.editorName.size()>120 || (c.type!="smoke" && c.type!="dust" && c.type!="sparks" && c.type!="embers" && c.type!="pollen" && c.type!="fire") ||
                         c.startTime<0 || c.endTime<=c.startTime || c.endTime>cfg.durationSec || c.count<0 || c.count>640 ||
                         c.spread<0 || c.spread>10000 || std::fabs(c.gravity)>1000 || c.drag<0 || c.drag>100 || std::fabs(c.floorY)>1e6f ||
                         c.size<.001f || c.size>1000 || c.lifetime<.1f || c.lifetime>7200 ||
@@ -742,6 +747,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
                         if(!found || c.node< -1 || c.node>1000000 || c.nodeName.size()>16384 ||
                             glm::any(glm::greaterThan(glm::abs(c.localOffset),glm::vec3(1e6f))) || glm::any(glm::greaterThan(glm::abs(c.localRotation),glm::vec3(1e6f))))r.fail("Invalid VFX attachment");
                     }
+                    studio.particles(row,c);
                     const auto& keys=member(row,"keys");
                     if(!keys.is_null()) {
                         if(!keys.is_array() || keys.size()>128)r.fail("At most 128 VFX keys per emitter");
@@ -760,6 +766,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
                         if(source==sources.end()){r.fail("Created VFX has no authored timing");continue;}
                         const auto& original=cfg.authoredParticleEmitters[source->second];c.startTime=original.startTime;c.endTime=original.endTime;c.editorEnabled=original.count>0;
                     }
+                    cfg.hasTrail|=c.worldTrail && c.editorEnabled && c.count>0;
                     if(source!=sources.end())cfg.particleEmitters[source->second]=std::move(c);
                     else {
                         c.editorStableSeed=true;c.editorSeed=2166136261u;for(unsigned char ch:key){c.editorSeed^=ch;c.editorSeed*=16777619u;}

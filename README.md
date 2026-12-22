@@ -2,7 +2,7 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-The current Prism feature branch ships **2.19.2** with a separate
+The current Prism feature branch ships **2.20.0** with a separate
 `com.shivakashyap.prismrender` application package. The current editor workflow
 is in [scene_editor.md](docs/scene_editor.md). Timeline now authors whole-model
 position/rotation/scale keys with Smooth/Linear/Cut/custom Bezier easing, independent
@@ -12,10 +12,15 @@ is retained. The Lighting tab adds scene-wide sun/exposure, point/spot lights
 and shadow enable/softness/bias controls with live preview and shared history
 ([lighting guide](docs/lighting_editor.md)). Timeline also supports per-model clip sequences with incoming pose
 crossfades, per-segment timing and shared edit history. The VFX tab creates and edits
-smoke/dust/sparks/embers/pollen emitters with preview/play, Duplicate/Remove,
+smoke/fire/dust/sparks/embers/pollen emitters with preview/play, Duplicate/Remove,
 authored restore and shared Undo/Redo/Save Copy ([VFX guide](docs/vfx_editor.md)).
 VFX also supports model/mesh links with local offsets/rotation and project-time
 color/size/velocity/intensity keys ([animation/link guide](docs/vfx_motion.md)).
+
+[Studio tools](docs/studio_tools.md) cover material factors and clipboard,
+joint poses and IK, animated linked lamps and HDR environments, world trails,
+particle lifetime curves and rigid triangle collisions. The same working layer
+is available to the editor, preview, MP4 export and Prism Control.
 
 Version **1.1.0** adds scene animation to the existing Real Water app. Previously the loader drew meshes without evaluating glTF nodes, animation or authored cameras. This made full engineering animations incompatible even when individual water scenes worked.
 

@@ -2,6 +2,28 @@
 
 ## Current release
 
+Prism 2.20.0, versionCode 36 builds on 9b530e42a2a11b26193491b52843bde3b1109c19.
+[Studio tools and control examples](studio_tools.md) describe the five selected upgrades.
+
+- Materials and Bones tabs edit glTF factors, copy values, apply joint offsets,
+  solve bounded CCD IK and key pose tracks over existing clips. Model copies
+  keep independent material and pose rows.
+- Sun/exposure and local light animation, model/mesh attachments, projected
+  lamp handles, project HDR/KTX selection and adjustable, texel-aligned
+  directional shadow coverage with joint-aware bounds.
+- Attached emitters can leave world trails using 120 Hz birth frames. Life
+  curves, rigid mesh first-contact response and animated smoke/fire sprites
+  use the shared renderer. Added catalog fields and validated MCP patch paths.
+- Scope limits include no joint limits or foot locking, no local shadow maps,
+  no deforming-mesh collision or volumetric smoke. PNG capture resolution
+  is unchanged. Existing scene packages need no migration.
+- Compilation checks cover production Kotlin, host C++ syntax and the Mesa
+  particle shader pair. New JVM regression cases cover layer history, copy
+  bindings, malformed rows and emitter persistence. No tests or device renders
+  were run locally. Android build, phone UI, GPU and MP4 checks are pending.
+
+## Previous release, 2.19.2
+
 Prism 2.19.2, versionCode 35 fixes the three stale JVM assertions blocking the
 2.19.1 build, starting from 33da4ec7ea4bebbabe167ed63a362dca9cc03d24.
 
@@ -822,11 +844,9 @@ Collision, wave interaction, water geometry, wet materials and editor foundation
 have partial implementations. Rendering and diagnostics have targeted fixes.
 No whole area should be treated as finished.
 
-Next useful work is phone feedback on the integrated editor and linked physics,
-then phone review of model tracks, richer character/clip tools and lighting/shadow work. Preserve the
-source camera track and shared edit history. Continue editor reliability fixes
-when phone feedback or tests reveal issues. Other areas include lighting/shadows,
-animation clips and IK, VFX, performance, export recovery, audio and diagnostics.
+Next useful work includes device review of the combined editor, independent
+1080p PNG rendering, animation mixing, camera paths, audio, performance,
+export recovery and diagnostics.
 
 ## Ongoing work requested by the user
 

@@ -1,5 +1,7 @@
 # Lighting & Shadows Editor — Prism 2.16.0 (30)
 
+**2.20.0** · [Keyframes, attachments, lamp handles, shadow coverage and HDR/KTX](studio_tools.md)
+
 Open Scene Editor → Lighting. The tab strip scrolls horizontally on narrow
 screens. The existing preview and shared edit-history/Save Copy workflow remain.
 Wait for a loaded preview so the panel can capture source lighting. No new GLB

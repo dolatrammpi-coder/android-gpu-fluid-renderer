@@ -1,5 +1,7 @@
 # VFX Emitter Editor — introduced in Prism 2.17.0 (31)
 
+**2.20.0** · [Fire, world trails, particle curves and rigid mesh collision](studio_tools.md)
+
 Prism 2.18 adds optional [animation and attachment](vfx_motion.md); the world-space
 description below applies to emitters without these optional fields.
 

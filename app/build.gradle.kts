@@ -12,8 +12,8 @@ android {
         applicationId = "com.shivakashyap.prismrender"
         minSdk = 26
         targetSdk = 35
-        versionCode = 35
-        versionName = "2.19.2"
+        versionCode = 36
+        versionName = "2.20.0"
 
         externalNativeBuild {
             cmake {

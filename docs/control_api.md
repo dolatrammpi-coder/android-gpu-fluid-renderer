@@ -1,5 +1,7 @@
 # Prism Control API + MCP — introduced in 2.19.0 (33)
 
+**2.20.0** · [MCP paths and Termux material example](studio_tools.md)
+
 2.19.1 adds [preview PNG screenshots and physics-state consistency](preview_png.md).
 
 On the phone import a project, open Scene Editor and let preview load. Toggle
@@ -44,13 +46,13 @@ Plain `set`/`patch` applies exactly the supplied operations; they do not perform
 model-copy reference cleanup. Use the phone model-copy controls for those edits,
 or include all needed dependent changes in the same validated patch.
 
-For lighting, start from the complete effective value, then change a field:
+For lighting, preserve the saved tracks and local coordinates when editing a field.
 
 ```bash
 python - <<'PY'
 import json
 s=json.load(open('state.json'))
-l=s['snapshot']['lighting']['current']
+l=s['layer'].get('lighting',s['snapshot']['lighting']['authored'])
 l['sun_intensity']=2
 l['sun_color']=[1,.75,.5]
 json.dump(l,open('light.json','w'))

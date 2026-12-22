@@ -127,12 +127,19 @@ bool SSFRRenderer::createTargets(const GpuCapabilities& caps) {
     return true;
 }
 
-bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, GltfSceneRenderer& scene,
+bool SSFRRenderer::renderFrame(const ProjectConfig& sourceCfg, FluidEngine& fluid, GltfSceneRenderer& scene,
                                int frameIdx, float timeSec, GLuint targetFbo) {
     pickReady_=false;
     auto t0 = std::chrono::steady_clock::now();
 
-    if(!scene.updateAnimation(cfg,timeSec)) {lastError_=scene.getLastError();return false;}
+    if(!scene.updateAnimation(sourceCfg,timeSec)) {lastError_=scene.getLastError();return false;}
+    std::unique_ptr<ProjectConfig> evaluated;
+    if(!sourceCfg.sunKeys.empty() || std::any_of(sourceCfg.lightTracks.begin(),sourceCfg.lightTracks.end(),
+            [](const auto& track){return track.model>=0 || !track.keys.empty();})) {
+        evaluated=std::make_unique<ProjectConfig>(sourceCfg);
+        scene.evaluateLights(*evaluated,timeSec);
+    }
+    const auto& cfg=evaluated?*evaluated:sourceCfg;
     glm::vec3 camPos, camTarget;
     float fovDeg=42.0f,ortho=0.0f;
     cfg.evaluateCamera(timeSec,camPos,camTarget,fovDeg,&ortho);
@@ -175,6 +182,9 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
                 {"count",std::clamp(e.editorConfiguredCount>=0?e.editorConfiguredCount:e.count,0,640)},{"spread",e.spread},{"gravity",e.gravity},{"drag",e.drag},{"floor_y",e.floorY},
                 {"color",json::array({e.color.r,e.color.g,e.color.b,e.color.a})},{"size",e.size},{"lifetime",e.lifetime}});
             if(!e.modelKey.empty())value["attachment"]={{"model_key",e.modelKey},{"node",e.node},{"name",e.nodeName},{"offset",v(e.localOffset)},{"rotation_deg",v(e.localRotation)}};
+            if(e.worldTrail)value["world_trail"]=true;
+            if(e.collisionModel>=0)value["collision"]={{"model_key",e.collisionKey},{"node",e.collisionNode},{"name",e.collisionName},{"bounce",e.bounce}};
+            for(const auto& k:e.lifeCurve)value["life_curve"].push_back({{"age",k.age},{"opacity",k.opacity},{"size",k.size},{"tint",v(k.tint)}});
             if(!e.keys.empty()){value["keys"]=json::array();for(const auto& k:e.keys)value["keys"].push_back({{"time",k.time},{"size",k.size},{"intensity",k.intensity},{"color",json::array({k.color.r,k.color.g,k.color.b,k.color.a})},{"velocity",v(k.velocity)}});}
             return value;
         };
@@ -200,7 +210,10 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         };
         json lightState={{"current",lighting(cfg.currentLighting())},{"authored",lighting(cfg.authoredLighting)},
             {"override",cfg.editorLightingEnabled},{"gpu",json::parse(scene.editorLightingStatus())},{"exposure_supported",glGetUniformLocation(progPostAA_,"uExposure")>=0}};
-        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"vfx",vfxState},{"lighting",lightState},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
+        lightState["current"]["shadow_extent"]=cfg.shadowExtent;
+        const auto env=cfg.iblPath.empty()?cfg.hdriPath:cfg.iblPath;
+        if(!env.empty() && env.find(cfg.rootDir+"/")==0)lightState["environment"]=env.substr(cfg.rootDir.size()+1);
+        editorSnapshot_=json({{"studio",json::parse(scene.studioCatalog(cfg))},{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"vfx",vfxState},{"lighting",lightState},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
             {"up",v(glm::normalize(glm::vec3(inverse[1])))},{"fov_deg",orthographic?42.f:glm::degrees(2*std::atan(1/proj[1][1]))},
             {"ortho_height",orthographic?2/proj[1][1]:0},{"near",std::max(.00001f,near)},{"far",far},
             {"aspect",proj[1][1]/proj[0][0]}}}, {"nodes",json::parse(scene.editorCatalog(view,proj))}}).dump();

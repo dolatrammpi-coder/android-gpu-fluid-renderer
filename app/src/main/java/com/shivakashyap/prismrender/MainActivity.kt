@@ -253,6 +253,7 @@ class MainActivity : AppCompatActivity() {
         previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         editorHandles=EditorHandlesView(this,
             selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
+            moveLight={i,point->activeEditorPanel?.moveLight(i,point)},
             mode={activeEditorPanel?.previewMode() ?: "Disabled"},
             pick={activeEditorPanel?.pick(it)},start={stopPreview();activeEditorPanel?.handleSpatialStart() ?: emptyList()},
             drag={values,commit,axis,amount ->activeEditorPanel?.handleDrag(values,commit,axis,amount)},cancel={cancelEditorDraft();activeEditorPanel?.refresh()},
@@ -599,6 +600,9 @@ class MainActivity : AppCompatActivity() {
             }
             "scene.patch","scene.validate"->{
                 clean();lease();val text=PrismControl.patch(session.serialize(),args.getJSONArray("ops"));session.validateControl(text)
+                val catalog=JSONObject(latestEditorSnapshot)
+                if(!previewReloadRequested && catalog.optInt("_revision",-1)==previewRevision && !catalog.optBoolean("_draft"))
+                    StudioEdits.validateLoaded(JSONObject(text),catalog)
                 val error=NativeFluidRenderer.nativeValidateControl(project.rootDir.absolutePath,text,previewLook);require(error.isEmpty()){error}
                 if(name=="scene.patch"){session.applyControl(text);controlRevision=java.util.UUID.randomUUID().toString();reload()}
                 return JSONObject().put("revision",revision()).put("validated",true).put("saved",name=="scene.patch").put("gpu_reload_pending",name=="scene.patch")

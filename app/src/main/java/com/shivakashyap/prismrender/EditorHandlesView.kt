@@ -14,6 +14,7 @@ import kotlin.math.*
 
 /** Preview handles and on-demand GPU surface selection, with explicit bounds fallback. */
 class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>,private val mode: ()->String,
+    private val moveLight: (Int,List<Double>)->Unit,
     private val pick: (JSONObject)->Unit,private val start: ()->List<Double>,
     private val drag: (List<Double>,Boolean,Int,Double)->Unit,private val cancel: ()->Unit,
     private val cameraStart: ()->SceneEditorSession.Camera,
@@ -50,7 +51,7 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
             val excluded=JSONArray(surfaceExcluded.map {listOf(it.first,it.second)}).toString()
             surfacePick(x,y,excluded,threshold,policy==2) {text->
                 if(token!=surfaceSerial)return@surfacePick
-                if(mode()=="Disabled" || mode()=="Camera" || policy!=pickPolicy()){surfacePending=false;return@surfacePick}
+                if(mode() in setOf("Disabled","Camera","Lighting","Bones") || policy!=pickPolicy()){surfacePending=false;return@surfacePick}
                 try {
                     val result=JSONObject(text)
                     if(result.has("error"))error(result.getString("error"))
@@ -157,9 +158,72 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
         }
         return true
     }
+    private data class Lamp(val index: Int,val x: Float,val y: Float,val depth: Double)
+    private var lamps=listOf<Lamp>()
+    private var dragged: Lamp?=null
+    private var pointX=0f
+    private var pointY=0f
+    private fun guides(canvas: Canvas) {
+        lamps=emptyList()
+        if(!snapshot.has("view_projection"))return
+        val matrix=EditorSpatial.vector(snapshot,"view_projection",16)
+        fun screen(p: List<Double>)=runCatching {EditorSpatial.project(matrix,p)}.getOrNull()?.takeIf {it[2] in -1.0..1.0}
+        paint.strokeWidth=1.5f*density
+        if(mode()=="Bones") {
+            paint.color=Color.CYAN;paint.style=Paint.Style.FILL
+            val bones=snapshot.optJSONObject("studio")?.studioRows("bones") ?: return
+            val points=bones.associate {r->
+                (r.getString("model_key") to r.getInt("node")) to screen(EditorSpatial.vector(r,"position"))
+            }
+            for(r in bones) {
+                val key=r.getString("model_key")
+                val p=points[key to r.getInt("node")] ?: continue
+                val parent=points[key to r.getInt("parent")]
+                if(parent!=null)canvas.drawLine(x(p[0]),y(p[1]),x(parent[0]),y(parent[1]),paint)
+                canvas.drawCircle(x(p[0]),y(p[1]),2*density,paint)
+            }
+            return
+        }
+        val lights=snapshot.optJSONObject("lighting")?.optJSONObject("current")?.studioRows("local_lights") ?: return
+        lamps=lights.mapIndexedNotNull {i,l->
+            val position=EditorSpatial.vector(l,"position")
+            val p=screen(position) ?: return@mapIndexedNotNull null
+            val lamp=Lamp(i,x(p[0]),y(p[1]),p[2])
+            val px=if(dragged?.index==i)pointX else lamp.x
+            val py=if(dragged?.index==i)pointY else lamp.y
+            paint.color=Color.YELLOW;paint.style=Paint.Style.STROKE
+            canvas.drawCircle(px,py,9*density,paint)
+            if(l.getString("type")=="spot") {
+                val dir=EditorSpatial.vector(l,"direction")
+                screen(List(3){position[it]+dir[it]*.5})?.let {canvas.drawLine(px,py,x(it[0]),y(it[1]),paint)}
+            }
+            paint.style=Paint.Style.FILL;paint.textSize=12*density
+            canvas.drawText((i+1).toString(),px-3*density,py+4*density,paint)
+            lamp
+        }
+    }
+    private fun lightTouch(e: MotionEvent): Boolean {
+        if(e.actionMasked==MotionEvent.ACTION_DOWN) {
+            dragged=lamps.minByOrNull {hypot(it.x-e.x,it.y-e.y)}?.takeIf {hypot(it.x-e.x,it.y-e.y)<24*density}
+            downX=e.x;downY=e.y
+        }
+        val lamp=dragged ?: return false
+        pointX=lamp.x+e.x-downX;pointY=lamp.y+e.y-downY
+        if(e.actionMasked==MotionEvent.ACTION_UP || e.actionMasked==MotionEvent.ACTION_CANCEL) {
+            dragged=null
+            if(e.actionMasked==MotionEvent.ACTION_UP && hypot(e.x-downX,e.y-downY)>2*density)runCatching {
+                val inverse=EditorSpatial.vector(snapshot,"inverse_view_projection",16)
+                moveLight(lamp.index,EditorSpatial.project(inverse,listOf(2.0*pointX/width-1,1-2.0*pointY/height,lamp.depth)))
+            }
+        }
+        invalidate();return true
+    }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         hasHandles=false
+        if(mode()=="Bones" || mode()=="Lighting"){guides(canvas);return}
+        dragged=null
+        if(mode()=="Disabled")return
         val group=groupKeys()
         paint.color=Color.CYAN;paint.style=Paint.Style.STROKE;paint.strokeWidth=2*density
         for(i in 0 until nodes.length())runCatching {
@@ -203,7 +267,8 @@ class EditorHandlesView(context: Context,private val selected: ()->Pair<Int,Int>
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if(mode()=="Camera")return cameraTouch(event)
-        if(mode()=="Disabled")return false
+        if(mode()=="Lighting")return lightTouch(event)
+        if(mode()=="Disabled" || mode()=="Bones")return false
         when(event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX=event.x;downY=event.y;axis=-1;rejectedGesture=false;frozenFrame=null

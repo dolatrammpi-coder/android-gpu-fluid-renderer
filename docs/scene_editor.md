@@ -1,5 +1,7 @@
 # Prism 2.19 integrated scene editor
 
+**2.20.0** · [Materials, Bones, advanced lighting and particles](studio_tools.md)
+
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera, Timeline, Lighting and VFX
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.

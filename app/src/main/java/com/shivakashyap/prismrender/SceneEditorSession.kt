@@ -215,8 +215,9 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences","lighting","vfx"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences","lighting","vfx","materials","poses"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
+        StudioEdits.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet(),root)
         extras.optJSONObject("vfx")?.optJSONArray("emitters")?.let {rows->
             val identities=entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet()
             for(i in 0 until rows.length())rows.getJSONObject(i).optJSONObject("attachment")?.let {require(it.getString("model_key") in identities) {"Detach VFX before removing its linked model"}}
@@ -292,6 +293,12 @@ class SceneEditorSession(val root: File) {
         require(state.entries.size<1024) { "Editor object limit reached" }
         val copy=state.entries[selected].copy(copyId="editor_copy_"+UUID.randomUUID().toString(),visible=true)
         val doc=extra
+        for(field in listOf("poses","materials")) {
+            val rows=doc.studioRows(field)
+            doc.putRows(field,rows+rows.filter {it.getString("model_key")==modelKey(selected)}.map {
+                JSONObject(it.toString()).put("model_key","copy:${copy.copyId}")
+            })
+        }
         modelSequence()?.let {sequence ->
             val rows=doc.optJSONArray("clip_sequences") ?: JSONArray()
             rows.put(JSONObject(sequence.toString()).put("model_key","copy:${copy.copyId}"));doc.put("clip_sequences",rows)
@@ -340,6 +347,7 @@ class SceneEditorSession(val root: File) {
         require(selectedNode<0) {"Switch to whole model to remove a copy"}
         require(selected in sources.size until entries.size && entries[selected].copyId.isNotBlank()) {"Only editor copies can be removed; use Hide for source models"}
         val removed=selected;val doc=extra
+        for(field in listOf("poses","materials"))doc.putRows(field,doc.studioRows(field).filter {it.getString("model_key")!=modelKey(removed)})
         doc.optJSONArray("clip_sequences")?.let {tracks ->
             val kept=JSONArray()
             for(i in 0 until tracks.length())if(tracks.getJSONObject(i).getString("model_key")!=modelKey(removed))kept.put(tracks.getJSONObject(i))
@@ -488,7 +496,9 @@ class SceneEditorSession(val root: File) {
     fun persist() {
         val temp=File(root,"scene_edits.json.tmp")
         try {
-            temp.outputStream().use { it.write(serialize().toByteArray(Charsets.UTF_8));it.fd.sync() }
+            val data=serialize().toByteArray(Charsets.UTF_8)
+            require(data.size<=4_194_304) {"Editor layer exceeds 4 MiB"}
+            temp.outputStream().use { it.write(data);it.fd.sync() }
             require(temp.renameTo(layer)) { "Cannot save editor changes" }
         } finally {temp.delete()}
     }

@@ -118,7 +118,16 @@ struct WaterCurrentConfig {
 };
 
 struct VfxKey { float time=0,size=.1f,intensity=1; glm::vec4 color{1};glm::vec3 velocity{0}; };
+struct ParticleLifeKey {
+    float age=0, size=1, opacity=1;
+    glm::vec3 tint{1};
+};
 struct ParticleEmitterConfig {
+    bool worldTrail=false;
+    std::vector<ParticleLifeKey> lifeCurve;
+    int collisionModel=-1,collisionNode=-1;
+    std::string collisionName,collisionKey;
+    float bounce=0;
     std::string modelKey,nodeName;int node=-1;glm::vec3 localOffset{0},localRotation{0};
     std::vector<VfxKey> keys;
     std::string editorKey,editorName;
@@ -159,6 +168,30 @@ struct PrismLight {
     float intensity = 1, range = 10, outerCos = -2, innerCos = -2;
 };
 
+struct SurfaceEdit {
+    int model=-1, slot=-1;
+    std::string name;
+    glm::vec3 color{1},emissive{0};
+    float roughness=1,metallic=1,opacity=1;
+};
+struct PoseKey {
+    float time=0;
+    glm::vec3 degrees{0},target{0};
+};
+struct JointEdit : PoseKey {
+    int model=-1,node=-1,chain=0;
+    std::string name;
+    std::vector<PoseKey> keys;
+};
+struct LightKey {
+    float time=0,intensity=1,range=10,cone=35,exposure=1;
+    glm::vec3 color{1},direction{0,-1,0},position{0};
+};
+struct LightTrack {
+    int model=-1,node=-1;
+    std::string name;
+    std::vector<LightKey> keys;
+};
 struct SceneLighting {
     glm::vec3 direction{0,1,0},color{1};
     float intensity=1,exposure=1;
@@ -224,6 +257,12 @@ struct ProjectConfig {
     bool shadowsEnabled=true,editorLightingEnabled=false;
     float shadowSoftness=1,shadowBias=.0008f,shadowSlopeBias=.0028f;
     SceneLighting authoredLighting;
+    std::vector<SurfaceEdit> surfaces;
+    std::vector<JointEdit> jointEdits;
+    std::vector<LightKey> sunKeys;
+    std::vector<LightTrack> lightTracks;
+    float shadowExtent=18;
+    bool hasTrail=false;
     SceneLighting currentLighting() const;
     // Atmospheric forest/cinema lighting (v1.4.0)
     float fogDensity = 0.018f;

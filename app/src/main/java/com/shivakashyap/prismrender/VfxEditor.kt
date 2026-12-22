@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 object VfxEditor {
-    val types=listOf("smoke","dust","sparks","embers","pollen")
+    val types=listOf("smoke","dust","sparks","embers","pollen","fire")
     fun sourceIndex(key: String): Int? = key.removePrefix("source:").toIntOrNull()?.takeIf {it>=0 && key=="source:$it"}
     fun validate(doc: JSONObject) {
         if(!doc.has("vfx"))return
@@ -22,7 +22,7 @@ object VfxEditor {
             if(e.has("removed"))require(e.get("removed") is Boolean)
             if(e.optBoolean("removed",false)){require(source!=null);continue}
             require(e.getString("type") in types && e.optString("name","").toByteArray(Charsets.UTF_8).size<=120)
-            VfxMotion.validate(e)
+            VfxMotion.validate(e);StudioEdits.particles(e)
             require(e.get("enabled") is Boolean)
             if(e.has("use_authored_timing")){require(e.get("use_authored_timing") is Boolean);if(e.getBoolean("use_authored_timing"))require(source!=null)}
             fun num(key: String,lo: Double,hi: Double): Double {
@@ -49,6 +49,8 @@ object VfxEditor {
             .put("velocity",JSONArray(listOf(0,1,0))).put("spread",.6).put("gravity",-2).put("drag",1.2).put("floor_y",0)
             .put("color",JSONArray(listOf(.82,.76,.62,.75))).put("size",.12).put("lifetime",1.2)
         when(type) {
+            "fire" ->e.put("velocity",JSONArray(listOf(0,1.6,0))).put("gravity",.7).put("spread",.32)
+                .put("color",JSONArray(listOf(1,.55,.16,.95))).put("count",320).put("size",.24).put("lifetime",.85)
             "smoke" ->e.put("velocity",JSONArray(listOf(0,.85,0))).put("gravity",.25).put("color",JSONArray(listOf(.75,.75,.75,.45))).put("size",.28).put("lifetime",2.2)
             "embers","sparks" ->e.put("velocity",JSONArray(listOf(0,1.4,0))).put("gravity",-.6).put("color",JSONArray(listOf(1,.58,.16,.95))).put("size",.045).put("lifetime",1.1)
             "pollen" ->e.put("velocity",JSONArray(listOf(.2,.1,.15))).put("gravity",0).put("color",JSONArray(listOf(1,.92,.65,.5))).put("size",.035).put("lifetime",3)

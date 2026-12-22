@@ -179,6 +179,7 @@ Java_com_shivakashyap_prismrender_NativeFluidRenderer_nativePreviewLayer(JNIEnv*
     ProjectConfig next;const bool ok=next.loadFromDirectory(gPreview->cfg.rootDir,gPreview->cfg.look,bytes);
     env->ReleaseStringUTFChars(layer,bytes);
     if(!ok){gPreviewError=next.getLastError();return JNI_FALSE;}
+    if(!gPreview->scene.prepareDraft(gPreview->cfg,next)){gPreviewError=gPreview->scene.getLastError();return JNI_FALSE;}
     gPreview->ssfr.invalidateEditorPick();
     next.editorInspect=true;if(next.editorLive)gPreview->scene.editorGeometryChanged();gPreview->cfg=std::move(next);return JNI_TRUE;
 }

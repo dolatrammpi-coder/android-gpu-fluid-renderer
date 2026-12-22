@@ -13,6 +13,7 @@
 #include "GltfEnvironment.h"
 #include "PrismLighting.h"
 #include "ScenePhysics.h"
+#include "StudioAnimation.h"
 #include "ShaderUtils.h"
 #include "ShorelineGrid.h"
 #include "WaterSplashMotion.h"
@@ -70,6 +71,11 @@ struct Primitive {
     bool hasNormals = false, displacedWater = false;
     glm::vec3 center{0}, minBounds{0}, maxBounds{0};
     Material material;
+    int slot=-1, originalAlpha=0;
+    std::string materialName;
+    glm::vec4 originalColor{1};
+    glm::vec3 originalEmission{0};
+    float originalMetallic=1,originalRoughness=1;
     std::vector<float> shorelinePositions;
     std::vector<uint32_t> shorelineIndices;
 };
@@ -86,6 +92,7 @@ struct Asset {
     bool fitShoreline = false;
     gltfruntime::SceneAnimation timeline;
     std::vector<std::vector<Primitive>> meshes;
+    std::unordered_map<int,studio::ParticleMesh> collisions;
     std::vector<bool> terrainNodes;
     std::vector<bool> windNodes;
     std::vector<bool> waterNodes;
@@ -558,6 +565,10 @@ struct GltfSceneRenderer::Impl {
         p.mode = source.mode < 0 ? GL_TRIANGLES : GLenum(source.mode);
         if (p.mode > GL_TRIANGLE_FAN) return fail("Unsupported glTF primitive mode");
         if (!material(model, source.material, images, p.material)) return false;
+        p.slot=source.material;
+        if(p.slot>=0)p.materialName=model.materials[p.slot].name;
+        p.originalColor=p.material.baseColor;p.originalEmission=p.material.emissiveFactor;
+        p.originalAlpha=p.material.alphaMode;p.originalMetallic=p.material.metallic;p.originalRoughness=p.material.roughness;
         // Every glTF morph target is kept; no hidden four-target truncation.
         p.targetCount = int(source.targets.size());
         if (count && source.targets.size() > size_t(maxSsbo) / count / sizeof(MorphDelta))
@@ -633,7 +644,7 @@ struct GltfSceneRenderer::Impl {
         glBindVertexArray(0);
         return checkGl("glTF geometry upload");
     }
-    bool load(const ModelEntry& entry, const ProjectConfig& cfg) {
+    bool load(const ModelEntry& entry, const ProjectConfig& cfg,size_t modelIndex) {
         tinygltf::Model model; tinygltf::TinyGLTF loader; std::string warning, problem;
         const bool success = endsWith(entry.path, ".gltf") ? loader.LoadASCIIFromFile(&model, &problem, &warning, entry.path) : loader.LoadBinaryFromFile(&model, &problem, &warning, entry.path);
         if (!success) return fail("Could not load " + entry.path + ": " + problem);
@@ -784,11 +795,28 @@ struct GltfSceneRenderer::Impl {
             if(node.active && node.mesh>=0 && (!asset.waterNodes[i] || node.skin>=0))waterMesh[node.mesh]=false;
         }
         for (size_t i = 0; i < model.meshes.size(); ++i) if (needed[i]) {
+            bool collider=false;
+            for(const auto& e:cfg.particleEmitters)if(e.collisionModel==int(modelIndex) &&
+                    size_t(e.collisionNode)<asset.timeline.nodes.size()) {
+                const auto& node=asset.timeline.nodes[e.collisionNode];
+                if(node.name==e.collisionName && node.mesh==int(i) && node.skin<0)collider=true;
+            }
             auto& primitives = asset.meshes[i];
             primitives.resize(model.meshes[i].primitives.size());
             for (size_t j = 0; j < primitives.size(); ++j)
                 if (!primitive(model, model.meshes[i].primitives[j], modelTextures, primitives[j],
-                               asset.shorelineTerrain || asset.fitShoreline, natural && cfg.waterWaves.geometryEnabled && waterMesh[i], cfg.offline?32768:8192)) return false;
+                               collider || asset.shorelineTerrain || asset.fitShoreline, natural && cfg.waterWaves.geometryEnabled && waterMesh[i], cfg.offline?32768:8192)) return false;
+            if(collider) {
+                auto& mesh=asset.collisions[int(i)];
+                for(auto& p:primitives) {
+                    if(!p.displacedWater)mesh.add(p.shorelinePositions,p.shorelineIndices);
+                    if(!asset.shorelineTerrain && !asset.fitShoreline) {
+                        std::vector<float>().swap(p.shorelinePositions);
+                        std::vector<uint32_t>().swap(p.shorelineIndices);
+                    }
+                }
+                mesh.finish();
+            }
         }
         for (const auto& node : asset.timeline.nodes) if (node.active && node.mesh >= 0 && node.skin >= 0) {
             const auto& skin = asset.timeline.skins[size_t(node.skin)];
@@ -822,7 +850,7 @@ struct GltfSceneRenderer::Impl {
             if(!at(i)||std::any_of(assets.begin(),assets.end(),[&](const Asset& a){return a.modelIndex==i;}))continue;
             shorelineDirty = true;
             size_t first=textures.size(), count=assets.size();
-            bool ok=load(cfg.models[i],cfg);
+            bool ok=load(cfg.models[i],cfg,i);
             if(assets.size()==count) return false;
             auto& asset=assets.back();
             asset.modelIndex=i;
@@ -847,6 +875,30 @@ struct GltfSceneRenderer::Impl {
         }
         return true;
     }
+#include "ParticleBirths.inc"
+    bool attachment(int model,int index,const std::string& name,glm::mat4& out) const {
+        for(const auto& a:assets)if(int(a.modelIndex)==model) {
+            if(index<0){out=a.timeline.rootTransform;return true;}
+            if(size_t(index)>=a.timeline.nodes.size())return false;
+            const auto& node=a.timeline.nodes[index];
+            if(!node.active || node.name!=name)return false;
+            out=node.world;return true;
+        }
+        return false;
+    }
+    void applyMaterials(const ProjectConfig& cfg) {
+        for(auto& a:assets)for(auto& mesh:a.meshes)for(auto& p:mesh) {
+            auto& m=p.material;
+            m.baseColor=p.originalColor;m.emissiveFactor=p.originalEmission;m.alphaMode=p.originalAlpha;
+            m.metallic=p.originalMetallic;m.roughness=p.originalRoughness;
+            for(const auto& e:cfg.surfaces)if(e.model==int(a.modelIndex) && e.slot==p.slot && e.name==p.materialName) {
+                m.baseColor={e.color,e.opacity};m.emissiveFactor=e.emissive;
+                m.metallic=e.metallic;m.roughness=e.roughness;
+                if(e.opacity<1)m.alphaMode=2;
+                break;
+            }
+        }
+    }
     bool sampleTimeline(const ProjectConfig& cfg,const Asset& asset,gltfruntime::SceneAnimation& timeline,float seconds) {
         const auto& model=cfg.models[asset.modelIndex];
         if(!model.sequenceEnabled || model.sequence.empty()){timeline.sample(cfg.modelClipTime(asset.modelIndex,seconds,timeline.duration));return true;}
@@ -869,6 +921,7 @@ struct GltfSceneRenderer::Impl {
     }
     bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds,const Asset* source=nullptr) {
         if(!sampleTimeline(cfg,source?*source:a,a.timeline,seconds))return false;
+        studio::pose(cfg,int(a.modelIndex),a.timeline,seconds);
         auto& nodes=a.timeline.nodes;
         const bool any=std::any_of(cfg.editorNodes.begin(),cfg.editorNodes.end(),[&](const EditorNodeEdit& n){return n.model==int(a.modelIndex);});
         if(!any) {
@@ -1727,6 +1780,12 @@ void main() {
         auto expandBox = [&](const Draw& d) {
             const auto& node = d.asset->timeline.nodes[size_t(d.node)];
             const auto& p = *d.primitive;
+            // An animated hand or IK target can leave the bind-pose box.
+            if(node.skin>=0)for(int joint:d.asset->timeline.skins[node.skin].joints) {
+                const glm::vec3 pos(d.asset->timeline.nodes[joint].world[3]);
+                if(!std::isfinite(pos.x) || !std::isfinite(pos.y) || !std::isfinite(pos.z))continue;
+                boxMin=glm::min(boxMin,pos);boxMax=glm::max(boxMax,pos);
+            }
             for (int c = 0; c < 8; ++c) {
                 glm::vec3 corner(
                     (c & 1) ? p.maxBounds.x : p.minBounds.x,
@@ -1749,7 +1808,7 @@ void main() {
         if (!hasCasterBounds) return;
 
         glm::vec3 center = (boxMin + boxMax) * 0.5f;
-        glm::vec3 halfExt = glm::min((boxMax - boxMin) * 0.5f + glm::vec3(1.5f), glm::vec3(18.0f));
+        glm::vec3 halfExt = glm::min((boxMax - boxMin) * 0.5f + glm::vec3(1.5f), glm::vec3(cfg.shadowExtent));
         glm::vec3 sunDir = cfg.sunDir;
         if (glm::dot(sunDir, sunDir) < 1e-6f) sunDir = glm::vec3(0.35f, 0.85f, 0.40f);
         sunDir = glm::normalize(sunDir);
@@ -1773,6 +1832,12 @@ void main() {
                                                std::max(0.1f, -lsMax.z - padZ),
                                                std::max(1.0f, -lsMin.z + padZ));
         lightSpaceMatrix = lightProj * lightView;
+        // Anchor the projection to texels so subpixel translations don't
+        // continually move the filter pattern across the ground.
+        const auto origin=lightSpaceMatrix*glm::vec4(0,0,0,1);
+        const glm::vec2 pixels=glm::vec2(origin)*(.5f*kShadowSize);
+        const auto shift=(glm::round(pixels)-pixels)*(2.f/kShadowSize);
+        lightSpaceMatrix[3].x+=shift.x;lightSpaceMatrix[3].y+=shift.y;
 
         GLint prevFbo = 0;
         GLint prevViewport[4] = {0, 0, 0, 0};
@@ -2042,17 +2107,9 @@ void main() {
         glBindVertexArray(0);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
         if (transparent) {
-            physics.renderParticles(cfg, lastTimeSec, view, projection, camera,[&](const ParticleEmitterConfig& e,glm::mat4& frame) {
-                for(const auto& asset:assets) {
-                    const auto& m=cfg.models[asset.modelIndex];const auto key=m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId;
-                    if(key!=e.modelKey)continue;
-                    if(e.node<0){frame=asset.timeline.rootTransform;return true;}
-                    if(size_t(e.node)>=asset.timeline.nodes.size())return false;
-                    const auto& node=asset.timeline.nodes[size_t(e.node)];
-                    if(node.name!=e.nodeName || !node.active)return false;frame=node.world;return true;
-                }
-                return false;
-            });
+            physics.renderParticles(cfg,lastTimeSec,view,projection,camera,
+                [&](size_t e,int i,glm::mat4& frame){return particleFrame(cfg,e,i,frame);},
+                [&](const auto& e,auto& inverse){return collisionTarget(e,inverse);});
             renderWaterSplashes(cfg, view, projection, camera);
         }
     }
@@ -2164,7 +2221,7 @@ std::string GltfSceneRenderer::editorCatalog(const glm::mat4& view,const glm::ma
         if(result.size()>=4096)return result.dump();
         result.push_back({{"model",a.modelIndex},{"node",i},{"name",n.name},{"editable",n.skin<0},{"visible",n.active && point.z>=-1 && point.z<=1},
             {"center",vector(center)},{"screen",vector(point)},{"axes",axes},
-            {"ancestors",ancestors},{"active",n.active},{"pickable",invertible},{"deformed",deformed},
+            {"ancestors",ancestors},{"active",n.active},{"pickable",invertible},{"deformed",deformed},{"particle_collider",n.skin<0 && !deformed && std::all_of(a.meshes[n.mesh].begin(),a.meshes[n.mesh].end(),[](const auto& p){return p.mode==GL_TRIANGLES && !p.influenceSets;})},
             {"local_min",vector(localLower)},{"local_max",vector(localUpper)},
             {"world_min",vector(lower)},{"world_max",vector(upper)},
             {"world_matrix",matrix(n.world)},{"model_matrix",matrix(a.timeline.rootTransform)},
@@ -2174,6 +2231,8 @@ std::string GltfSceneRenderer::editorCatalog(const glm::mat4& view,const glm::ma
     }
     return result.dump();
 }
+
+#include "StudioCatalog.inc"
 
 bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     release();
@@ -2235,6 +2294,24 @@ bool GltfSceneRenderer::init(const ProjectConfig& cfg) {
     return state.checkGl("glTF scene initialization");
 }
 
+bool GltfSceneRenderer::prepareDraft(const ProjectConfig& old,const ProjectConfig& next) {
+    auto targets=[](const ProjectConfig& cfg) {
+        std::set<std::pair<int,int>> result;
+        for(const auto& e:cfg.particleEmitters)if(e.collisionModel>=0)result.emplace(e.collisionModel,e.collisionNode);
+        return result;
+    };
+    if(old.hdriPath!=next.hdriPath || old.iblPath!=next.iblPath || targets(old)!=targets(next)) {
+        GltfSceneRenderer candidate;
+        if(!candidate.init(next)){impl_->error=candidate.getLastError();candidate.release();return false;}
+        impl_.swap(candidate.impl_);candidate.release();
+    }
+    if(old.hasTrail || next.hasTrail || !old.jointEdits.empty() || !next.jointEdits.empty()) {
+        impl_->resetBirths();impl_->coupledClock.reset();impl_->physics.resetSimulation();
+        impl_->waterImpacts.clear();impl_->bodyWaterImpacts.clear();impl_->previousContactPositions.clear();
+        impl_->clearWaves();impl_->lastTimeSec=0;
+    }
+    return true;
+}
 bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) {
     if(seconds<impl_->lastTimeSec) {
         impl_->waterImpacts.clear();
@@ -2242,11 +2319,13 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
         impl_->previousContactPositions.clear();
         impl_->physics.resetSimulation();
         impl_->clearWaves();
-        impl_->coupledClock.reset();
+        impl_->coupledClock.reset();impl_->resetBirths();
     }
+    impl_->planBirths(cfg);
     // Animated authored contacts also use this fixed clock, so a short entry
     // between export frames cannot be missed or have its impact speed changed.
-    const bool coupled=!cfg.editorLive && impl_->natural && (!cfg.rigidBodies.empty() || !cfg.staticColliders.empty());
+    const bool coupled=!cfg.editorLive && ((impl_->natural && (!cfg.rigidBodies.empty() || !cfg.staticColliders.empty())) ||
+        (cfg.hasTrail && (!cfg.rigidBodies.empty() || !cfg.springBones.empty())));
     if(coupled) {
         if(!impl_->coupledClock.advance(seconds,[&](float time,float previous) {
             impl_->lastTimeSec=time;
@@ -2263,6 +2342,7 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
                 if(!impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,time,
                     [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders,
                     [&](int node,float t,glm::mat4& m,RigidBodyConfig& b){return impl_->prepareEditorBody(cfg,asset,node,t,m,b);}))return false;
+            impl_->recordBirths(cfg,scenephysics::SurfaceWaveGrid::ticks(time));
             impl_->updateWaterImpacts(cfg,time,previous);
             impl_->updateRigidWaterEffects(surfaces);
             return impl_->updateWaveFields(cfg,surfaces,colliders,false,false);
@@ -2270,10 +2350,22 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
         // Reapply cached body poses on sub-tick/duplicate samples. Animation
         // and the camera can still sample their exact output timestamp.
     }
+    // Without a coupled simulation, visit only ticks that contain births.
+    if(!coupled && cfg.hasTrail) {
+        const int end=scenephysics::SurfaceWaveGrid::ticks(seconds);
+        while(impl_->cursor<impl_->births.size() && impl_->births[impl_->cursor].tick<=end) {
+            const int tick=impl_->births[impl_->cursor].tick;
+            const float time=tick/120.f;
+            if(!impl_->syncAssets(cfg,time))return false;
+            for(auto& a:impl_->assets)if(!impl_->sampleEdits(cfg,a,time))return false;
+            impl_->recordBirths(cfg,tick);
+        }
+    }
     const float previousTime=impl_->lastTimeSec;
     impl_->lastTimeSec=seconds;
     if(!impl_->syncAssets(cfg,seconds))return false;
     for(auto& asset:impl_->assets)if(!impl_->sampleEdits(cfg,asset,seconds))return false;
+    impl_->applyMaterials(cfg);
     const bool rebuildWaves=impl_->shorelineDirty;
     if(!impl_->updateShoreline())return false;
     const auto surfaces=impl_->waterSurfaces();
@@ -2411,7 +2503,7 @@ void GltfSceneRenderer::release() {
     state.previousContactPositions.clear();
     state.lastTimeSec = 0.0f;
     state.clearWaves();
-    state.coupledClock.reset();
+    state.coupledClock.reset();state.resetBirths();
     state.releaseShoreline();
     state.shorelineDirty = true;
     state.uniformLocations.clear();

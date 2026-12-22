@@ -2,6 +2,52 @@
 
 ## Current release
 
+Prism 2.12.0, versionCode 25 implements linked physics-aware editing, starting
+from e55e59d2ac29153264df9d1777eb293c49b15951 (2.11.0).
+
+- Linked body release poses include model, node, ancestor and group edits at the
+  exact detach instant. Buoyancy radius, sphere/capsule collision radius, capsule
+  half-length and local axis derive once from the unedited source and edited
+  pose. Per-instance state keeps copies independent; Apply/reload does not
+  accumulate scaling. Rewind and export use the same runtime path.
+- Linked manual static boxes/spheres follow editor translation/rotation/scale,
+  including their centre, padded dimensions and per-copy placement. Node-bounds
+  colliders still use evaluated static geometry; linked padding scales too.
+  Source model links include copies; explicit copy links isolate one copy.
+- Objects adds a linked-physics mode, binding/restore dialogs and current proxy
+  dimensions. Bindings use stable source/copy keys and original physics indices.
+  Body binding retains its configured node name. Removing a copy removes only
+  its explicit physics links in the same Undo step. Save Copy, reimport and
+  shared Undo/Redo preserve mode/links and derive effective dimensions afresh.
+- Optional body-link choices transform floor/container and initial velocity/
+  spin. Gravity, densities and world environment/motion otherwise stay authored.
+  Unbound world colliders remain independent. No automatic water interaction
+  detection or buoyancy opt-in is added. Lights/emitters are outside this scope.
+- New editor layers default to linked mode. Existing version-1 sidecars retain
+  legacy behaviour until the user enables it. No project/GLB rewrite is needed;
+  existing manual world colliders need an explicit model binding to follow edits.
+
+Per the user's instruction, NO JVM/native/GLES/render tests or runtime scene
+checks were run. Verification is Android Kotlin compilation, host C++ syntax
+compilation for the changed renderer/configuration paths, source review and
+`git diff --check`. This is not an Android NDK/APK link or on-device validation.
+Phone UI, copy/group physics replay, collision behaviour and export remain for
+the user's review. Previous test counts do not validate this release.
+
+Proxy limits remain explicit: spheres/capsules conservatively enclose
+nonuniform resize (not ellipsoids); rotated static boxes and containers use
+world AABBs. Sheared/mirrored/singular body TRS and tilted opt-in floors reject
+with an error. Effective collision radii below 0.001 m are rejected rather than
+silently inflated; valid linked visual TRS keeps its actual scale. Static node-bounds colliders still require static, unskinned,
+unmorphed GLBs. Bodies keep source world-metre dimensions until an editor delta
+is applied; imported authoring scale is not applied twice. Live drag remains
+geometry-only; Apply replays authoritative physics. Diagnostics cap detached
+body instances at 256 and expanded active static proxies at 256. No joint,
+soft-body, arbitrary mesh collider or collider-authoring editor is claimed.
+No new user scene, GLB, ZIP or phone test folder is delivered.
+
+## Previous release, 2.11.0
+
 Prism 2.11.0, versionCode 24 implements on-demand GPU surface picking, starting
 from 94ce9b8be70eb4de21d0a58fd4e7405d64387c4d (2.10.0).
 
@@ -429,8 +475,8 @@ Collision, wave interaction, water geometry, wet materials and editor foundation
 have partial implementations. Rendering and diagnostics have targeted fixes.
 No whole area should be treated as finished.
 
-Next useful work is phone feedback on the integrated editor, then exact picking,
-physics-aware manipulation, custom pivots/local axes and richer tracks. Preserve the
+Next useful work is phone feedback on the integrated editor and linked physics,
+then richer animation tracks and lighting/shadow work. Preserve the
 source camera track and shared edit history. Continue editor reliability fixes
 when phone feedback or tests reveal issues. Other areas include lighting/shadows,
 animation clips and IK, VFX, performance, export recovery, audio and diagnostics.

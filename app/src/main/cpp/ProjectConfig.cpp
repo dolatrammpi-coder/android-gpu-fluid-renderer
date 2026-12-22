@@ -296,6 +296,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
             c.shape = r.text(item, "shape", c.shape);
             c.modelId = r.text(item, "model_id");
             c.nodeName = r.text(item, "node");
+            c.fromNodeBounds=r.boolean(item,"from_node_bounds",!c.nodeName.empty());
             c.center = r.vec3(item, "center", c.center);
             c.halfExtents = r.vec3(item, "half_extents", c.halfExtents);
             c.radius = r.number(item, "radius_m", c.radius);
@@ -305,16 +306,20 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
             if ((c.shape != "sphere" && c.shape != "box") || c.radius <= 0 ||
                 glm::any(glm::lessThanEqual(c.halfExtents, glm::vec3(0))) || c.padding < 0 || c.padding > 10 ||
                 c.restitution < 0 || c.restitution > 1 || c.friction < 0 || c.friction > 2 ||
-                c.nodeName.empty() != c.modelId.empty()) r.fail("Invalid static collider shape, size, material or model_id/node pair");
+                ((!c.nodeName.empty() && c.modelId.empty()) || (c.fromNodeBounds && c.nodeName.empty()))) r.fail("Invalid static collider shape, size, material or model_id/node pair");
             cfg.staticColliders.push_back(c);
         }
     }
     if(cfg.staticColliders.size()>256) r.fail("Combined static_colliders limit is 256");
+    if(!rb.is_null() && (!rb.is_array() || rb.size()>256))r.fail("rigid_bodies must contain at most 256 entries");
     if (rb.is_array()) {
         for (const auto& item : rb) {
             if (!r.object(item, "rigid_body", true)) continue;
             RigidBodyConfig c;
             c.nodeName = r.text(item, "node");
+            c.modelId=r.text(item,"model_id");
+            c.editorLinkEnvironment=r.boolean(item,"editor_link_environment",false);
+            c.editorLinkMotion=r.boolean(item,"editor_link_motion",false);
             c.detachAt = r.number(item, "detach_at", c.detachAt);
             c.gravity = r.number(item, "gravity", c.gravity);
             c.restitution = r.number(item, "restitution", c.restitution);
@@ -364,6 +369,7 @@ void readPhysics(Reader& r, const json& ph, ProjectConfig& cfg) {
             if (!c.nodeName.empty()) cfg.rigidBodies.push_back(std::move(c));
         }
     }
+    if(cfg.rigidBodies.size()>256)r.fail("Combined rigid body limit is 256");
     const auto em = member(ph, "emitters");
     if (em.is_array()) {
         for (const auto& item : em) {
@@ -470,6 +476,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
         if(!r.load("scene_edits.json",doc,true))return;
     }
     if(r.integer(doc,"version",0)!=1){r.fail("Unsupported scene editor version");return;}
+    cfg.editorPhysicsLinked=r.boolean(doc,"physics_linked",false);
     cfg.editorLive=!overrideLayer.empty() && r.boolean(doc,"_live_geometry",false);
     const auto& rows=member(doc,"objects");
     const auto original=cfg.models;const auto colliders=cfg.staticColliders;
@@ -489,6 +496,7 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             r.fail("Invalid editor source or duplicate model id");continue;
         }
         auto m=original[size_t(source)];
+        m.editorBaseTransform=m.modelTransform;m.editorSourceIndex=source;m.editorCopyId=copy;m.editorSourceId=m.id;
         m.editorHidden=!r.boolean(row,"visible",true);
         const auto& timing=member(row,"timing");
         if(!timing.is_null() && r.object(timing,"Editor model timing",true)) {
@@ -503,15 +511,33 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
         if(glm::any(glm::lessThan(scale,glm::vec3(.001f))) || glm::any(glm::greaterThan(scale,glm::vec3(1000))))
             r.fail("Editor scale must be from 0.001 to 1000");
         const glm::vec3 pivot(m.modelTransform[3]);
-        m.modelTransform=glm::translate(glm::mat4(1),pivot)*r.transform(row)*
-            glm::translate(glm::mat4(1),-pivot)*m.modelTransform;
+        // Keep the editor delta directly: unrelated flat/singular source models
+        // need no inverse. Rigid-body/node-proxy handoff validates its own source.
+        m.editorDelta=glm::translate(glm::mat4(1),pivot)*r.transform(row)*glm::translate(glm::mat4(1),-pivot);
+        m.modelTransform=m.editorDelta*m.modelTransform;
         if(!copy.empty()) {
             const auto old=m.id;m.id=copy;
-            if(!old.empty())for(auto c:colliders)if(c.modelId==old){c.modelId=copy;cfg.staticColliders.push_back(c);}
+            if(!cfg.editorPhysicsLinked && !old.empty())for(auto c:colliders)if(c.modelId==old){c.modelId=copy;c.editorGeneratedCopy=true;cfg.staticColliders.push_back(c);}
         }
         edited.push_back(std::move(m));
     }
     if(cfg.staticColliders.size()>256)r.fail("Editor duplicates exceed static collider limit");
+    const auto& links=member(doc,"physics_links");
+    if(!links.is_null()) {
+        if(!links.is_array() || links.size()>512)r.fail("Invalid editor physics links");
+        else {std::unordered_set<std::string> seen;for(const auto& link:links) {
+            const auto kind=r.text(link,"kind"),key=r.text(link,"model_key");const int index=r.integer(link,"index",-1);
+            bool found=false;for(const auto& m:edited)if(key==("source:"+std::to_string(m.editorSourceIndex)) || (!m.editorCopyId.empty() && key=="copy:"+m.editorCopyId))found=true;
+            if(!found || !seen.insert(kind+":"+std::to_string(index)).second){r.fail("Missing/duplicate physics link target");continue;}
+            if(kind=="body" && index>=0 && size_t(index)<cfg.rigidBodies.size()) {
+                auto& body=cfg.rigidBodies[index];
+                const bool environment=r.boolean(link,"environment",body.editorLinkEnvironment),motion=r.boolean(link,"motion",body.editorLinkMotion);
+                if(cfg.editorPhysicsLinked){body.editorModelKey=key;body.editorLinkEnvironment=environment;body.editorLinkMotion=motion;}
+            }
+            else if(kind=="collider" && index>=0 && size_t(index)<colliders.size()) {if(cfg.editorPhysicsLinked)cfg.staticColliders[index].editorModelKey=key;}
+            else r.fail("Physics link index is outside source configuration");
+        }}
+    }
     const auto& camera=member(doc,"camera");
     if(!camera.is_null()) {cfg.editorCamera=readEditorCamera(r,camera);cfg.editorCameraEnabled=true;}
     const auto& keys=member(doc,"camera_track");
@@ -870,6 +896,10 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style,c
         }
     }
     if(r.ok())readSceneEdits(r,*this,editorLayer);
+    for(const auto& body:rigidBodies)if(!body.modelId.empty() && body.editorModelKey.empty()) {
+        bool found=false;for(const auto& m:models)if(m.id==body.modelId || (editorPhysicsLinked && m.editorSourceId==body.modelId))found=true;
+        if(!found)r.fail("Rigid body model_id not found: "+body.modelId);
+    }
     lastError_ = r.error;
     return r.ok();
 }

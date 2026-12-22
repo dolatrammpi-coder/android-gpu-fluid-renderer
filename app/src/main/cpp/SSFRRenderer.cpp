@@ -170,7 +170,7 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         for(size_t i=0;i<cfg.models.size();++i){const auto& m=cfg.models[i];models.push_back({{"index",i},{"from",m.visibleFrom},{"until",m.visibleUntil},{"animation_start",m.animationStart}});}
         for(size_t i=0;i<cfg.particleEmitters.size();++i){const auto& e=cfg.particleEmitters[i];effects.push_back({{"index",i},{"type",e.type},{"from",e.startTime},{"until",e.endTime},{"enabled",e.count>0}});}
         auto matrix=[](const glm::mat4& m){json values=json::array();for(int c=0;c<4;++c)for(int r=0;r<4;++r)values.push_back(m[c][r]);return values;};
-        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"camera",{{"position",v(origin)},{"target",v(target)},
+        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
             {"up",v(glm::normalize(glm::vec3(inverse[1])))},{"fov_deg",orthographic?42.f:glm::degrees(2*std::atan(1/proj[1][1]))},
             {"ortho_height",orthographic?2/proj[1][1]:0},{"near",std::max(.00001f,near)},{"far",far},
             {"aspect",proj[1][1]/proj[0][0]}}}, {"nodes",json::parse(scene.editorCatalog(view,proj))}}).dump();

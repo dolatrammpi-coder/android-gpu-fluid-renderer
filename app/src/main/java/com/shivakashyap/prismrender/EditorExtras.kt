@@ -2,6 +2,18 @@ package com.shivakashyap.prismrender
 import org.json.JSONObject
 object EditorExtras {
     fun validate(doc: JSONObject,models: Int) {
+        if(doc.has("physics_linked"))require(doc.get("physics_linked") is Boolean)
+        if(doc.has("physics_links")) {
+            val links=doc.getJSONArray("physics_links");require(links.length()<=512)
+            val seen=mutableSetOf<String>()
+            for(i in 0 until links.length()) {
+                val row=links.getJSONObject(i);val kind=row.getString("kind");val index=row.getInt("index")
+                require(kind in setOf("body","collider") && index in 0..65535 && seen.add("$kind:$index"))
+                val key=row.getString("model_key")
+                require(key.length<=125 && (key.matches(Regex("source:[0-9]+")) || key.startsWith("copy:") && key.length>5))
+                for(flag in listOf("environment","motion"))if(row.has(flag))require(kind=="body" && row.get(flag) is Boolean)
+            }
+        }
         doc.optJSONObject("editor_tools")?.let {tools->
             require(tools.getString("space") in setOf("World","Local"))
             require(tools.getString("pivot_mode") in setOf("Origin","Centre","Custom"))

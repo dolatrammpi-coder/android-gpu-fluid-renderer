@@ -1,4 +1,4 @@
-# Prism 2.11 integrated scene editor
+# Prism 2.12 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -37,8 +37,8 @@ Preview group delta freezes the original poses and pivot. Apply group delta
 one Undo step. Cancel group draft/Undo-before-Apply abandons the live preview.
 No-op rows are skipped. Validation or persistence failure leaves the saved layer
 and history intact. Change numeric mode only after cancelling an existing group
-draft. Source geometry/assets are not rewritten. Physics replay and independent
-manual collider/light/emitter limitations below still apply.
+draft. Source geometry/assets are not rewritten. Linked physics follows committed transforms as described below. Live drafts
+remain geometry-only; lights/emitters keep their authored coordinates.
 
 Save axes/pivot records World/Local, Origin/Centre/Custom and custom XYZ in the
 optional editor_tools metadata. This is a project-wide shared tool pivot, not a
@@ -357,17 +357,82 @@ Prism 2.1 adds optional `easing` values `smooth`, `linear` and `cut` to camera
 keys; missing values and older `cut` booleans remain compatible. No arbitrary
 asset paths are added by the editor.
 
-Node-derived colliders use edited node transforms. Existing manual world-space
-colliders, physics radii, floors, lights and emitter positions remain independent
-of visual resizing/movement. A dynamic body can subsequently move away from its
-edited initial placement. Static node editor scale is positive and bounded to
-0.001–1000. Whole-model transform semantics remain additive around the imported
-model origin. Camera nodes inside a whole-model edit move with that model when
-using embedded-camera rendering. Static mesh-node edits do not edit bones.
+## Physics-aware editing (2.12)
+
+New edit layers enable Physics follows edits. Existing layers keep legacy
+physics dimensions; enable the checkbox and press Apply physics mode to migrate
+explicitly. Undo restores the previous mode. Existing projects/GLBs can be used
+without replacement files. Save Copy stores optional `physics_linked` and
+`physics_links` fields in the version-1 edit layer; older app versions ignore
+these fields and can produce different physics.
+
+Configured rigid bodies automatically follow matching model/node edits in linked
+mode. Optional source `rigid_bodies[].model_id` scopes the node name to a model;
+without it the existing matching-node-name behaviour remains. Linked release
+pose is sampled at the exact handoff with ancestor/node/group offsets included.
+Body buoyancy radius, collision radius, capsule half-length and axis derive from
+the editor delta relative to the original pose. Source dimensions are already
+world metres: authoring/model scale is not applied twice. Each instance/copy
+caches its own derived settings, never mutating shared source physics. Apply,
+Undo/Redo, rewind and export rebuild from the source, avoiding cumulative scale.
+A released body subsequently moves under simulation.
+
+Link physics item to selected model lists configured bodies/static colliders.
+The selected model owns the link even when the current selection is a mesh node;
+a body keeps its configured node name, and a node collider keeps its configured
+node. The target must contain that name. A source-model link includes its editor
+copies; select a copy for an exclusive binding. Restore source physics binding
+removes the override. Binding replaces the scope of that physics row, not a new
+collider/body. Stable source/copy keys survive model-index changes. Removing an
+editor copy also removes its exclusive bindings in the same Undo step. Existing
+unbound manual world colliders must be explicitly bound to follow model edits.
+No new collider/body geometry is authored by this control.
+
+Manual static boxes/spheres transform their original world centre and padded
+size through the edit delta. Source `static_colliders[].model_id` may now be used
+without `node` to bind a manual proxy. Existing model+node colliders derive bounds
+from static unskinned/unmorphed mesh geometry, including editor transforms and
+scaled padding. Optional `from_node_bounds:false` retains manual world dimensions
+for a model+node link, transformed only by the editor delta at that sample.
+Unbound manual world proxies retain their authored placement. Hide/timing omits
+linked model instances from collision participation.
+
+Nonuniform resize uses conservative enclosing spheres/capsules, not ellipsoids;
+rotated boxes stay enclosing world AABBs. Source node-bound spheres enclose the
+whole evaluated box. Capsule endpoints follow transformed length/direction while
+the round radius uses a conservative maximum stretch. Invalid, singular,
+mirrored or sheared body release TRS reports an error. Effective body collision
+radius below the solver minimum of 0.001 m is rejected instead of inflated. Ambiguous/missing scoped
+body names and multiple bodies assigned to the same node are rejected in linked
+mode. Expanded active static proxies are limited to 256; source body/collider
+lists are each limited to 256. Physics status lists resolved static centre/size
+and detached body collision radius/half-length (up to 256 body instances).
+
+Body-link options can additionally move/resize its floor/container or transform
+initial velocity/spin. Defaults preserve world environment and motion. Source
+JSON can opt in with `editor_link_environment` / `editor_link_motion`; sidecar
+body bindings use optional `environment` / `motion` booleans. Floor linking
+rejects a tilted plane; rotated containers conservatively use world AABBs.
+Gravity, density and material settings stay authored. Buoyancy and water markers
+remain explicit opt-ins. Lights, emitters, spring-bone parameters, joint/soft-body
+physics and arbitrary mesh collision shapes are outside this milestone.
+
+Live drag shows visual geometry only. Apply transform/group commits offsets and
+replays physics in a clean preview. Inspect after Apply and check export on the
+phone. World/local axes and all shared pivots use the same committed path.
+Static node scale stays positive, 0.001–1000. Whole-model offsets remain additive
+around the imported origin; static node editing does not edit bones.
 
 ## Validation and remaining limits
 
-EditorSuiteTest covers captured roll/lens serialization, node history, pure
+2.12 follows the user's no-tests instruction: Android Kotlin compilation and
+host C++ syntax checks only, with diff/source review. No runtime scene or render
+checks were run. Phone layout, mode/binding dialogs, collisions, group/copy
+replay, Undo/Redo and MediaCodec export need on-device review. A syntax check
+is not an Android NDK/APK link.
+
+
+Historical pre-2.10 test coverage (not rerun for 2.12): EditorSuiteTest covers captured roll/lens serialization, node history, pure
 (non-persistent) drafts, model/effect/follow history, key ordering/replacement and
 invalid-state rollback, touch camera math and transform snapping, alongside the
 existing editor/navigation/slider tests. Native configuration tests cover

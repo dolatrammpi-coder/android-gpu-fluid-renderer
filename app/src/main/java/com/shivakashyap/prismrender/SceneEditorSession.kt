@@ -173,7 +173,7 @@ class SceneEditorSession(val root: File) {
         }
         require(models.isNotEmpty() && models.size<=1024) { "Editor supports 1–1024 model entries" }
         sources=models
-        state=if(layer.exists()) decode(read(layer).toString()) else State(sources.indices.map { Entry(it) })
+        state=if(layer.exists()) decode(read(layer).toString()) else State(sources.indices.map { Entry(it) },extras="{\"physics_linked\":true}")
         initial=serialize()
     }
     fun label(i: Int): String {
@@ -208,8 +208,12 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow","editor_tools"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
+        extras.optJSONArray("physics_links")?.let {links ->
+            val keys=entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet()
+            for(i in 0 until links.length())require(links.getJSONObject(i).getString("model_key") in keys) {"Physics link model is missing"}
+        }
         return State(entries,camera,extras.toString())
     }
     private fun change(next: State) {
@@ -275,10 +279,46 @@ class SceneEditorSession(val root: File) {
         selected=state.entries.lastIndex
     }
     fun editExtra(block: (JSONObject)->Unit) {val doc=extra;block(doc);change(state.copy(extras=doc.toString()))}
+    fun setPhysicsLinked(enabled: Boolean) {
+        if(extra.optBoolean("physics_linked",false)!=enabled)editExtra {it.put("physics_linked",enabled)}
+    }
+    fun linkPhysics(kind: String,index: Int,environment: Boolean=false,motion: Boolean=false) {
+        require(kind in setOf("body","collider") && index>=0)
+        val key=modelKey(selected)
+        editExtra {doc ->
+            val old=doc.optJSONArray("physics_links") ?: JSONArray()
+            val next=JSONArray()
+            for(i in 0 until old.length()) {
+                val row=old.getJSONObject(i)
+                if(row.getString("kind")!=kind || row.getInt("index")!=index)next.put(row)
+            }
+            next.put(JSONObject().put("kind",kind).put("index",index).put("model_key",key).apply {
+                if(kind=="body"){put("environment",environment);put("motion",motion)}
+            })
+            doc.put("physics_linked",true).put("physics_links",next)
+        }
+    }
+    fun restorePhysicsLink(kind: String,index: Int) {
+        val old=extra.optJSONArray("physics_links") ?: return
+        val next=JSONArray()
+        for(i in 0 until old.length()) {
+            val row=old.getJSONObject(i)
+            if(row.getString("kind")!=kind || row.getInt("index")!=index)next.put(row)
+        }
+        if(next.length()!=old.length())editExtra {it.put("physics_links",next)}
+    }
     fun removeSelectedCopy() {
         require(selectedNode<0) {"Switch to whole model to remove a copy"}
         require(selected in sources.size until entries.size && entries[selected].copyId.isNotBlank()) {"Only editor copies can be removed; use Hide for source models"}
         val removed=selected;val doc=extra
+        doc.optJSONArray("physics_links")?.let {links ->
+            val kept=JSONArray()
+            for(i in 0 until links.length()) {
+                val link=links.getJSONObject(i)
+                if(link.getString("model_key")!=modelKey(removed))kept.put(link)
+            }
+            doc.put("physics_links",kept)
+        }
         doc.optJSONArray("nodes")?.let {rows ->
             val kept=JSONArray()
             for(i in 0 until rows.length()) {

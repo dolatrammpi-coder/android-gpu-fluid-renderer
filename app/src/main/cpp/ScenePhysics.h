@@ -2,6 +2,7 @@
 
 #include "GltfRuntime.h"
 #include "ProjectConfig.h"
+#include "EditorPhysics.h"
 #include "WaterBodyPhysics.h"
 #include "RigidWaterEffects.h"
 #include <GLES3/gl32.h>
@@ -50,6 +51,7 @@ struct SpringState {
 };
 
 struct RigidState {
+    RigidBodyConfig linkedConfig;
     glm::vec3 position{0.0f};
     glm::vec3 velocity{0.0f};
     glm::quat rotation{1.0f, 0.0f, 0.0f, 0.0f};
@@ -107,14 +109,22 @@ public:
         return {st.position.y+st.wetLine,1-glm::smoothstep(0.f,4.f,age)};
     }
 
+    bool effectiveBody(size_t model,size_t node,size_t body,RigidBodyConfig& out) const {
+        const auto it=rigids_.find((uint64_t(model)<<32)|(uint64_t(node)<<16)|(body&0xffffu));
+        if(it==rigids_.end() || !it->second.detached)return false;
+        out=it->second.linkedConfig;return true;
+    }
+
     using WaterSampler = std::function<WaterBodySample(const glm::vec3&, float)>;
+
+    using BodyPrepare = std::function<bool(int,float,glm::mat4&,RigidBodyConfig&)>;
 
     // Apply deterministic Rigid-Body Drop/Bounce & Spring-Bone Secondary Physics
     // right after glTF keyframe sampling.
-    void stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline,
+    bool stepAsset(const ProjectConfig& cfg, size_t modelIndex, gltfruntime::SceneAnimation& timeline,
                    float timeSec, const WaterSampler& sampleWater = {},
-                   const std::vector<StaticCollider>& obstacles = {}) {
-        if (cfg.springBones.empty() && cfg.rigidBodies.empty()) return;
+                   const std::vector<StaticCollider>& obstacles = {},const BodyPrepare& prepare = {}) {
+        if (cfg.springBones.empty() && cfg.rigidBodies.empty()) return true;
         const float visibleFrom = modelIndex < cfg.models.size() ? cfg.models[modelIndex].visibleFrom : 0;
         const float animationStart = modelIndex < cfg.models.size() ? cfg.models[modelIndex].animationStart : 0;
         const auto ticks = clocks_[modelIndex].advance(timeSec, visibleFrom);
@@ -123,13 +133,14 @@ public:
 
         // 1. Rigid-Body Drop & Bounce Physics
         for (size_t rbIdx = 0; rbIdx < cfg.rigidBodies.size(); ++rbIdx) {
-            const auto& rbCfg = cfg.rigidBodies[rbIdx];
-            if (rbCfg.nodeName.empty()) continue;
+            const auto& sourceCfg = cfg.rigidBodies[rbIdx];
+            if (sourceCfg.nodeName.empty() || !editorphysics::matches(cfg,modelIndex,sourceCfg.editorModelKey,sourceCfg.modelId)) continue;
             for (int nodeIdx : timeline.order) {
                 auto& node = timeline.nodes[size_t(nodeIdx)];
-                if (!node.active || node.name != rbCfg.nodeName) continue;
+                if (!node.active || node.name != sourceCfg.nodeName) continue;
                 const uint64_t key = (uint64_t(modelIndex) << 32) | (uint64_t(nodeIdx) << 16) | uint64_t(rbIdx & 0xFFFFu);
                 auto& st = rigids_[key];
+                auto rbCfg=st.detached?st.linkedConfig:sourceCfg;
 
                 if (timeSec < rbCfg.detachAt) {
                     st.detached = false;
@@ -143,10 +154,12 @@ public:
                     // depend on whether it was exported at 24, 30, 60 or 120 FPS.
                     auto authored = timeline;
                     authored.sample(std::max(0.0f, std::max(rbCfg.detachAt, visibleFrom) - animationStart));
-                    const glm::mat4 m = authored.nodes[size_t(nodeIdx)].world;
+                    glm::mat4 m = authored.nodes[size_t(nodeIdx)].world;
+                    if(prepare && !prepare(nodeIdx,std::max(rbCfg.detachAt,visibleFrom),m,rbCfg))return false;
+                    st.linkedConfig=rbCfg;
                     st.position = glm::vec3(m[3]);
                     glm::vec3 sx(glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2])));
-                    st.scale = glm::max(sx, glm::vec3(1e-4f));
+                    st.scale = cfg.editorPhysicsLinked?sx:glm::max(sx, glm::vec3(1e-4f));
                     glm::mat3 rotM(glm::vec3(m[0]) / st.scale.x, glm::vec3(m[1]) / st.scale.y, glm::vec3(m[2]) / st.scale.z);
                     st.rotation = glm::normalize(glm::quat_cast(rotM));
                     st.restRotation = st.rotation;
@@ -297,6 +310,7 @@ public:
             }
         }
         (void)anyNodeModified;
+        return true;
     }
 
     // Initialize lightweight GPU point-sprite particle renderer (inline GLSL ES 3.10)

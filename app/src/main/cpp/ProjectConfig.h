@@ -42,6 +42,8 @@ struct ModelEntry {
     std::string wetMudAlbedo;
     glm::mat4 modelTransform{1.0f};
     bool editorHidden=false;
+    glm::mat4 editorBaseTransform{1},editorDelta{1};
+    int editorSourceIndex=-1;std::string editorCopyId,editorSourceId;
     float visibleFrom = 0.0f, visibleUntil = 1e9f, animationStart = 0.0f;
     std::vector<std::string> disabledNodeNames;
     std::vector<std::string> wetTerrainNodeNames;
@@ -56,7 +58,8 @@ struct SpringBoneConfig {
 };
 
 struct RigidBodyConfig {
-    std::string nodeName;
+    std::string nodeName,modelId,editorModelKey;
+    bool editorLinkEnvironment=false,editorLinkMotion=false;
     float detachAt = 0.0f;
     float gravity = -9.81f;
     float restitution = 0.38f;
@@ -85,7 +88,8 @@ struct RigidBodyConfig {
 };
 
 struct StaticColliderConfig {
-    std::string shape = "box", modelId, nodeName;
+    std::string shape = "box", modelId, nodeName,editorModelKey;
+    bool fromNodeBounds=false,editorGeneratedCopy=false;
     glm::vec3 center{0}, halfExtents{0.5f};
     float radius = 0.5f, padding = 0;
     float restitution = 0.15f, friction = 0.5f;
@@ -160,7 +164,7 @@ struct ProjectConfig {
     int totalFrames = 150;
     bool fluidEnabled = true;
     bool useEmbeddedCamera = false;
-    bool editorLive=false, editorInspect=false;
+    bool editorLive=false, editorInspect=false,editorPhysicsLinked=false;
     std::vector<EditorNodeEdit> editorNodes;
     std::vector<CameraKeyframe> editorCameraKeys;
     int editorFollowModel=-1,editorFollowNode=-1;

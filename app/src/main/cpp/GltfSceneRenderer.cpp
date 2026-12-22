@@ -790,6 +790,15 @@ struct GltfSceneRenderer::Impl {
             asset.ownedTextures.assign(textures.begin()+first,textures.end());
             textures.resize(first);
             if(!ok){asset.release();assets.pop_back();return false;}
+            if(cfg.editorPhysicsLinked) {
+                std::unordered_set<std::string> assigned;
+                for(const auto& body:cfg.rigidBodies)if(editorphysics::matches(cfg,i,body.editorModelKey,body.modelId)) {
+                    const auto count=std::count_if(asset.timeline.order.begin(),asset.timeline.order.end(),[&](int n){return asset.timeline.nodes[n].name==body.nodeName;});
+                    if(count>1)return fail("Linked rigid body node name is ambiguous: "+body.nodeName);
+                    if(count==0 && (!body.editorModelKey.empty() || !body.modelId.empty()))return fail("Linked rigid body node not found: "+body.nodeName);
+                    if(count && !assigned.insert(body.nodeName).second)return fail("Multiple rigid bodies target one linked node: "+body.nodeName);
+                }
+            }
         }
         for(auto& a:assets){
             if(a.timeline.rootTransform!=cfg.models[a.modelIndex].modelTransform)shorelineDirty=true;
@@ -821,6 +830,19 @@ struct GltfSceneRenderer::Impl {
             else delta[i]=inherited;
         }
         for(const auto& e:cfg.editorNodes)if(e.model==int(a.modelIndex) && size_t(e.node)>=nodes.size())return fail("Editor node is missing from GLB");
+        return true;
+    }
+    bool prepareEditorBody(const ProjectConfig& cfg,const Asset& asset,int node,float seconds,glm::mat4& world,RigidBodyConfig& body) {
+        if(!cfg.editorPhysicsLinked)return true;
+        const auto& entry=cfg.models[asset.modelIndex];
+        auto baseline=asset.timeline;baseline.rootTransform=entry.editorBaseTransform;
+        baseline.sample(std::max(0.f,seconds-entry.animationStart));
+        Asset edited;edited.modelIndex=asset.modelIndex;edited.timeline=asset.timeline;edited.originalActive=asset.originalActive;
+        for(size_t i=0;i<edited.timeline.nodes.size();++i)edited.timeline.nodes[i].active=asset.originalActive[i];
+        edited.timeline.rootTransform=entry.modelTransform;
+        if(!sampleEdits(cfg,edited,seconds))return false;
+        world=edited.timeline.nodes[size_t(node)].world;
+        if(!editorphysics::body(body,baseline.nodes[size_t(node)].world,world))return fail("Linked rigid body transform is singular, mirrored, sheared or outside proxy limits (collision radius >= 0.001 m): "+body.nodeName);
         return true;
     }
     void releaseShoreline() {
@@ -1003,22 +1025,47 @@ struct GltfSceneRenderer::Impl {
         return surfaces;
     }
 
+    struct EditorCollider {size_t source,model;scenephysics::StaticCollider proxy;};
+    std::vector<EditorCollider> editorColliders;
     bool collectStaticColliders(const ProjectConfig& cfg, float seconds,
                                std::vector<scenephysics::StaticCollider>& result) {
-        result.clear();result.reserve(cfg.staticColliders.size());
-        for(const auto& source:cfg.staticColliders) {
+        result.clear();result.reserve(cfg.staticColliders.size());editorColliders.clear();
+        for(size_t sourceIndex=0;sourceIndex<cfg.staticColliders.size();++sourceIndex) {
+            const auto& source=cfg.staticColliders[sourceIndex];
+            const auto append=[&](const scenephysics::StaticCollider& collider,size_t model) {
+                result.push_back(collider);if(cfg.editorInspect)editorColliders.push_back({sourceIndex,model,collider});
+            };
+            if(source.modelId.empty() && source.editorModelKey.empty()) {append(scenephysics::manualCollider(source),cfg.models.size());continue;}
+            std::vector<size_t> matching;
+            for(size_t i=0;i<cfg.models.size();++i)if(editorphysics::matches(cfg,i,source.editorModelKey,source.modelId))matching.push_back(i);
+            if(matching.empty())return fail("Static collider linked model not found: "+source.modelId);
+            if(!cfg.editorPhysicsLinked && matching.size()>1)return fail("Static collider model_id is ambiguous");
+            for(const auto index:matching) {
             auto collider=scenephysics::manualCollider(source);
-            if(source.nodeName.empty()) {result.push_back(collider);continue;}
-            size_t index=cfg.models.size();
-            for(size_t i=0;i<cfg.models.size();++i) if(cfg.models[i].id==source.modelId) {
-                if(index!=cfg.models.size()) return fail("Static collider model_id is ambiguous: "+source.modelId);
-                index=i;
-            }
-            if(index==cfg.models.size()) return fail("Static collider model_id not found: "+source.modelId);
             const auto& entry=cfg.models[index];
             if(entry.editorHidden || seconds<entry.visibleFrom || seconds>=entry.visibleUntil) continue;
             const auto asset=std::find_if(assets.begin(),assets.end(),[index](const Asset& a){return a.modelIndex==index;});
             if(asset==assets.end()) return fail("Visible static collider model was not loaded");
+            if(!source.fromNodeBounds) {
+                glm::mat4 delta=cfg.editorPhysicsLinked?entry.editorDelta:glm::mat4(1);
+                if(cfg.editorPhysicsLinked && !source.nodeName.empty()) {
+                    const auto target=std::find_if(asset->timeline.nodes.begin(),asset->timeline.nodes.end(),[&](const auto& n){return n.name==source.nodeName;});
+                    if(target==asset->timeline.nodes.end())return fail("Manual linked collider node not found");
+                    if(std::count_if(asset->timeline.nodes.begin(),asset->timeline.nodes.end(),[&](const auto& n){return n.name==source.nodeName;})!=1)return fail("Ambiguous manual collider node");
+                    if(!target->active)continue;
+                    for(const auto& rb:cfg.rigidBodies)if(rb.nodeName==target->name && editorphysics::matches(cfg,index,rb.editorModelKey,rb.modelId))return fail("Static collider cannot follow a dynamic body; use its collision proxy");
+                    auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(std::max(0.f,seconds-entry.animationStart));
+                    const auto base=baseline.nodes[size_t(target-asset->timeline.nodes.begin())].world;
+                    if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular manual collider source");
+                    delta=target->world*glm::inverse(base);
+                }
+                if(!editorphysics::finite(delta))return fail("Invalid linked collider transform");
+                collider.center=glm::vec3(delta*glm::vec4(collider.center,1));
+                const glm::mat3 l(delta);collider.halfExtents=glm::abs(l[0])*collider.halfExtents.x+glm::abs(l[1])*collider.halfExtents.y+glm::abs(l[2])*collider.halfExtents.z;
+                collider.radius*=editorphysics::stretch(l);
+                if(!editorphysics::finite(collider.center) || !editorphysics::finite(collider.halfExtents) || !std::isfinite(collider.radius) || collider.radius>1e6f || glm::any(glm::greaterThan(glm::abs(collider.center),glm::vec3(1e6f))) || glm::any(glm::greaterThan(collider.halfExtents,glm::vec3(1e6f))))return fail("Linked collider exceeds world limits");
+                append(collider,index);continue;
+            }
             if(!asset->timeline.channels.empty()) return fail("Node-derived colliders need a static GLB: "+source.modelId);
             const gltfruntime::Node* target=nullptr;
             for(const auto& node:asset->timeline.nodes) if(node.name==source.nodeName) {
@@ -1027,7 +1074,7 @@ struct GltfSceneRenderer::Impl {
             }
             if(!target || target->mesh<0 || target->skin>=0) return fail("Static collider needs an unskinned mesh node: "+source.nodeName);
             if(!target->active) continue;
-            for(const auto& body:cfg.rigidBodies) if(body.nodeName==target->name)
+            for(const auto& body:cfg.rigidBodies) if(body.nodeName==target->name && editorphysics::matches(cfg,index,body.editorModelKey,body.modelId))
                 return fail("Static collider cannot reference a dynamic rigid body node: "+target->name);
             const auto& mesh=asset->meshes[size_t(target->mesh)];
             if(mesh.empty()) return fail("Static collider node has no geometry");
@@ -1043,12 +1090,22 @@ struct GltfSceneRenderer::Impl {
                 }
             }
             collider.center=(lower+upper)*.5f;
-            collider.halfExtents=glm::max((upper-lower)*.5f,glm::vec3(.001f))+source.padding;
-            collider.radius=std::max({collider.halfExtents.x,collider.halfExtents.y,collider.halfExtents.z});
-            for(int axis=0;axis<3;++axis) if(!std::isfinite(collider.center[axis]) || !std::isfinite(collider.halfExtents[axis]))
-                return fail("Static collider bounds are not finite");
-            result.push_back(collider);
+            float padding=source.padding;
+            if(cfg.editorPhysicsLinked) {
+                auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(std::max(0.f,seconds-entry.animationStart));
+                const size_t nodeIndex=size_t(target-asset->timeline.nodes.data());const auto base=baseline.nodes[nodeIndex].world;
+                if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular linked collider source");
+                padding*=editorphysics::stretch(glm::mat3(target->world*glm::inverse(base)));
+            }
+            collider.halfExtents=glm::max((upper-lower)*.5f,glm::vec3(.001f))+padding;
+            collider.radius=cfg.editorPhysicsLinked && source.shape=="sphere"?glm::length(collider.halfExtents):std::max({collider.halfExtents.x,collider.halfExtents.y,collider.halfExtents.z});
+            for(int axis=0;axis<3;++axis) if(!std::isfinite(collider.center[axis]) || !std::isfinite(collider.halfExtents[axis]) || std::fabs(collider.center[axis])>1e6f || collider.halfExtents[axis]>1e6f)
+                return fail("Static collider bounds are not finite or exceed world limits");
+            append(collider,index);
+            }
+            if(result.size()>256)return fail("Expanded linked colliders exceed 256");
         }
+        if(result.size()>256)return fail("Expanded linked colliders exceed 256");
         return true;
     }
 
@@ -1124,7 +1181,7 @@ struct GltfSceneRenderer::Impl {
             const auto& node = asset.timeline.nodes[i];
             if (!node.active || node.name.find("[water_interactor]")==std::string::npos) continue;
             const auto body = std::find_if(cfg.rigidBodies.begin(), cfg.rigidBodies.end(),
-                [&](const RigidBodyConfig& rb) { return rb.buoyancyEnabled && rb.nodeName == node.name; });
+                [&](const RigidBodyConfig& rb) { return rb.buoyancyEnabled && rb.nodeName == node.name && editorphysics::matches(cfg,asset.modelIndex,rb.editorModelKey,rb.modelId); });
             // Buoyant rigid bodies use fixed-tick entry/wake/collision events below.
             // Do not also create a render-FPS-dependent entry event for them.
             if (body != cfg.rigidBodies.end()) continue;
@@ -1237,11 +1294,11 @@ struct GltfSceneRenderer::Impl {
             const auto key=surfaceKey(asset.modelIndex,id);
             for(size_t i=0;i<cfg.rigidBodies.size();++i) {
                 const auto& b=cfg.rigidBodies[i];
-                if(b.buoyancyEnabled && b.nodeName==n.name)
+                if(b.buoyancyEnabled && b.nodeName==n.name && editorphysics::matches(cfg,asset.modelIndex,b.editorModelKey,b.modelId))
                     materialWaterlines[key]=physics.wetMaterial(asset.modelIndex,id,i);
             }
             for(const auto& c:cfg.staticColliders) {
-                if(c.modelId.empty() || c.modelId!=cfg.models[asset.modelIndex].id || c.nodeName!=n.name)continue;
+                if(c.nodeName.empty() || c.nodeName!=n.name || !editorphysics::matches(cfg,asset.modelIndex,c.editorModelKey,c.modelId))continue;
                 for(const auto& p:asset.meshes[n.mesh]) {
                     const auto center=glm::vec3(n.world*glm::vec4((p.minBounds+p.maxBounds)*.5f,1));
                     const auto half=(p.maxBounds-p.minBounds)*.5f;
@@ -1945,6 +2002,35 @@ bool GltfSceneRenderer::editorTarget(int model,int node,glm::vec3& out) const {
     }
     return false;
 }
+std::string GltfSceneRenderer::editorPhysicsCatalog(const ProjectConfig& cfg) const {
+    using json=nlohmann::json;json items=json::array();size_t bodyBudget=256;
+    for(size_t index=0;index<cfg.rigidBodies.size();++index) {
+        const auto& b=cfg.rigidBodies[index];json instances=json::array();
+        const auto scope=!b.editorModelKey.empty()?b.editorModelKey:(b.modelId.empty()?"matching node names":b.modelId);
+        std::string label="Body "+std::to_string(index)+" • "+b.nodeName+" • "+scope+" • source radius="+std::to_string(b.radius);
+        for(const auto& a:impl_->assets)if(editorphysics::matches(cfg,a.modelIndex,b.editorModelKey,b.modelId))
+            for(size_t n=0;n<a.timeline.nodes.size();++n)if(bodyBudget && a.originalActive[n] && a.timeline.nodes[n].name==b.nodeName) {
+                --bodyBudget;
+                auto effective=b;const bool detached=impl_->physics.effectiveBody(a.modelIndex,n,index,effective);
+                instances.push_back({{"model",a.modelIndex},{"node",n},{"detached",detached},{"radius",effective.radius},
+                    {"collision_radius",effective.collisionRadius>0?effective.collisionRadius:effective.radius},{"half_length",effective.collisionHalfLength}});
+                if(detached)label+=" / m"+std::to_string(a.modelIndex)+" effective="+std::to_string(effective.collisionRadius>0?effective.collisionRadius:effective.radius)+", half="+std::to_string(effective.collisionHalfLength);
+            }
+        items.push_back({{"kind","body"},{"index",index},{"label",label},{"environment",b.editorLinkEnvironment},{"motion",b.editorLinkMotion},{"instances",instances}});
+    }
+    for(size_t index=0;index<cfg.staticColliders.size();++index) {
+        const auto& c=cfg.staticColliders[index];if(c.editorGeneratedCopy)continue;const auto scope=!c.editorModelKey.empty()?c.editorModelKey:(c.modelId.empty()?"world (bind to follow)":c.modelId);
+        json instances=json::array();std::string label="Collider "+std::to_string(index)+" • "+c.shape+" • "+scope+(c.nodeName.empty()?"":" / "+c.nodeName)+(c.fromNodeBounds?" • mesh bounds":" • manual dimensions");
+        for(const auto& resolved:impl_->editorColliders)if(resolved.source==index) {
+            const auto& p=resolved.proxy;auto v=[](glm::vec3 value){return json::array({value.x,value.y,value.z});};
+            instances.push_back({{"model",resolved.model<cfg.models.size()?int(resolved.model):-1},{"center",v(p.center)},{"half_extents",v(p.halfExtents)},{"radius",p.radius}});
+            label+=" / "+(resolved.model<cfg.models.size()?"m"+std::to_string(resolved.model):"world")+" center=("+std::to_string(p.center.x)+","+std::to_string(p.center.y)+","+std::to_string(p.center.z)+")";
+            label+=p.sphere?" radius="+std::to_string(p.radius):" half=("+std::to_string(p.halfExtents.x)+","+std::to_string(p.halfExtents.y)+","+std::to_string(p.halfExtents.z)+")";
+        }
+        items.push_back({{"kind","collider"},{"index",index},{"label",label},{"instances",instances}});
+    }
+    return json({{"linked",cfg.editorPhysicsLinked},{"body_instance_limit",256},{"items",items}}).dump();
+}
 std::string GltfSceneRenderer::editorCatalog(const glm::mat4& view,const glm::mat4& projection) const {
     using json=nlohmann::json;json result=json::array();const auto vp=projection*view;
     auto screen=[&](glm::vec3 p){const auto clip=vp*glm::vec4(p,1);if(std::fabs(clip.w)<1e-6f)return glm::vec3(0,0,2);return glm::vec3(clip)/clip.w;};
@@ -2074,8 +2160,9 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
             if(!impl_->updateWaveFields(cfg,surfaces,colliders,false,false,false))return false;
             impl_->physics.beginFrame(time);
             for(auto& asset:impl_->assets)
-                impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,time,
-                    [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders);
+                if(!impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,time,
+                    [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders,
+                    [&](int node,float t,glm::mat4& m,RigidBodyConfig& b){return impl_->prepareEditorBody(cfg,asset,node,t,m,b);}))return false;
             impl_->updateWaterImpacts(cfg,time,previous);
             impl_->updateRigidWaterEffects(surfaces);
             return impl_->updateWaveFields(cfg,surfaces,colliders,false,false);
@@ -2097,8 +2184,9 @@ bool GltfSceneRenderer::updateAnimation(const ProjectConfig& cfg,float seconds) 
     const float physicsTime=coupled?scenephysics::SurfaceWaveGrid::ticks(seconds)/120.f:seconds;
     impl_->physics.beginFrame(physicsTime);
     if(!cfg.editorLive)for(auto& asset:impl_->assets)
-        impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,physicsTime,
-            [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders);
+        if(!impl_->physics.stepAsset(cfg,asset.modelIndex,asset.timeline,physicsTime,
+            [&](const glm::vec3& p,float t){return impl_->sampleBodyWater(cfg,surfaces,p,t);},colliders,
+            [&](int node,float t,glm::mat4& m,RigidBodyConfig& b){return impl_->prepareEditorBody(cfg,asset,node,t,m,b);}))return false;
     if(!coupled)impl_->updateWaterImpacts(cfg,seconds,previousTime);
     impl_->updateRigidWaterEffects(surfaces);
     return impl_->updateWaveFields(cfg,surfaces,colliders,rebuildWaves);

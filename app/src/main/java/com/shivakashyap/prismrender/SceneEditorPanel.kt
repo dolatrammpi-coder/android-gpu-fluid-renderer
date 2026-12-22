@@ -20,6 +20,37 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private var nodeRows=emptyList<JSONObject>()
     private var nodeSignature=""
     private var snapshot=JSONObject()
+    private val physicsMode=CheckBox(context).apply {text="Physics follows edits / dimensions साथ बदलें"}
+    private val physicsStatus=TextView(context)
+    private fun physicsItems(): List<JSONObject> {
+        val rows=snapshot.optJSONObject("physics")?.optJSONArray("items") ?: JSONArray()
+        return (0 until rows.length()).map {rows.getJSONObject(it)}
+    }
+    private fun choosePhysics(restore: Boolean) {
+        require(!hasDraft) {"Apply or cancel the transform draft first"}
+        val rows=physicsItems();require(rows.isNotEmpty()) {"No configured bodies/colliders in the loaded project"}
+        AlertDialog.Builder(context).setTitle(if(restore)"Restore source physics link" else "Link to ${session.label(session.selected)}")
+            .setItems(rows.map {it.getString("label")}.toTypedArray()) {_,which -> perform {
+                val row=rows[which];val kind=row.getString("kind");val index=row.getInt("index")
+                if(restore) {session.restorePhysicsLink(kind,index);changed();refresh()}
+                else if(kind=="body") {
+                    val values=booleanArrayOf(row.optBoolean("environment"),row.optBoolean("motion"))
+                    AlertDialog.Builder(context).setTitle("Body link • source node name stays")
+                        .setMultiChoiceItems(arrayOf("Move/resize floor + container (no tilted floor)","Transform initial velocity + spin"),values) {_,i,checked->values[i]=checked}
+                        .setNegativeButton("Cancel",null).setPositiveButton("Link") {_,_->perform {
+                            session.linkPhysics(kind,index,values[0],values[1]);changed();refresh()
+                        }}.show()
+                } else {session.linkPhysics(kind,index);changed();refresh()}
+            }}.show()
+    }
+    private fun refreshPhysics(loadMode: Boolean=false) {
+        if(loadMode)physicsMode.isChecked=session.extra.optBoolean("physics_linked",false)
+        val linked=session.extra.optJSONArray("physics_links")?.length() ?: 0
+        val status="${if(session.extra.optBoolean("physics_linked",false))"Linked dimensions ON" else "Legacy dimensions"} • $linked saved bindings"+
+            "\nApply transform/group → clean physics replay. Live drag shows geometry only.\n"+
+            physicsItems().joinToString("\n") {it.getString("label")}
+        if(physicsStatus.text.toString()!=status)physicsStatus.text=status
+    }
     private var lens=SceneEditorSession.Camera()
     private var updatingNodes=false
     private var filling=false
@@ -405,6 +436,16 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
                 session.removeSelectedCopy();nodeSignature="";changed();refresh()
             }
         })
+        modelControls.addView(TextView(context).apply {text="Physics-aware editing • configured bodies/colliders"})
+        modelControls.addView(physicsMode)
+        modelControls.addView(action("Apply physics mode") {
+            require(!hasDraft) {"Apply or cancel the transform draft first"}
+            session.setPhysicsLinked(physicsMode.isChecked);changed();refresh()
+        })
+        modelControls.addView(physicsStatus)
+        modelControls.addView(action("Link physics item to selected model") {choosePhysics(false)})
+        modelControls.addView(action("Restore source physics binding") {choosePhysics(true)})
+        modelControls.addView(TextView(context).apply {text="Source binding includes its editor copies; copy binding targets one copy. Body keeps its configured node. Sphere/capsule/AABB proxies enclose nonuniform resize. World gravity/floor/velocity stay unchanged unless opted in. Save Copy preserves links; Undo/Redo restores them."})
         cameraControls.addView(action("Use current view / मौजूदा camera लें") {
             lens=SceneEditorSession.Camera.fromJson(snapshot.getJSONObject("camera"));fillCamera(lens)
         })
@@ -526,7 +567,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         objects.setSelection(session.selected)
         updating=false
         showEntry()
-        refreshClipboard()
+        refreshClipboard();refreshPhysics(true)
         val camera=session.camera ?: snapshot.optJSONObject("camera")?.let {runCatching {SceneEditorSession.Camera.fromJson(it)}.getOrNull()} ?: SceneEditorSession.Camera()
         lens=camera;fillCamera(camera);timeline.refresh()
         cameraStatus.text=if(session.hasCameraTrack) "Editor camera track चालू" else if(session.camera==null) "Project camera • Use current view से fields भरें" else "Fixed camera • पूरे video में"
@@ -562,6 +603,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     fun updateScene(data: JSONObject) {
         snapshot=data
+        refreshPhysics()
         if(!seededCamera && data.optJSONObject("camera")!=null) {
             seededCamera=true
             if(session.camera==null && !session.hasCameraTrack)runCatching {lens=SceneEditorSession.Camera.fromJson(data.getJSONObject("camera"));fillCamera(lens)}

@@ -24,6 +24,39 @@ void near(float a, float b, float tolerance = 2e-5f) {
         std::abort();
     }
 }
+void bindingCompatibilityTests() {
+    ProjectConfig cfg;
+    assert(editorphysics::matches(cfg, 0, "", ""));
+    assert(editorphysics::matches(cfg, 3, "", ""));
+    assert(!editorphysics::matches(cfg, 0, "source:0", ""));
+    assert(!editorphysics::matches(cfg, 0, "", "source-model"));
+    cfg.models.resize(3);
+    cfg.models[0].id="source-model";cfg.models[0].editorSourceIndex=0;
+    cfg.models[1].id="copy-one";cfg.models[1].editorSourceIndex=0;
+    cfg.models[1].editorCopyId="copy-one";cfg.models[1].editorSourceId="source-model";
+    cfg.models[2].id="other";cfg.models[2].editorSourceIndex=1;
+    cfg.editorPhysicsLinked=true;
+    assert(editorphysics::matches(cfg,0,"source:0",""));
+    assert(editorphysics::matches(cfg,1,"source:0",""));
+    assert(!editorphysics::matches(cfg,2,"source:0",""));
+    assert(editorphysics::matches(cfg,1,"copy:copy-one",""));
+    assert(!editorphysics::matches(cfg,0,"copy:copy-one",""));
+    assert(!editorphysics::matches(cfg,3,"source:0",""));
+    assert(editorphysics::matches(cfg,1,"","source-model"));
+    cfg.editorPhysicsLinked=false;
+    assert(!editorphysics::matches(cfg,1,"","source-model"));
+    assert(editorphysics::matches(cfg,0,"","source-model"));
+    RigidBodyConfig rb;rb.nodeName="Drop";rb.modelId="source-model";rb.floorY=-100;
+    cfg.rigidBodies={rb};
+    auto selected=scene("Drop",{0,10,0}),other=scene("Drop",{0,10,0});
+    ScenePhysicsSystem physics;
+    for(int i=0;i<=120;++i) {
+        const float t=float(i)/120;physics.beginFrame(t);selected.sample(t);other.sample(t);
+        assert(physics.stepAsset(cfg,0,selected,t));assert(physics.stepAsset(cfg,2,other,t));
+    }
+    assert(selected.nodes[0].world[3].y<6);near(other.nodes[0].world[3].y,10);
+    std::cout << "PASS: uncatalogued legacy bodies, fail-closed explicit scopes, source/copy links and scoped simulation\n";
+}
 void clockAndPoseTests() {
     ProjectConfig cfg;
     RigidBodyConfig rb;
@@ -232,6 +265,7 @@ void currentTests() {
 }
 }
 int main() {
+    bindingCompatibilityTests();
     clockAndPoseTests();
     waterTests();
     releaseTimingTest();

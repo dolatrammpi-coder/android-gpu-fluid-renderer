@@ -2,6 +2,31 @@
 
 ## Current release
 
+Prism 2.12.1, versionCode 26 fixes the legacy unscoped rigid-body regression
+introduced in 2.12.0 (883019d6670477419989d2b6e7f9ef345797ef10).
+
+The binding matcher incorrectly required a model catalog even when no model ID
+or editor binding was specified. Standalone timelines with an empty cfg.models
+therefore skipped rigid bodies while springs still ran. The unchanged
+clockAndPoseTests assertion at scene_physics_test.cpp failed locally with exit
+134 before the fix, matching the reported CI failure. Unscoped node-name
+matching now works without catalog entries. Explicit source/copy/model bindings
+still require valid entries and reject missing/out-of-range targets.
+
+New regression coverage checks legacy uncatalogued matching, fail-closed scoped
+matching, source/copy inheritance and actual scoped-body integration without
+moving a same-named body in another model. The existing drop, spring, replay,
+buoyancy and FPS assertions remain unchanged.
+
+Validation: the complete `bash tests/run_native_tests.sh` passes locally,
+including unchanged clock/pose assertions, new binding regression coverage,
+water/collision/FPS checks and rendered GLES/editor controls on Mesa llvmpipe.
+Android Kotlin compilation and `git diff --check` also pass. This is host-side
+regression validation, not an Android APK/phone test. No new user scene, asset,
+ZIP or phone test folder is delivered. Phone UI/export remains pending.
+
+## Previous release, 2.12.0
+
 Prism 2.12.0, versionCode 25 implements linked physics-aware editing, starting
 from e55e59d2ac29153264df9d1777eb293c49b15951 (2.11.0).
 

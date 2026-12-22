@@ -6,6 +6,9 @@
 
 namespace editorphysics {
 inline bool matches(const ProjectConfig& cfg,size_t index,const std::string& key,const std::string& id) {
+    // Legacy node-name bodies also run in standalone timelines without a model catalog.
+    // Only explicit bindings require a catalog entry and must fail closed.
+    if(key.empty() && id.empty())return true;
     if(index>=cfg.models.size())return false;
     const auto& m=cfg.models[index];
     if(!key.empty())return key=="source:"+std::to_string(m.editorSourceIndex<0?int(index):m.editorSourceIndex) || (!m.editorCopyId.empty() && key=="copy:"+m.editorCopyId);

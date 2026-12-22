@@ -1,4 +1,4 @@
-# Prism 2.14 integrated scene editor
+# Prism 2.15 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -46,6 +46,62 @@ change to the authored GLB origin. Saving settings is undoable and Save Copy
 preserves them. The native renderer ignores this UI metadata; final transforms
 continue to use existing offset TRS.
 
+## Clip sequences and crossfades (2.15)
+
+Objects → Whole model → Timeline → Clip sequence / action chain. Load the model
+at the current preview time to discover its embedded clips. Choose a clip, trim
+From/Until (-1=full clip), speed, Loop and Timeline Start/End. Add sequence segment
+creates an independent segment. Start/End define its project-time window; trim
+uses source-clip seconds. A clip shorter than the window holds its final pose
+unless Loop wraps it inside the trim. Start = now fills the current project
+second; Append after last proposes a one-second segment after the last one.
+
+Example in an eight-second project: Idle at 0-2, Walk at 2-5, Run at 5-8. First
+fade must be zero; set Walk/Run incoming fades to 0.25 seconds. Enable preview
+transport with the existing ▶/Pause control. The animations must already exist
+in the same GLB; sequencing does not generate new actions.
+
+Select a segment and Read selected segment to fill its fields, then Update
+selected segment to save. Go to segment start seeks the preview. Move/Copy
+selected to Start uses the entered Start and preserves the stored segment's
+length/clip/trim/speed/loop/fade. End is recomputed for Move/Copy. Overlapping
+windows, out-of-project results and fade longer than the incoming window reject
+the whole edit without overwriting other segments. Delete selected segment is
+undoable; deleting the first resets the next segment's fade to zero. Deleting
+the last removes the sequence.
+
+Crossfade begins AT the incoming segment's Start and finishes Fade seconds
+later. It blends the previous segment's held END pose into the advancing
+incoming animation using smoothstep. Translation, scale and morph weights mix
+locally; rotations slerp along the shortest path, followed by hierarchy/skin
+world-matrix rebuild. A gap holds the previous end pose; before the first window
+its first trimmed pose holds. After the last window its end pose holds. Zero
+fade cuts. This is not two simultaneously advancing overlapping clips, gait
+phase matching, foot locking, root-motion extraction or rig retargeting. Clips
+with mismatched authored root motion can still slide; use compatible clips.
+
+Enable sequence takes priority over saved single-clip playback; Mute/Remove
+sequence restores that model's existing authored/single-clip settings. Single-
+clip edits are blocked while a sequence is enabled. Root Position/Rotation/Scale
+keys continue independently. Preview/export, node editing and exact rigid-body
+handoff use the same sequence sampler. After detach physics takes over the body.
+Static node-collider/shoreline-fitting restrictions consider every referenced
+animated clip, even if the first sequence clip has no animation channels.
+
+Sequence edits share Undo/Redo/Discard and Save Copy/reimport. Model duplication
+makes an independent deep copy; removing a copy removes its sequence in the
+same history transaction. Stable model/copy and segment IDs protect identity.
+Metadata is `clip_sequences:[{model_key,enabled,segments:[{id,index,speed,loop,
+from,until,start,end,fade}]}]` in scene_edits.json version 1. Limits: 128 sequences,
+32 segments/model, 2048 segments total, 256 selectable embedded clips and the
+existing 4 MiB sidecar. Referenced clips are cached per loaded model, increasing
+memory with distinct clips/animation data; there is no cross-model cache reuse.
+Older app versions ignore this field and render differently.
+
+2.15 verification is compile-only under the standing feature-upgrade no-tests
+instruction. Phone playback/crossfades, morph/skin poses, physics release, memory,
+copy/history/save round trips and MediaCodec export need on-device review.
+
 ## Embedded animation clips (2.14)
 
 Choose Objects → Whole model, then Timeline → Animation clips. The model must
@@ -92,8 +148,8 @@ rather than continuing that clip's transform for the detached subtree. Root
 keys, clip start and model visibility windows remain independent. Changing a
 clip can change selected body names/poses in the authored animation but does
 not change physics opt-ins/material settings. Existing static-node collider
-restrictions for animated GLBs remain. This is clip playback control, not clip
-blending/crossfades, retargeting, skeletal pose editing or IK.
+restrictions for animated GLBs remain. These single-clip controls do not blend clips; use the sequence controls above
+for incoming crossfades. Retargeting, skeletal pose editing and IK remain future work.
 
 2.14 verification is compile-only under the standing no-tests instruction:
 Android Kotlin and host C++ syntax with diff review. Phone animation/trim/loop,

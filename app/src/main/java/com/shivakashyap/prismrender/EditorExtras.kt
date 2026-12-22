@@ -4,6 +4,7 @@ object EditorExtras {
     fun validate(doc: JSONObject,models: Int) {
         ModelAnimation.validate(doc)
         AnimationClips.validate(doc)
+        ClipSequences.validate(doc)
         if(doc.has("physics_linked"))require(doc.get("physics_linked") is Boolean)
         if(doc.has("physics_links")) {
             val links=doc.getJSONArray("physics_links");require(links.length()<=512)

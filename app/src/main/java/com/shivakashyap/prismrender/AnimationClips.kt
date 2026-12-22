@@ -26,6 +26,7 @@ fun SceneEditorSession.modelClip(): JSONObject? {
     return (0 until rows.length()).map {rows.getJSONObject(it)}.firstOrNull {it.getString("model_key")==modelKey(selected)}
 }
 fun SceneEditorSession.setModelClip(settings: JSONObject?) {
+    require(!hasClipSequence()) {"Mute the clip sequence before editing single-clip settings"}
     require(selectedNode<0) {"Choose Whole model in Objects to edit its clip"}
     val next=settings?.let {JSONObject(it.toString()).put("model_key",modelKey(selected))}
     if(modelClip()?.toString()==next?.toString())return

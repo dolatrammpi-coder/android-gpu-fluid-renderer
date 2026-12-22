@@ -2,6 +2,47 @@
 
 ## Current release
 
+Prism 2.15.0, versionCode 29 adds clip sequencing and incoming crossfades,
+starting from 66111f541e1ec1aa407b3e780d07db83ae03ca18 (2.14.0).
+
+- Timeline adds sequence segment Add/Update/Delete, Read/Go, Append, bounded
+  Move/Copy, sequence Enable/Mute/Remove, per-segment clip, source trim,
+  speed/loop, project start/end and incoming fade duration. Non-overlapping
+  segments are ordered by start; first fade is zero. Deleting the first resets
+  its successor's fade to zero atomically. Gaps/end hold the prior end pose.
+- During the incoming fade the previous segment's frozen end pose blends into
+  the new advancing clip using smoothstep. Local translation/scale/morph weights
+  blend linearly; rotation uses normalized shortest-path quaternion slerp.
+  Hierarchy/skin world matrices rebuild after blending. Zero fade is a cut.
+- Enabled sequences take priority over saved single-clip settings. Mute/Remove
+  returns single-clip playback; editing single-clip settings is blocked while
+  sequencing is active. Root movement keys remain independent. Preview/export,
+  editor nodes, collider baselines and physics release use the shared sampler.
+- Version-1 `clip_sequences` metadata uses stable model/copy and segment IDs.
+  Undo/Redo, session Discard, Save Copy/reimport and deep-copy duplication retain
+  sequences. Removing a model copy cleans only its sequence in the same edit.
+- Validation bounds identity/timing/TRS compatibility, trim to actual duration,
+  128 sequences, 32 segments/model and 2048 total segments. Only referenced
+  clips are decoded into per-asset sequence caches (at most 32 distinct clips
+  per loaded sequenced model). Animated-GLB collider/shoreline restrictions
+  consider all cached sequence clips, including a static first clip.
+
+Validation: Android Kotlin compilation, host C++ syntax checks for renderer/
+configuration and `git diff --check` pass. This is not an Android NDK/APK link.
+Feature tests/runtime/render checks were not run under the standing no-tests
+instruction. Previous native test results do not
+validate this release. Phone sequence playback, bone/morph crossfades, cache
+memory, history/copy, physics handoff and final export require review.
+
+Crossfade is a pose blend from a held outgoing end into an advancing incoming
+clip, not overlapping live-clip playback, locomotion phase sync, foot locking,
+root-motion extraction, retargeting, additive layers or bone masks. Clips must
+already exist in the same GLB/rig. Released rigid bodies follow simulation.
+The existing editor layout is retained. No new user scene, GLB, ZIP or phone
+folder is delivered.
+
+## Previous release, 2.14.0
+
 Prism 2.14.0, versionCode 28 adds per-model embedded animation clip controls,
 starting from e2556719f0e90ac235cc467aad4094ba1b4bc531 (2.13.0).
 

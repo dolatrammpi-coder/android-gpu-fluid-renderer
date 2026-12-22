@@ -538,6 +538,32 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             else r.fail("Physics link index is outside source configuration");
         }}
     }
+    const auto& sequences=member(doc,"clip_sequences");
+    if(!sequences.is_null()) {
+        if(!sequences.is_array() || sequences.size()>128)r.fail("At most 128 clip sequences are supported");
+        else {std::unordered_set<std::string> targets;size_t total=0;for(const auto& row:sequences) {
+            if(!r.object(row,"Clip sequence",true))continue;
+            const auto key=r.text(row,"model_key");int target=-1;
+            for(size_t i=0;i<edited.size();++i){const auto& m=edited[i];if(key==(m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId))target=int(i);}
+            if(target<0 || !targets.insert(key).second){r.fail("Missing/duplicate clip sequence model");continue;}
+            auto& m=edited[size_t(target)];m.sequenceEnabled=r.boolean(row,"enabled",true);
+            const auto& segments=member(row,"segments");
+            if(!segments.is_array() || segments.empty() || segments.size()>32){r.fail("Sequence needs 1-32 segments");continue;}
+            total+=segments.size();if(total>2048){r.fail("Too many sequence segments");break;}
+            float previousEnd=-1;std::unordered_set<std::string> ids;
+            for(const auto& value:segments) {
+                if(!r.object(value,"Clip segment",true))continue;
+                ModelClipSegment s;s.id=r.text(value,"id");auto& c=s.clip;c.overridden=true;
+                c.index=r.integer(value,"index",-1);c.speed=r.number(value,"speed",1);c.loop=r.boolean(value,"loop",false);
+                c.from=r.number(value,"from",0);c.until=r.number(value,"until",-1);c.start=r.number(value,"start",-1);
+                s.end=r.number(value,"end",-1);s.fade=r.number(value,"fade",0);
+                if(s.id.empty() || s.id.size()>120 || !ids.insert(s.id).second || c.index<0 || c.index>=256 || c.speed<.01f || c.speed>100 ||
+                    c.from<0 || c.from>7200 || (c.until!=-1 && (c.until<=c.from || c.until>7200)) || c.start<0 || c.start<previousEnd ||
+                    s.end<=c.start || s.end>cfg.durationSec || s.fade<0 || s.fade>s.end-c.start || (m.sequence.empty() && s.fade!=0))r.fail("Invalid/overlapping clip sequence segment");
+                previousEnd=s.end;m.sequence.push_back(std::move(s));
+            }
+        }}
+    }
     const auto& clips=member(doc,"animation_clips");
     if(!clips.is_null()) {
         if(!clips.is_array() || clips.size()>1024)r.fail("Invalid animation clip overrides");

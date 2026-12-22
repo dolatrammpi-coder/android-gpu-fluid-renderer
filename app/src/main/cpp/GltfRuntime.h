@@ -378,11 +378,12 @@ public:
         return true;
     }
 
-    void sample(float seconds) {
+    void sample(float seconds) {sampleChannels(channels,duration,loop,seconds);}
+    void sampleChannels(const std::vector<Channel>& input,float clipDuration,bool repeat,float seconds) {
         float time = std::isfinite(seconds) ? std::max(0.0f, seconds) : 0.0f;
-        if (loop && duration > 0.0f) time = std::fmod(time, duration);
+        if (repeat && clipDuration > 0.0f) time = std::fmod(time, clipDuration);
         for (auto& node : nodes) node.pose = node.bindPose;
-        for (const auto& channel : channels) {
+        for (const auto& channel : input) {
             const size_t last = channel.times.size() - 1;
             size_t left = 0, right = 0;
             if (time >= channel.times.back()) left = right = last;
@@ -422,6 +423,20 @@ public:
                 case Channel::Path::Weights: pose.weights = std::move(result); break;
             }
         }
+        updateWorld();
+    }
+    bool blendPrevious(const std::vector<Pose>& previous,float alpha) {
+        if(previous.size()!=nodes.size())return false;
+        for(size_t i=0;i<nodes.size();++i) {
+            auto& p=nodes[i].pose;const auto& old=previous[i];
+            if(p.weights.size()!=old.weights.size() || p.hasMatrix!=old.hasMatrix)return false;
+            p.translation=glm::mix(old.translation,p.translation,alpha);p.scale=glm::mix(old.scale,p.scale,alpha);
+            p.rotation=normalizedQuaternion(glm::slerp(old.rotation,p.rotation,alpha));
+            for(size_t j=0;j<p.weights.size();++j)p.weights[j]=glm::mix(old.weights[j],p.weights[j],alpha);
+        }
+        updateWorld();return true;
+    }
+    void updateWorld() {
         for (int index : order) {
             auto& node = nodes[size_t(index)];
             const auto& pose = node.pose;

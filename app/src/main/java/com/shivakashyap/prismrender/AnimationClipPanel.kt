@@ -84,6 +84,6 @@ class AnimationClipPanel(context: Context,private val session: SceneEditorSessio
             if(loaded!=null)read()
             else {speed.setText("1.0");from.setText("0.0");until.setText("-1.0");start.setText("0.0");loop.isChecked=false}
         }
-        status.text=session.label(session.selected)+" • "+when {loaded==null->"Model not loaded at this preview time";a.length()==0->"No embedded animation clips";c==null->"Authored clip settings";c.getBoolean("playing")->"Saved clip playing";else->"Saved clip paused"}
+        status.text=session.label(session.selected)+" • "+when {session.hasClipSequence()->"Sequence controls playback; mute it to edit single clip";loaded==null->"Model not loaded at this preview time";a.length()==0->"No embedded animation clips";c==null->"Authored clip settings";c.getBoolean("playing")->"Saved clip playing";else->"Saved clip paused"}
     }
 }

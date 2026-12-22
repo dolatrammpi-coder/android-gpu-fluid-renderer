@@ -38,7 +38,9 @@ struct ModelClipSettings {
     int index=0;
     float speed=1,from=0,until=-1,start=0,offset=0;
 };
+struct ModelClipSegment {std::string id;ModelClipSettings clip;float end=0,fade=0;};
 struct ModelEntry {
+    bool sequenceEnabled=false;std::vector<ModelClipSegment> sequence;
     ModelClipSettings clip;
     std::string id;
     std::string path;

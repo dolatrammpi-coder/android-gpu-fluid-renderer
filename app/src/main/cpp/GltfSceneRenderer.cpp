@@ -74,7 +74,12 @@ struct Primitive {
     std::vector<uint32_t> shorelineIndices;
 };
 struct ClipInfo {std::string name;float duration=0;bool valid=true;};
+struct SequenceClip {std::vector<gltfruntime::Channel> channels;float duration=0;};
 struct Asset {
+    std::unordered_map<int,SequenceClip> sequenceClips;
+    bool hasAnimation() const {
+        return !timeline.channels.empty() || std::any_of(sequenceClips.begin(),sequenceClips.end(),[](const auto& item){return !item.second.channels.empty();});
+    }
     std::vector<ClipInfo> clips;
     bool glass = false;
     bool shorelineTerrain = false;
@@ -638,10 +643,21 @@ struct GltfSceneRenderer::Impl {
             if (!supported.count(extension)) return fail("Required glTF extension is not supported: " + extension);
         assets.emplace_back();
         Asset& asset = assets.back();
-        const int clipIndex=entry.clip.overridden?entry.clip.index:cfg.animationIndex;
-        if(entry.clip.overridden && (model.animations.empty() || size_t(clipIndex)>=model.animations.size()))return fail("Selected model has no such animation clip");
-        if (!asset.timeline.load(model, clipIndex, entry.clip.overridden?false:cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
-        if(entry.clip.overridden) {
+        const bool sequenced=entry.sequenceEnabled && !entry.sequence.empty();
+        const int clipIndex=sequenced?entry.sequence.front().clip.index:(entry.clip.overridden?entry.clip.index:cfg.animationIndex);
+        if((sequenced || entry.clip.overridden) && (model.animations.empty() || size_t(clipIndex)>=model.animations.size()))return fail("Selected model has no such animation clip");
+        if (!asset.timeline.load(model, clipIndex, (sequenced || entry.clip.overridden)?false:cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
+        if(sequenced)for(const auto& segment:entry.sequence) {
+            const auto& c=segment.clip;
+            if(!asset.sequenceClips.count(c.index)) {
+                gltfruntime::SceneAnimation clip;
+                if(!clip.load(model,c.index,false,entry.modelTransform,entry.disabledNodeNames,error))return false;
+                asset.sequenceClips.emplace(c.index,SequenceClip{std::move(clip.channels),clip.duration});
+            }
+            const float duration=asset.sequenceClips.at(c.index).duration,end=c.until<0?duration:c.until;
+            if(end>7200 || c.from>duration || end>duration || end<c.from || (end==c.from && duration>0))return fail("Sequence trim exceeds clip duration");
+        }
+        if(entry.clip.overridden && !sequenced) {
             const auto& c=entry.clip;const float end=c.until<0?asset.timeline.duration:c.until;
             if(end>7200 || c.from>asset.timeline.duration || end>asset.timeline.duration || end<c.from || (end==c.from && asset.timeline.duration>0))return fail("Clip trim exceeds selected animation duration");
         }
@@ -831,8 +847,28 @@ struct GltfSceneRenderer::Impl {
         }
         return true;
     }
-    bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds) {
-        a.timeline.sample(cfg.modelClipTime(a.modelIndex,seconds,a.timeline.duration));
+    bool sampleTimeline(const ProjectConfig& cfg,const Asset& asset,gltfruntime::SceneAnimation& timeline,float seconds) {
+        const auto& model=cfg.models[asset.modelIndex];
+        if(!model.sequenceEnabled || model.sequence.empty()){timeline.sample(cfg.modelClipTime(asset.modelIndex,seconds,timeline.duration));return true;}
+        const auto& sequence=model.sequence;
+        auto next=std::upper_bound(sequence.begin(),sequence.end(),seconds,[](float t,const auto& s){return t<s.clip.start;});
+        const size_t index=next==sequence.begin()?0:size_t(next-sequence.begin()-1);const auto& segment=sequence[index];
+        const auto sample=[&](const ModelClipSegment& s,float t) {
+            const auto found=asset.sequenceClips.find(s.clip.index);if(found==asset.sequenceClips.end())return false;
+            const auto& clip=found->second;const auto& c=s.clip;const double end=c.until<0?clip.duration:c.until,span=std::max(0.0,end-c.from);
+            double elapsed=std::max(0.0,double(std::min(t,s.end))-c.start)*c.speed;
+            elapsed=c.loop && span>0?std::fmod(elapsed,span):std::min(elapsed,span);
+            timeline.sampleChannels(clip.channels,clip.duration,false,float(c.from+elapsed));return true;
+        };
+        const bool fading=index>0 && segment.fade>0 && seconds>=segment.clip.start && seconds<segment.clip.start+segment.fade;
+        std::vector<gltfruntime::Pose> previous;
+        if(fading){if(!sample(sequence[index-1],sequence[index-1].end))return fail("Sequence clip cache missing");for(const auto& n:timeline.nodes)previous.push_back(n.pose);}
+        if(!sample(segment,seconds))return fail("Sequence clip cache missing");
+        if(fading){float a=glm::clamp((seconds-segment.clip.start)/segment.fade,0.f,1.f);a=a*a*(3-2*a);if(!timeline.blendPrevious(previous,a))return fail("Clip poses cannot be blended");}
+        return true;
+    }
+    bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds,const Asset* source=nullptr) {
+        if(!sampleTimeline(cfg,source?*source:a,a.timeline,seconds))return false;
         auto& nodes=a.timeline.nodes;
         const bool any=std::any_of(cfg.editorNodes.begin(),cfg.editorNodes.end(),[&](const EditorNodeEdit& n){return n.model==int(a.modelIndex);});
         if(!any) {
@@ -859,14 +895,14 @@ struct GltfSceneRenderer::Impl {
     }
     bool prepareEditorBody(const ProjectConfig& cfg,const Asset& asset,int node,float seconds,glm::mat4& world,RigidBodyConfig& body) {
         const bool animated=std::any_of(cfg.editorModelTracks.begin(),cfg.editorModelTracks.end(),[&](const auto& track){return track.model==int(asset.modelIndex) && track.enabled;});
-        if(!cfg.editorPhysicsLinked && !animated && !cfg.models[asset.modelIndex].clip.overridden)return true;
+        if(!cfg.editorPhysicsLinked && !animated && !cfg.models[asset.modelIndex].clip.overridden && !cfg.models[asset.modelIndex].sequenceEnabled)return true;
         const auto& entry=cfg.models[asset.modelIndex];
         auto baseline=asset.timeline;baseline.rootTransform=entry.editorBaseTransform;
-        baseline.sample(cfg.modelClipTime(asset.modelIndex,seconds,baseline.duration));
+        if(!sampleTimeline(cfg,asset,baseline,seconds))return false;
         Asset edited;edited.modelIndex=asset.modelIndex;edited.timeline=asset.timeline;edited.originalActive=asset.originalActive;
         for(size_t i=0;i<edited.timeline.nodes.size();++i)edited.timeline.nodes[i].active=asset.originalActive[i];
         edited.timeline.rootTransform=cfg.editorModelTransform(asset.modelIndex,seconds);
-        if(!sampleEdits(cfg,edited,seconds))return false;
+        if(!sampleEdits(cfg,edited,seconds,&asset))return false;
         world=edited.timeline.nodes[size_t(node)].world;
         if(!cfg.editorPhysicsLinked)return true;
         if(!editorphysics::body(body,baseline.nodes[size_t(node)].world,world))return fail("Linked rigid body transform is singular, mirrored, sheared or outside proxy limits (collision radius >= 0.001 m): "+body.nodeName);
@@ -902,7 +938,7 @@ struct GltfSceneRenderer::Impl {
         }
         if (!river) return true;
         const auto& node = river->timeline.nodes[riverNode];
-        if (!river->timeline.channels.empty()) {
+        if (river->hasAnimation()) {
             LOGI("Shoreline fitting requires a static water model");
             return true;
         }
@@ -945,7 +981,7 @@ struct GltfSceneRenderer::Impl {
         };
         rasterize(water, waterVertices, false);
         for (const auto& asset : assets) {
-            if (!asset.shorelineTerrain || !asset.timeline.channels.empty()) continue;
+            if (!asset.shorelineTerrain || asset.hasAnimation()) continue;
             for (const auto& groundNode : asset.timeline.nodes) {
                 if (!groundNode.active || groundNode.mesh < 0 || groundNode.skin >= 0) continue;
                 for (const auto& primitive : asset.meshes[size_t(groundNode.mesh)]) {
@@ -1081,7 +1117,7 @@ struct GltfSceneRenderer::Impl {
                     if(std::count_if(asset->timeline.nodes.begin(),asset->timeline.nodes.end(),[&](const auto& n){return n.name==source.nodeName;})!=1)return fail("Ambiguous manual collider node");
                     if(!target->active)continue;
                     for(const auto& rb:cfg.rigidBodies)if(rb.nodeName==target->name && editorphysics::matches(cfg,index,rb.editorModelKey,rb.modelId))return fail("Static collider cannot follow a dynamic body; use its collision proxy");
-                    auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(cfg.modelClipTime(index,seconds,baseline.duration));
+                    auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;if(!sampleTimeline(cfg,*asset,baseline,seconds))return false;
                     const auto base=baseline.nodes[size_t(target-asset->timeline.nodes.begin())].world;
                     if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular manual collider source");
                     delta=target->world*glm::inverse(base);
@@ -1093,7 +1129,7 @@ struct GltfSceneRenderer::Impl {
                 if(!editorphysics::finite(collider.center) || !editorphysics::finite(collider.halfExtents) || !std::isfinite(collider.radius) || collider.radius>1e6f || glm::any(glm::greaterThan(glm::abs(collider.center),glm::vec3(1e6f))) || glm::any(glm::greaterThan(collider.halfExtents,glm::vec3(1e6f))))return fail("Linked collider exceeds world limits");
                 append(collider,index);continue;
             }
-            if(!asset->timeline.channels.empty()) return fail("Node-derived colliders need a static GLB: "+source.modelId);
+            if(asset->hasAnimation()) return fail("Node-derived colliders need a static GLB: "+source.modelId);
             const gltfruntime::Node* target=nullptr;
             for(const auto& node:asset->timeline.nodes) if(node.name==source.nodeName) {
                 if(target) return fail("Static collider node name is ambiguous: "+source.nodeName);
@@ -1119,7 +1155,7 @@ struct GltfSceneRenderer::Impl {
             collider.center=(lower+upper)*.5f;
             float padding=source.padding;
             if(cfg.editorPhysicsLinked) {
-                auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(cfg.modelClipTime(index,seconds,baseline.duration));
+                auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;if(!sampleTimeline(cfg,*asset,baseline,seconds))return false;
                 const size_t nodeIndex=size_t(target-asset->timeline.nodes.data());const auto base=baseline.nodes[nodeIndex].world;
                 if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular linked collider source");
                 padding*=editorphysics::stretch(glm::mat3(target->world*glm::inverse(base)));
@@ -2038,9 +2074,9 @@ std::string GltfSceneRenderer::editorClipCatalog(const ProjectConfig& cfg,float 
         if(!c.overridden && a.timeline.loop && a.timeline.duration>0)time=std::fmod(time,a.timeline.duration);
         else time=std::min(time,a.timeline.duration);
         const auto key=m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex<0?int(a.modelIndex):m.editorSourceIndex):"copy:"+m.editorCopyId;
-        result.push_back({{"model",a.modelIndex},{"model_key",key},{"clips",clips},{"index",c.overridden?c.index:cfg.animationIndex},{"speed",c.speed},
+        result.push_back({{"model",a.modelIndex},{"model_key",key},{"sequence_active",m.sequenceEnabled},{"clips",clips},{"index",c.overridden?c.index:cfg.animationIndex},{"speed",c.speed},
             {"loop",c.overridden?c.loop:cfg.loopAnimation},{"playing",c.playing},{"from",c.from},{"until",c.overridden?c.until:-1},
-            {"start",c.overridden?c.start:m.animationStart},{"offset",c.offset},{"sample_seconds",time},{"overridden",c.overridden}});
+            {"start",c.overridden?c.start:m.animationStart},{"offset",c.offset},{"sample_seconds",m.sequenceEnabled?-1.f:time},{"overridden",c.overridden}});
     }
     return result.dump();
 }

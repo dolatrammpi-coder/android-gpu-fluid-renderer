@@ -211,8 +211,9 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
+        ClipSequences.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         AnimationClips.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         ModelAnimation.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         extras.optJSONArray("physics_links")?.let {links ->
@@ -283,6 +284,10 @@ class SceneEditorSession(val root: File) {
         require(state.entries.size<1024) { "Editor object limit reached" }
         val copy=state.entries[selected].copy(copyId="editor_copy_"+UUID.randomUUID().toString(),visible=true)
         val doc=extra
+        modelSequence()?.let {sequence ->
+            val rows=doc.optJSONArray("clip_sequences") ?: JSONArray()
+            rows.put(JSONObject(sequence.toString()).put("model_key","copy:${copy.copyId}"));doc.put("clip_sequences",rows)
+        }
         modelClip()?.let {clip ->
             val rows=doc.optJSONArray("animation_clips") ?: JSONArray()
             rows.put(JSONObject(clip.toString()).put("model_key","copy:${copy.copyId}"));doc.put("animation_clips",rows)
@@ -327,6 +332,11 @@ class SceneEditorSession(val root: File) {
         require(selectedNode<0) {"Switch to whole model to remove a copy"}
         require(selected in sources.size until entries.size && entries[selected].copyId.isNotBlank()) {"Only editor copies can be removed; use Hide for source models"}
         val removed=selected;val doc=extra
+        doc.optJSONArray("clip_sequences")?.let {tracks ->
+            val kept=JSONArray()
+            for(i in 0 until tracks.length())if(tracks.getJSONObject(i).getString("model_key")!=modelKey(removed))kept.put(tracks.getJSONObject(i))
+            if(kept.length()==0)doc.remove("clip_sequences")else doc.put("clip_sequences",kept)
+        }
         doc.optJSONArray("animation_clips")?.let {clips ->
             val kept=JSONArray()
             for(i in 0 until clips.length())if(clips.getJSONObject(i).getString("model_key")!=modelKey(removed))kept.put(clips.getJSONObject(i))

@@ -211,7 +211,7 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences","lighting"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
         ClipSequences.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         AnimationClips.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())

@@ -2,6 +2,46 @@
 
 ## Current release
 
+Prism 2.16.0, versionCode 30 adds the Lighting & Shadows Editor bundle, starting
+from 80e96a3593e7a3461a38c5be9cefe6f61ab55a52 (2.15.0).
+
+- A horizontally reachable Lighting tab edits sun direction/linear RGB/intensity,
+  global exposure and up to four world-space point/spot lights (add/remove,
+  position/color/power/range, spot direction/cone). Daylight/Warm sunset fill
+  sun fields. Existing model/camera/timeline workflows remain.
+- Sun shadow enable skips the GLB map/receiving path when off. Softness controls
+  the fixed 3x3 PCF footprint (0 is a hard sample); normalized depth minimum/
+  slope bias replaces hardcoded constants with identical defaults. Shadow-map
+  validity prevents stale maps when no valid shadow pass ran. Map size remains
+  2048, fixed caster offset remains, and no local-light shadow maps are added.
+- Valid form edits optionally auto-preview after 250 ms through a pure live
+  lighting layer; invalid forms retain the last valid GPU state. Apply is one
+  saved Undo step; Restore authored removes only lighting overrides. Cancel,
+  tab changes, Undo-before-Apply and detached panels cancel pending callbacks.
+- Full source/current lighting snapshots and GPU uniform/map support reach the
+  panel. Custom shader/missing shadow target warnings avoid assuming controls
+  affect shaders that ignore them. Source environment shadow fields are now
+  parsed with defaults/ranges; the version-1 optional lighting sidecar object
+  preserves all settings through Undo/Redo, Discard and Save Copy/reimport.
+- Source assets, HDRI/IBL/sky paths, fog, physics and animation tracks are not
+  rewritten. Global scene lighting is independent of per-model copying/removal.
+  Preview/export consume the same effective configuration.
+
+Validation: Android Kotlin compilation, host C++ syntax and bundled PBR GLSL
+compilation/link on Mesa pass, alongside `git diff --check`. No frames were
+drawn by the shader compilation check. Per the explicit instruction, no tests
+or rendered-frame checks were run. This is not an Android NDK/APK link. Phone UI, auto-preview cancellation,
+shadow appearance, local lights, custom shaders, history/save and export remain
+pending. Earlier native test passes do not validate this release.
+
+This is a project-wide lighting editor; light animation/gizmos/object linking,
+HDRI file swapping, area-light tracing, cascaded shadows and separate local-light
+shadow maps are outside scope. See lighting_editor.md for exact semantics,
+bounds, source/sidecar schema and migration notes. No new user scene, GLB, ZIP
+or phone test folder is delivered.
+
+## Previous release, 2.15.0
+
 Prism 2.15.0, versionCode 29 adds clip sequencing and incoming crossfades,
 starting from 66111f541e1ec1aa407b3e780d07db83ae03ca18 (2.14.0).
 

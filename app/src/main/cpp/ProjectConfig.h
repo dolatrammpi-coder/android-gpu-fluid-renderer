@@ -152,6 +152,13 @@ struct PrismLight {
     float intensity = 1, range = 10, outerCos = -2, innerCos = -2;
 };
 
+struct SceneLighting {
+    glm::vec3 direction{0,1,0},color{1};
+    float intensity=1,exposure=1;
+    bool shadows=true;
+    float softness=1,bias=.0008f,slopeBias=.0028f;
+    std::vector<PrismLight> lights;
+};
 struct EditorNodeEdit {
     int model=-1,node=-1;
     std::string name;
@@ -207,6 +214,10 @@ struct ProjectConfig {
     glm::vec3 sunColor{1.0f, 0.96f, 0.89f};
     float sunIntensity = 3.4f;
     float exposure = 1.05f;
+    bool shadowsEnabled=true,editorLightingEnabled=false;
+    float shadowSoftness=1,shadowBias=.0008f,shadowSlopeBias=.0028f;
+    SceneLighting authoredLighting;
+    SceneLighting currentLighting() const;
     // Atmospheric forest/cinema lighting (v1.4.0)
     float fogDensity = 0.018f;
     glm::vec3 fogColor{0.62f, 0.72f, 0.58f};

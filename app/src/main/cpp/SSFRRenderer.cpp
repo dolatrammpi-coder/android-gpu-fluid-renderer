@@ -170,7 +170,16 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         for(size_t i=0;i<cfg.models.size();++i){const auto& m=cfg.models[i];models.push_back({{"index",i},{"from",m.visibleFrom},{"until",m.visibleUntil},{"animation_start",m.animationStart}});}
         for(size_t i=0;i<cfg.particleEmitters.size();++i){const auto& e=cfg.particleEmitters[i];effects.push_back({{"index",i},{"type",e.type},{"from",e.startTime},{"until",e.endTime},{"enabled",e.count>0}});}
         auto matrix=[](const glm::mat4& m){json values=json::array();for(int c=0;c<4;++c)for(int r=0;r<4;++r)values.push_back(m[c][r]);return values;};
-        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
+        auto lighting=[&](const SceneLighting& l) {
+            json lamps=json::array();for(const auto& lamp:l.lights)lamps.push_back({{"type",lamp.outerCos>-1?"spot":"point"},{"position",v(lamp.position)},
+                {"direction",v(lamp.direction)},{"color",v(lamp.color)},{"intensity",lamp.intensity},{"range",lamp.range},
+                {"cone_degrees",lamp.outerCos>-1?glm::clamp(glm::degrees(std::acos(glm::clamp(lamp.outerCos,-1.f,1.f))),1.f,89.f):35.f}});
+            return json({{"sun_direction",v(l.direction)},{"sun_color",v(l.color)},{"sun_intensity",l.intensity},{"exposure",l.exposure},
+                {"shadows_enabled",l.shadows},{"shadow_softness",l.softness},{"shadow_bias",std::min(double(l.bias),.05)},{"shadow_slope_bias",std::min(double(l.slopeBias),.05)},{"local_lights",lamps}});
+        };
+        json lightState={{"current",lighting(cfg.currentLighting())},{"authored",lighting(cfg.authoredLighting)},
+            {"override",cfg.editorLightingEnabled},{"gpu",json::parse(scene.editorLightingStatus())},{"exposure_supported",glGetUniformLocation(progPostAA_,"uExposure")>=0}};
+        editorSnapshot_=json({{"frame",frameIdx},{"time",timeSec},{"view_projection",matrix(proj*view)},{"inverse_view_projection",matrix(glm::inverse(proj*view))},{"models",models},{"effects",effects},{"lighting",lightState},{"animation_clips",json::parse(scene.editorClipCatalog(cfg,timeSec))},{"physics",json::parse(scene.editorPhysicsCatalog(cfg))},{"camera",{{"position",v(origin)},{"target",v(target)},
             {"up",v(glm::normalize(glm::vec3(inverse[1])))},{"fov_deg",orthographic?42.f:glm::degrees(2*std::atan(1/proj[1][1]))},
             {"ortho_height",orthographic?2/proj[1][1]:0},{"near",std::max(.00001f,near)},{"far",far},
             {"aspect",proj[1][1]/proj[0][0]}}}, {"nodes",json::parse(scene.editorCatalog(view,proj))}}).dump();

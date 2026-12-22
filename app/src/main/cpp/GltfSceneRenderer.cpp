@@ -257,7 +257,7 @@ struct GltfSceneRenderer::Impl {
     GLuint shadowProgram = 0, shadowFbo = 0, shadowTex = 0;
     static constexpr GLsizei kShadowSize = 2048;
     glm::mat4 lightSpaceMatrix{1.0f};
-    bool shadowsReady = false;
+    bool shadowsReady = false,shadowFrameValid=false;
     float lastTimeSec = 0.0f;
     int editorSelection=-1,editorNode=-1;
     scenephysics::CoupledWaterClock coupledClock;
@@ -1718,7 +1718,8 @@ void main() {
         return shadowsReady;
     }
     void renderShadowPass(const ProjectConfig& cfg, const std::vector<Draw>& draws) {
-        if (!shadowsReady || draws.empty()) return;
+        shadowFrameValid=false;
+        if (!cfg.shadowsEnabled || !shadowsReady || draws.empty()) return;
 
         glm::vec3 boxMin(std::numeric_limits<float>::max());
         glm::vec3 boxMax(-std::numeric_limits<float>::max());
@@ -1843,6 +1844,7 @@ void main() {
         glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         glBindFramebuffer(GL_FRAMEBUFFER, GLuint(prevFbo));
         glViewport(prevViewport[0], prevViewport[1], prevViewport[2], prevViewport[3]);
+        shadowFrameValid=true;
     }
     void render(bool transparent, const ProjectConfig& cfg, const glm::mat4& view,
                 const glm::mat4& projection, const glm::vec3& camera, GLuint wetness, float clayProgress,
@@ -1916,7 +1918,10 @@ void main() {
         glUniformMatrix4fv(uniform("uLightSpaceMatrix"), 1, GL_FALSE, glm::value_ptr(lightSpaceMatrix));
         glActiveTexture(GL_TEXTURE8); glBindTexture(GL_TEXTURE_2D, shadowsReady ? shadowTex : white);
         glUniform1i(uniform("uShadowMap"), 8);
-        glUniform1i(uniform("uShadowsEnabled"), shadowsReady ? 1 : 0);
+        glUniform1i(uniform("uShadowsEnabled"), cfg.shadowsEnabled && shadowsReady && shadowFrameValid ? 1 : 0);
+        glUniform1f(uniform("uShadowSoftness"),cfg.shadowSoftness);
+        glUniform1f(uniform("uShadowBias"),cfg.shadowBias);
+        glUniform1f(uniform("uShadowSlopeBias"),cfg.shadowSlopeBias);
         glUniform4f(uniform("uFogParams"), cfg.fogColor.r, cfg.fogColor.g, cfg.fogColor.b, cfg.fogDensity);
         glUniform1f(uniform("uFogStart"), cfg.fogStart);
         glUniform1f(uniform("uFogHeightFalloff"), cfg.fogHeightFalloff);
@@ -2064,6 +2069,13 @@ bool GltfSceneRenderer::editorTarget(int model,int node,glm::vec3& out) const {
         }
     }
     return false;
+}
+std::string GltfSceneRenderer::editorLightingStatus() const {
+    using json=nlohmann::json;
+    return json({{"shadow_map_ready",impl_->shadowsReady},{"shadow_frame_valid",impl_->shadowFrameValid},
+        {"sun_supported",impl_->uniform("uSunDir")>=0 && impl_->uniform("uSunColor")>=0},
+        {"local_lights_supported",impl_->uniform("uLightCount")>=0},
+        {"shadow_controls_supported",impl_->uniform("uShadowsEnabled")>=0 && impl_->uniform("uShadowSoftness")>=0 && impl_->uniform("uShadowBias")>=0 && impl_->uniform("uShadowSlopeBias")>=0}}).dump();
 }
 std::string GltfSceneRenderer::editorClipCatalog(const ProjectConfig& cfg,float seconds) const {
     using json=nlohmann::json;json result=json::array();
@@ -2410,6 +2422,6 @@ void GltfSceneRenderer::release() {
     state.program = state.white = state.flatNormal = state.dry = state.hdri = state.ibl = 0;
     state.morphWeights = state.jointMatrices = state.dummyBuffer = 0;
     state.shadowProgram = state.shadowFbo = state.shadowTex = 0;
-    state.shadowsReady = false;
+    state.shadowsReady = false;state.shadowFrameValid=false;
     state.physics.release();
 }

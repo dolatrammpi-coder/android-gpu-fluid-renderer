@@ -34,6 +34,9 @@ uniform vec4 uWaveBounds;
 uniform vec2 uObjectWetLine; // height in world Y, retained wetness
 uniform highp sampler2D uShadowMap;
 uniform int uShadowsEnabled;
+uniform float uShadowSoftness;
+uniform float uShadowBias;
+uniform float uShadowSlopeBias;
 uniform vec4 uFogParams; // rgb = fog color, a = density
 uniform float uFogStart;
 uniform float uFogHeightFalloff;
@@ -136,12 +139,13 @@ float computeShadow(vec4 lightSpacePos, float nl) {
         projCoords.y < 0.0 || projCoords.y > 1.0) {
         return 0.0;
     }
-    float bias = max(0.0028 * (1.0 - nl), 0.0008);
+    float bias = max(uShadowSlopeBias * (1.0 - nl), uShadowBias);
+    if (uShadowSoftness <= 0.0) return projCoords.z - bias > texture(uShadowMap, projCoords.xy).r ? 1.0 : 0.0;
     vec2 texelSize = 1.0 / vec2(textureSize(uShadowMap, 0));
     float shadow = 0.0;
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
-            float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(x, y) * texelSize).r;
+            float pcfDepth = texture(uShadowMap, projCoords.xy + vec2(x, y) * texelSize * uShadowSoftness).r;
             shadow += (projCoords.z - bias > pcfDepth) ? 1.0 : 0.0;
         }
     }

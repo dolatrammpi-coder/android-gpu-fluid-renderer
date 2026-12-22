@@ -2,6 +2,7 @@ package com.shivakashyap.prismrender
 import org.json.JSONObject
 object EditorExtras {
     fun validate(doc: JSONObject,models: Int) {
+        if(doc.has("lighting"))EditorLighting.validate(doc.getJSONObject("lighting"))
         ModelAnimation.validate(doc)
         AnimationClips.validate(doc)
         ClipSequences.validate(doc)

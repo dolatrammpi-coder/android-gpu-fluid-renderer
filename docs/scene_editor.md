@@ -1,8 +1,18 @@
-# Prism 2.15 integrated scene editor
+# Prism 2.16 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
+
+## Lighting & Shadows (2.16)
+
+Scene Editor → Lighting (swipe the tab strip on narrow phones). Edit sun
+XYZ/linear RGB/intensity, exposure, up to four point/spot lights, shadow On/Off,
+PCF softness and minimum/slope bias. Valid fields can auto-preview; Apply saves
+one shared Undo step. Restore authored removes only lighting overrides.
+Undo/Redo/Discard and Save Copy preserve the optional scene-wide lighting layer.
+See [lighting_editor.md](lighting_editor.md) for source/sidecar fields, live-draft
+cancellation, shader compatibility, limits and compile-only validation.
 
 ## Multi-selection and shared transforms
 

@@ -57,6 +57,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     private var seededCamera=false
     private var hasDraft=false
     var handleMode="Move";private set
+    private var lightingMode=false
+    private lateinit var lightingPanel: LightingEditorPanel
+    private val lightingControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
     private var timelineMode=false
     private lateinit var timeline: EditorTimelinePanel
     private val timelineControls=LinearLayout(context).apply {orientation=VERTICAL;visibility=View.GONE}
@@ -123,7 +126,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     private val pivotFields=listOf("Custom pivot world X (m)","Custom pivot world Y (m)","Custom pivot world Z (m)").map {label->numberField(label).apply {setText("0.0")}}
     fun spatialFrame(): EditorSpatial.Frame? {
-        if(cameraMode || timelineMode)return null
+        if(!handlesEnabled())return null
         if(groupActive())return (groupGesture ?: newGroupGesture()).frame
         val preset=EditorPrecision.presets[snapPreset.selectedItemPosition]
         val step=if(!snap.isChecked)0.0 else when(handleMode){"Rotate"->preset.degrees;"Scale"->preset.scale;else->preset.metres}
@@ -188,6 +191,9 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
             .setPositiveButton("लागू करें / Apply") { _,_ -> perform(block) }.show()
     }
     private fun showHelp() {
+        if(lightingMode){AlertDialog.Builder(context).setTitle("Lighting & Shadows")
+            .setMessage("Sun direction/color/intensity, exposure, shadow controls और अधिकतम 4 point/spot lights edit करें। Auto preview valid edits के बाद चलता है; Preview nonpersistent है। Apply एक Undo step save करता है। Restore केवल authored lighting लौटाता है। Save Copy से layer रखें। Softness PCF radius है; bias light-depth units में है। Point/spot के अलग shadow maps नहीं हैं। Custom shader controls ignore कर सकता है—status देखें।")
+            .setPositiveButton("OK",null).show();return}
         val message=if(timelineMode) """
             Timeline कैसे इस्तेमाल करें
 
@@ -317,14 +323,19 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         val modelTab=RadioButton(context).apply {id=View.generateViewId();text="Objects"}
         val cameraTab=RadioButton(context).apply {id=View.generateViewId();text="Camera"}
         val timelineTab=RadioButton(context).apply {id=View.generateViewId();text="Timeline"}
-        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.check(modelTab.id);addView(tabs)
+        val lightingTab=RadioButton(context).apply {id=View.generateViewId();text="Lighting"}
+        tabs.addView(modelTab);tabs.addView(cameraTab);tabs.addView(timelineTab);tabs.addView(lightingTab);tabs.check(modelTab.id)
+        addView(HorizontalScrollView(context).apply {isHorizontalScrollBarEnabled=false;addView(tabs)})
         addView(action("कैसे इस्तेमाल करें? / Help") {showHelp()})
         tabs.setOnCheckedChangeListener { _, id ->
-            cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id
-            modelControls.visibility=if(cameraMode || timelineMode)View.GONE else View.VISIBLE
+            if(::lightingPanel.isInitialized)lightingPanel.cancelPending()
+            cancelDraft();hasDraft=false;cameraMode=id==cameraTab.id;timelineMode=id==timelineTab.id;lightingMode=id==lightingTab.id
+            if(lightingMode)lightingPanel.refresh()
+            modelControls.visibility=if(!handlesEnabled())View.GONE else View.VISIBLE
             cameraControls.visibility=if(cameraMode)View.VISIBLE else View.GONE
             timelineControls.visibility=if(timelineMode)View.VISIBLE else View.GONE
-            timeline.refresh();selection(if(cameraMode || timelineMode)-1 else session.selected)
+            lightingControls.visibility=if(lightingMode)View.VISIBLE else View.GONE
+            timeline.refresh();selection(if(!handlesEnabled())-1 else session.selected)
         }
         val body=LinearLayout(context).apply { orientation=VERTICAL }
         modelControls.addView(TextView(context).apply { text="Object चुनें → slider खींचें या number भरें → Apply दबाएँ";textSize=14f })
@@ -508,7 +519,14 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         cameraControls.addView(action("Restore authored camera") {session.restoreAuthoredCamera();changed();refresh()})
         timeline=EditorTimelinePanel(context,session,duration,fps,now,seek,play,{snapshot},{readCamera()},{c ->lens=c;fillCamera(c)}) {changed();refresh()}
         timelineControls.addView(timeline)
-        body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls)
+        lightingPanel=LightingEditorPanel(context,session,{snapshot},
+            preview={value->if(lightingMode){val layer=session.lightingDraft(value);hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false;live(layer)}},
+            apply={value->session.applyLighting(value);changed();refresh()},
+            restore={cancelDraft();session.restoreLighting();changed();refresh()},
+            cancel={cancelDraft();refresh()},
+            dirty={if(lightingMode){hasDraft=true;undoButton.isEnabled=true;redoButton.isEnabled=false}})
+        lightingControls.addView(lightingPanel)
+        body.addView(modelControls);body.addView(cameraControls);body.addView(timelineControls);body.addView(lightingControls)
         val time=EditText(context).apply {
             inputType=InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
             setSingleLine(true);setText(previewSeconds.toString())
@@ -561,6 +579,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     fun refresh() {
         hasDraft=false;groupGesture=null;numericGroupMode=null
+        if(::lightingPanel.isInitialized)lightingPanel.refresh()
         loadTools();updateGroupStatus()
         updating=true
         objects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,session.entries.indices.map {session.label(it)})
@@ -585,7 +604,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         filling=false
         visibilityButton.text=if(e.visible) "छिपाएँ / Hide" else "दिखाएँ / Show"
         undoButton.isEnabled=session.canUndo;redoButton.isEnabled=session.canRedo
-        selection(if(cameraMode || timelineMode)-1 else session.selected)
+        selection(if(!handlesEnabled())-1 else session.selected)
     }
     private fun fillCamera(camera: SceneEditorSession.Camera) {
         filling=true
@@ -603,6 +622,7 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
     }
     fun updateScene(data: JSONObject) {
         snapshot=data
+        if(::lightingPanel.isInitialized)lightingPanel.updateSnapshot()
         refreshPhysics()
         if(!seededCamera && data.optJSONObject("camera")!=null) {
             seededCamera=true
@@ -633,8 +653,8 @@ class SceneEditorPanel(context: Context, private val session: SceneEditorSession
         }
         nodeSignature="";refresh();updateScene(snapshot)
     }
-    fun handlesEnabled()= !cameraMode && !timelineMode
-    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode)"Disabled" else handleMode
+    fun handlesEnabled()= !cameraMode && !timelineMode && !lightingMode
+    fun previewMode()=if(cameraMode)"Camera" else if(timelineMode || lightingMode)"Disabled" else handleMode
     fun cameraGestureStart()=readCamera()
     fun cameraGesture(camera: SceneEditorSession.Camera,finished: Boolean) {
         perform {

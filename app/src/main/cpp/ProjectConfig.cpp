@@ -202,6 +202,11 @@ void readEnvironment(Reader& r, const json& e, ProjectConfig& cfg) {
     cfg.sunColor = r.vec3(e, "sun_color", cfg.sunColor);
     cfg.sunIntensity = r.number(e, "sun_intensity", cfg.sunIntensity);
     cfg.exposure = r.number(e, "exposure", cfg.exposure);
+    cfg.shadowsEnabled=r.boolean(e,"shadows_enabled",cfg.shadowsEnabled);
+    cfg.shadowSoftness=r.number(e,"shadow_softness",cfg.shadowSoftness);
+    cfg.shadowBias=r.number(e,"shadow_bias",cfg.shadowBias);
+    cfg.shadowSlopeBias=r.number(e,"shadow_slope_bias",cfg.shadowSlopeBias);
+    if(cfg.shadowSoftness<0 || cfg.shadowSoftness>8 || cfg.shadowBias<0 || cfg.shadowBias>.05f || cfg.shadowSlopeBias<0 || cfg.shadowSlopeBias>.05f)r.fail("Invalid shadow softness/bias");
     cfg.fogDensity = r.number(e, "fog_density", cfg.fogDensity);
     cfg.fogColor = r.vec3(e, "fog_color", cfg.fogColor);
     cfg.fogStart = r.number(e, "fog_start", cfg.fogStart);
@@ -537,6 +542,24 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             else if(kind=="collider" && index>=0 && size_t(index)<colliders.size()) {if(cfg.editorPhysicsLinked)cfg.staticColliders[index].editorModelKey=key;}
             else r.fail("Physics link index is outside source configuration");
         }}
+    }
+    const auto& lighting=member(doc,"lighting");
+    if(!lighting.is_null()) {
+        if(r.object(lighting,"Editor lighting",true)) {
+            json environment=json::object();
+            for(const char* key:{"sun_direction","sun_color","sun_intensity","exposure","shadows_enabled","shadow_softness","shadow_bias","shadow_slope_bias","local_lights"}) {
+                if(member(lighting,key).is_null())r.fail(std::string("Missing editor lighting field: ")+key);
+                else environment[key]=lighting[key];
+            }
+            auto next=cfg;next.lights.clear();readEnvironment(r,environment,next);
+            if(next.sunIntensity<0 || next.sunIntensity>1e6f || next.exposure<.001f || next.exposure>1e6f ||
+                glm::any(glm::lessThan(next.sunColor,glm::vec3(0))) || glm::any(glm::greaterThan(next.sunColor,glm::vec3(1e6f))))r.fail("Invalid editor lighting values");
+            for(const auto& light:next.lights)if(light.intensity>1e6f || light.range<.001f || light.range>1e6f ||
+                glm::any(glm::greaterThan(glm::abs(light.position),glm::vec3(1e6f))) || glm::any(glm::greaterThan(light.color,glm::vec3(1e6f))))r.fail("Editor light exceeds supported bounds");
+            cfg.sunDir=next.sunDir;cfg.sunColor=next.sunColor;cfg.sunIntensity=next.sunIntensity;cfg.exposure=next.exposure;
+            cfg.shadowsEnabled=next.shadowsEnabled;cfg.shadowSoftness=next.shadowSoftness;cfg.shadowBias=next.shadowBias;cfg.shadowSlopeBias=next.shadowSlopeBias;
+            cfg.lights=std::move(next.lights);cfg.editorLightingEnabled=true;
+        }
     }
     const auto& sequences=member(doc,"clip_sequences");
     if(!sequences.is_null()) {
@@ -975,6 +998,7 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style,c
             if (cells * maxParticlesPerCell * sizeof(uint32_t) > 512.0 * 1024 * 1024) r.fail("Fluid grid requires over 512 MiB; increase grid_cell_size_m or reduce domain bounds");
         }
     }
+    authoredLighting=currentLighting();
     if(r.ok())readSceneEdits(r,*this,editorLayer);
     for(const auto& body:rigidBodies)if(!body.modelId.empty() && body.editorModelKey.empty()) {
         bool found=false;for(const auto& m:models)if(m.id==body.modelId || (editorPhysicsLinked && m.editorSourceId==body.modelId))found=true;
@@ -997,6 +1021,10 @@ float editorCurve(const EditorTransformKey& destination,float value) {
     float lo=0,hi=1;for(int i=0;i<24;i++){const float mid=(lo+hi)*.5f;if(cubic(mid,p.x,p.z)<value)lo=mid;else hi=mid;}
     return cubic((lo+hi)*.5f,p.y,p.w);
 }
+}
+SceneLighting ProjectConfig::currentLighting() const {
+    SceneLighting value;value.direction=sunDir;value.color=sunColor;value.intensity=sunIntensity;value.exposure=exposure;
+    value.shadows=shadowsEnabled;value.softness=shadowSoftness;value.bias=shadowBias;value.slopeBias=shadowSlopeBias;value.lights=lights;return value;
 }
 float ProjectConfig::modelClipTime(size_t model,float seconds,float clipDuration) const {
     if(model>=models.size())return std::max(0.f,seconds);

@@ -18,6 +18,7 @@ public:
     bool init(const ProjectConfig& cfg);
     bool updateAnimation(const ProjectConfig& cfg, float timeSec);
     void selectEditorModel(int index,int node=-1);
+    std::string editorLightingStatus() const;
     std::string editorClipCatalog(const ProjectConfig&,float seconds) const;
     std::string editorPhysicsCatalog(const ProjectConfig&) const;
     std::string editorCatalog(const glm::mat4& view,const glm::mat4& projection) const;

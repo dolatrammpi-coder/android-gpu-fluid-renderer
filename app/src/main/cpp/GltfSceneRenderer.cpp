@@ -73,7 +73,9 @@ struct Primitive {
     std::vector<float> shorelinePositions;
     std::vector<uint32_t> shorelineIndices;
 };
+struct ClipInfo {std::string name;float duration=0;bool valid=true;};
 struct Asset {
+    std::vector<ClipInfo> clips;
     bool glass = false;
     bool shorelineTerrain = false;
     bool fitShoreline = false;
@@ -636,7 +638,29 @@ struct GltfSceneRenderer::Impl {
             if (!supported.count(extension)) return fail("Required glTF extension is not supported: " + extension);
         assets.emplace_back();
         Asset& asset = assets.back();
-        if (!asset.timeline.load(model, cfg.animationIndex, cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
+        const int clipIndex=entry.clip.overridden?entry.clip.index:cfg.animationIndex;
+        if(entry.clip.overridden && (model.animations.empty() || size_t(clipIndex)>=model.animations.size()))return fail("Selected model has no such animation clip");
+        if (!asset.timeline.load(model, clipIndex, entry.clip.overridden?false:cfg.loopAnimation, entry.modelTransform, entry.disabledNodeNames, error)) return false;
+        if(entry.clip.overridden) {
+            const auto& c=entry.clip;const float end=c.until<0?asset.timeline.duration:c.until;
+            if(end>7200 || c.from>asset.timeline.duration || end>asset.timeline.duration || end<c.from || (end==c.from && asset.timeline.duration>0))return fail("Clip trim exceeds selected animation duration");
+        }
+        for(size_t i=0;i<std::min(size_t(256),model.animations.size());++i) {
+            const auto& animation=model.animations[i];ClipInfo info;info.name=animation.name.empty()?"Clip "+std::to_string(i):animation.name;
+            std::unordered_set<int> used;
+            for(const auto& channel:animation.channels)used.insert(channel.sampler);
+            for(int index:used) {
+                if(index<0 || size_t(index)>=animation.samplers.size()){info.valid=false;continue;}
+                const auto& sampler=animation.samplers[size_t(index)];std::vector<float> times;std::string issue;
+                if(!gltfruntime::decode(model,sampler.input,times,issue) || times.empty()){info.valid=false;continue;}
+                const auto& accessor=model.accessors[size_t(sampler.input)];
+                if(accessor.type!=TINYGLTF_TYPE_SCALAR || accessor.componentType!=TINYGLTF_COMPONENT_TYPE_FLOAT)info.valid=false;
+                for(size_t j=0;j<times.size();++j)if(!std::isfinite(times[j]) || times[j]<0 || (j && times[j]<=times[j-1]))info.valid=false;
+                info.duration=std::max(info.duration,times.back());
+            }
+            if(info.duration>7200)info.valid=false;
+            asset.clips.push_back(std::move(info));
+        }
         asset.shorelineTerrain = natural && entry.shorelineTerrain;
         asset.fitShoreline = natural && entry.fitShoreline;
         asset.terrainNodes.assign(asset.timeline.nodes.size(), entry.isTerrain);
@@ -808,7 +832,7 @@ struct GltfSceneRenderer::Impl {
         return true;
     }
     bool sampleEdits(const ProjectConfig& cfg,Asset& a,float seconds) {
-        a.timeline.sample(std::max(0.f,seconds-cfg.models[a.modelIndex].animationStart));
+        a.timeline.sample(cfg.modelClipTime(a.modelIndex,seconds,a.timeline.duration));
         auto& nodes=a.timeline.nodes;
         const bool any=std::any_of(cfg.editorNodes.begin(),cfg.editorNodes.end(),[&](const EditorNodeEdit& n){return n.model==int(a.modelIndex);});
         if(!any) {
@@ -835,10 +859,10 @@ struct GltfSceneRenderer::Impl {
     }
     bool prepareEditorBody(const ProjectConfig& cfg,const Asset& asset,int node,float seconds,glm::mat4& world,RigidBodyConfig& body) {
         const bool animated=std::any_of(cfg.editorModelTracks.begin(),cfg.editorModelTracks.end(),[&](const auto& track){return track.model==int(asset.modelIndex) && track.enabled;});
-        if(!cfg.editorPhysicsLinked && !animated)return true;
+        if(!cfg.editorPhysicsLinked && !animated && !cfg.models[asset.modelIndex].clip.overridden)return true;
         const auto& entry=cfg.models[asset.modelIndex];
         auto baseline=asset.timeline;baseline.rootTransform=entry.editorBaseTransform;
-        baseline.sample(std::max(0.f,seconds-entry.animationStart));
+        baseline.sample(cfg.modelClipTime(asset.modelIndex,seconds,baseline.duration));
         Asset edited;edited.modelIndex=asset.modelIndex;edited.timeline=asset.timeline;edited.originalActive=asset.originalActive;
         for(size_t i=0;i<edited.timeline.nodes.size();++i)edited.timeline.nodes[i].active=asset.originalActive[i];
         edited.timeline.rootTransform=cfg.editorModelTransform(asset.modelIndex,seconds);
@@ -1057,7 +1081,7 @@ struct GltfSceneRenderer::Impl {
                     if(std::count_if(asset->timeline.nodes.begin(),asset->timeline.nodes.end(),[&](const auto& n){return n.name==source.nodeName;})!=1)return fail("Ambiguous manual collider node");
                     if(!target->active)continue;
                     for(const auto& rb:cfg.rigidBodies)if(rb.nodeName==target->name && editorphysics::matches(cfg,index,rb.editorModelKey,rb.modelId))return fail("Static collider cannot follow a dynamic body; use its collision proxy");
-                    auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(std::max(0.f,seconds-entry.animationStart));
+                    auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(cfg.modelClipTime(index,seconds,baseline.duration));
                     const auto base=baseline.nodes[size_t(target-asset->timeline.nodes.begin())].world;
                     if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular manual collider source");
                     delta=target->world*glm::inverse(base);
@@ -1095,7 +1119,7 @@ struct GltfSceneRenderer::Impl {
             collider.center=(lower+upper)*.5f;
             float padding=source.padding;
             if(cfg.editorPhysicsLinked) {
-                auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(std::max(0.f,seconds-entry.animationStart));
+                auto baseline=asset->timeline;baseline.rootTransform=entry.editorBaseTransform;baseline.sample(cfg.modelClipTime(index,seconds,baseline.duration));
                 const size_t nodeIndex=size_t(target-asset->timeline.nodes.data());const auto base=baseline.nodes[nodeIndex].world;
                 if(std::fabs(glm::determinant(base))<1e-12f)return fail("Singular linked collider source");
                 padding*=editorphysics::stretch(glm::mat3(target->world*glm::inverse(base)));
@@ -2004,6 +2028,21 @@ bool GltfSceneRenderer::editorTarget(int model,int node,glm::vec3& out) const {
         }
     }
     return false;
+}
+std::string GltfSceneRenderer::editorClipCatalog(const ProjectConfig& cfg,float seconds) const {
+    using json=nlohmann::json;json result=json::array();
+    for(const auto& a:impl_->assets) {
+        json clips=json::array();for(size_t i=0;i<a.clips.size();++i){const auto& c=a.clips[i];clips.push_back({{"index",i},{"name",c.name},{"duration",c.duration},{"valid",c.valid}});}
+        const auto& m=cfg.models[a.modelIndex];const auto& c=m.clip;
+        float time=cfg.modelClipTime(a.modelIndex,seconds,a.timeline.duration);
+        if(!c.overridden && a.timeline.loop && a.timeline.duration>0)time=std::fmod(time,a.timeline.duration);
+        else time=std::min(time,a.timeline.duration);
+        const auto key=m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex<0?int(a.modelIndex):m.editorSourceIndex):"copy:"+m.editorCopyId;
+        result.push_back({{"model",a.modelIndex},{"model_key",key},{"clips",clips},{"index",c.overridden?c.index:cfg.animationIndex},{"speed",c.speed},
+            {"loop",c.overridden?c.loop:cfg.loopAnimation},{"playing",c.playing},{"from",c.from},{"until",c.overridden?c.until:-1},
+            {"start",c.overridden?c.start:m.animationStart},{"offset",c.offset},{"sample_seconds",time},{"overridden",c.overridden}});
+    }
+    return result.dump();
 }
 std::string GltfSceneRenderer::editorPhysicsCatalog(const ProjectConfig& cfg) const {
     using json=nlohmann::json;json items=json::array();size_t bodyBudget=256;

@@ -12,6 +12,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private val play: ()->Unit,private val snapshot: ()->JSONObject,
     private val camera: ()->SceneEditorSession.Camera,private val loadCamera: (SceneEditorSession.Camera)->Unit,
     private val changed: ()->Unit) : LinearLayout(context) {
+    private lateinit var clipPanel: AnimationClipPanel
     private lateinit var modelAnimation: ModelTimelinePanel
     private val keys=Spinner(context)
     private val effects=Spinner(context)
@@ -95,6 +96,8 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
             override fun onProgressChanged(bar: SeekBar,p: Int,user: Boolean){if(user){summary.text="${"%.3f".format(p*duration/10000)} s / $duration s"}}
             override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek(clock.seconds(clock.frame(bar.progress*duration/10000)))}
         })
+        clipPanel=AnimationClipPanel(context,session,duration,now,snapshot,changed)
+        addView(clipPanel)
         modelAnimation=ModelTimelinePanel(context,session,duration,fps,now,seek,changed)
         addView(modelAnimation)
         addView(TextView(context).apply {text="Camera keys • pose को Camera tab में बदलकर यहाँ add/update करें"})
@@ -164,6 +167,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     }
     fun refresh() {
         if(::modelAnimation.isInitialized)modelAnimation.refresh()
+        if(::clipPanel.isInitialized)clipPanel.refresh()
         val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
         val signature=rows.toString()
         if(signature!=keySignature) {
@@ -175,6 +179,6 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         if(effects.adapter?.count!=fx.length())effects.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until fx.length()).map {"$it. ${fx.getJSONObject(it).optString("type")}"})
         updateTime()
     }
-    fun updateTime() {if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
+    fun updateTime() {if(::clipPanel.isInitialized)clipPanel.refresh();if(!seeking){summary.text="${"%.3f".format(now())} s / $duration s • frame ${clock.frame(now())+1}/${clock.count} • $fps FPS";scrub.progress=(now()/duration*10000).toInt().coerceIn(0,10000)}}
 }
 

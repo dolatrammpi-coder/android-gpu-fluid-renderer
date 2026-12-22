@@ -2,6 +2,47 @@
 
 ## Current release
 
+Prism 2.14.0, versionCode 28 adds per-model embedded animation clip controls,
+starting from e2556719f0e90ac235cc467aad4094ba1b4bc531 (2.13.0).
+
+- Timeline discovers clip names/indices/durations for loaded models and adds
+  clip selection, speed 0.01-100, loop, source-clip trim, project start time,
+  saved Pause/Resume and Restore authored clip settings. Global preview
+  transport remains independent. Apply resets phase; Pause freezes the sampled
+  phase, Resume reanchors it at current project time.
+- Optional `animation_clips` version-1 sidecar overrides use exact stable
+  source/copy identities. Duplicate deep-copies settings; removing a copy
+  cleans only its override in the same history transaction. Undo/Redo, Discard,
+  Save Copy and reimport preserve all settings alongside root movement keys.
+- Runtime selects a clip per asset and uses one source-time mapper for preview,
+  export, edited-node sampling, baseline collider dimensions and exact physics
+  release. Imported root TRS keys still evaluate in absolute project time.
+  Rigid-body simulation takes over at detach as before; opt-in water behaviour
+  and physics material settings remain authored.
+- Unmodified models retain global animation_index/loop_animation and existing
+  animation-start semantics. Explicit overrides validate clip indices, trim
+  against actual selected duration and playback fields; missing clips fail
+  explicitly. Catalogs expose up to 256 clips per model; stable identity guards
+  prevent an old snapshot assigning another copy's clip list after removal.
+
+Validation: Android Kotlin compilation, host C++ syntax checks for renderer/
+configuration and `git diff --check` pass. This is not an Android NDK/APK link.
+No tests or rendered/runtime checks were run for this feature upgrade under
+the standing user instruction. The 2.12.1 native
+suite pass predates these changes. Phone clip selection, skin/morph motion,
+trim/loop/pause, saved-copy round trips, physics handoff and export need review.
+
+The app controls animations already embedded in GLB/glTF; it does not generate
+Walk/Run/Idle, retarget rigs, blend/crossfade clips, edit bones or add IK. One
+active clip is selected per model. Trim durations/start/playhead are bounded to
+7200 seconds; positive speed only. Non-loop clips hold their final pose; loop
+wraps within trim and before-start samples hold the initial trimmed phase.
+Clip Pause is a saved freeze across the project; it is not an event track of
+multiple play/pause intervals. The existing editor layout is retained. No new
+user project, GLB, ZIP or phone test folder is delivered.
+
+## Previous release, 2.13.0
+
 Prism 2.13.0, versionCode 27 adds whole-model transform animation authoring,
 starting from 2515419c701592ffba497d9930ecce100cd20e38 (2.12.1).
 

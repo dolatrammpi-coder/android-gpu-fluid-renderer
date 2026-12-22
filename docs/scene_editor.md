@@ -1,4 +1,4 @@
-# Prism 2.13 integrated scene editor
+# Prism 2.14 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -45,6 +45,59 @@ optional editor_tools metadata. This is a project-wide shared tool pivot, not a
 change to the authored GLB origin. Saving settings is undoable and Save Copy
 preserves them. The native renderer ignores this UI metadata; final transforms
 continue to use existing offset TRS.
+
+## Embedded animation clips (2.14)
+
+Choose Objects → Whole model, then Timeline → Animation clips. The model must
+be loaded at the current preview time to discover its GLB/glTF animation names
+and durations. Models without embedded animations show No embedded animation
+clips. The app does not create walking or other body motions from a static mesh.
+
+Choose a clip, speed (0.01-100), source trim From/Until seconds, Loop and Timeline
+start seconds. Until=-1 means the selected clip's full duration. Trim = full clip
+fills 0/-1. Clip start = now fills the current project time. Apply clip settings
+resets source phase to trim start and persists this model's selection. Before
+start it holds the first trimmed pose; after the trimmed duration it either
+holds the final pose or loops inside the trimmed interval. Nonzero speed never
+changes root keyframe timing: the existing root Position/Rotation/Scale track
+can move a character while its selected body animation plays.
+
+Read saved clip restores fields from saved settings. Pause saved clip here
+computes the current source phase and saves a frozen pose for this model. Resume
+saved clip now reanchors that phase at the current project time. Timeline's
+existing ▶/Pause controls preview transport; Resume does not start global
+transport. Clip Pause is a persistent freeze, not multiple scheduled pause
+intervals. Apply restarts the configured clip phase, clearing a paused offset.
+No setting is saved merely by changing a field/spinner; press Apply.
+
+Restore authored clip settings removes only this model's clip override and uses
+the project's original global animation index/loop and model animation-start
+setting. It preserves root keys, nodes, physics links and other edits. Model
+duplication deep-copies its clip settings independently. Removing an editor copy
+removes its clip override atomically with that copy. All changes participate in
+shared Undo/Redo, session Discard and Save Copy/reimport. No source GLB rewrite
+or replacement project is needed.
+
+Metadata: `animation_clips:[{model_key,index,speed,loop,from,until,start,playing,
+offset}]` in scene_edits.json version 1. Indices are zero-based, at most 256
+listed clips/model and 1024 model overrides. Trim/start/offset are bounded to
+7200 seconds; invalid/non-increasing trim or missing clips fail explicitly.
+Zero-duration clips can hold their pose with full-duration trim. Clip discovery
+checks input timing; full channel/output compatibility is checked when loaded.
+Older apps ignore these overrides and may render different motion.
+
+Preview/export and linked-physics handoff use the same per-model source clock.
+Bodies inherit their chosen clip's edited pose at detach, then run simulation
+rather than continuing that clip's transform for the detached subtree. Root
+keys, clip start and model visibility windows remain independent. Changing a
+clip can change selected body names/poses in the authored animation but does
+not change physics opt-ins/material settings. Existing static-node collider
+restrictions for animated GLBs remain. This is clip playback control, not clip
+blending/crossfades, retargeting, skeletal pose editing or IK.
+
+2.14 verification is compile-only under the standing no-tests instruction:
+Android Kotlin and host C++ syntax with diff review. Phone animation/trim/loop,
+history/copy, physics release and MediaCodec export require on-device review.
 
 ## Model animation tracks (2.13)
 

@@ -538,6 +538,23 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             else r.fail("Physics link index is outside source configuration");
         }}
     }
+    const auto& clips=member(doc,"animation_clips");
+    if(!clips.is_null()) {
+        if(!clips.is_array() || clips.size()>1024)r.fail("Invalid animation clip overrides");
+        else {std::unordered_set<std::string> seen;for(const auto& row:clips) {
+            if(!r.object(row,"Model animation clip",true))continue;
+            const auto key=r.text(row,"model_key");int target=-1;
+            for(size_t i=0;i<edited.size();++i){const auto& m=edited[i];if(key==(m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId))target=int(i);}
+            if(target<0 || !seen.insert(key).second){r.fail("Missing or duplicate animation clip model");continue;}
+            auto& c=edited[size_t(target)].clip;c.overridden=true;c.index=r.integer(row,"index",0);
+            c.speed=r.number(row,"speed",1);c.from=r.number(row,"from",0);c.until=r.number(row,"until",-1);
+            c.start=r.number(row,"start",0);c.offset=r.number(row,"offset",0);
+            c.loop=r.boolean(row,"loop",false);c.playing=r.boolean(row,"playing",true);
+            if(c.index<0 || c.index>=256 || c.speed<.01f || c.speed>100 || c.from<0 || c.from>7200 ||
+                (c.until!=-1 && (c.until<=c.from || c.until>7200)) || c.start<0 || c.start>cfg.durationSec || c.offset<0 || c.offset>7200)
+                r.fail("Invalid clip index, speed, trim, start or playhead");
+        }}
+    }
     const auto& tracks=member(doc,"model_tracks");
     if(!tracks.is_null()) {
         if(!tracks.is_array() || tracks.size()>128)r.fail("Editor supports at most 128 model tracks");
@@ -954,6 +971,15 @@ float editorCurve(const EditorTransformKey& destination,float value) {
     float lo=0,hi=1;for(int i=0;i<24;i++){const float mid=(lo+hi)*.5f;if(cubic(mid,p.x,p.z)<value)lo=mid;else hi=mid;}
     return cubic((lo+hi)*.5f,p.y,p.w);
 }
+}
+float ProjectConfig::modelClipTime(size_t model,float seconds,float clipDuration) const {
+    if(model>=models.size())return std::max(0.f,seconds);
+    const auto& m=models[model];const auto& c=m.clip;
+    if(!c.overridden)return std::max(0.f,seconds-m.animationStart);
+    const double end=c.until<0?clipDuration:c.until,span=std::max(0.0,end-c.from);
+    double elapsed=c.offset+(c.playing?std::max(0.0,double(seconds)-c.start)*c.speed:0.0);
+    if(c.loop && span>0)elapsed=std::fmod(elapsed,span);else elapsed=std::min(elapsed,span);
+    return float(c.from+elapsed);
 }
 glm::mat4 ProjectConfig::editorModelDelta(size_t model,float seconds) const {
     if(model>=models.size())return glm::mat4(1);

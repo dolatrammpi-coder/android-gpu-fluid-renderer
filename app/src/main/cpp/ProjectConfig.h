@@ -33,7 +33,13 @@ struct EmitterKeyframe {
     float flowScale = 1.0f;
 };
 
+struct ModelClipSettings {
+    bool overridden=false,loop=false,playing=true;
+    int index=0;
+    float speed=1,from=0,until=-1,start=0,offset=0;
+};
 struct ModelEntry {
+    ModelClipSettings clip;
     std::string id;
     std::string path;
     bool isTerrain = false;
@@ -175,6 +181,7 @@ struct ProjectConfig {
     std::vector<EditorNodeEdit> editorNodes;
     std::vector<EditorModelTrack> editorModelTracks;
     glm::mat4 editorModelTransform(size_t model,float seconds) const;
+    float modelClipTime(size_t model,float seconds,float clipDuration) const;
     glm::mat4 editorModelDelta(size_t model,float seconds) const;
     std::vector<CameraKeyframe> editorCameraKeys;
     int editorFollowModel=-1,editorFollowNode=-1;

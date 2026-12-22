@@ -117,7 +117,10 @@ struct WaterCurrentConfig {
     glm::vec3 velocity() const { return direction * speed; }
 };
 
+struct VfxKey { float time=0,size=.1f,intensity=1; glm::vec4 color{1};glm::vec3 velocity{0}; };
 struct ParticleEmitterConfig {
+    std::string modelKey,nodeName;int node=-1;glm::vec3 localOffset{0},localRotation{0};
+    std::vector<VfxKey> keys;
     std::string editorKey,editorName;
     bool editorEnabled=true,editorRemoved=false,editorStableSeed=false;
     uint32_t editorSeed=0;

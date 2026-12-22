@@ -1,4 +1,7 @@
-# VFX Emitter Editor — Prism 2.17.0 (31)
+# VFX Emitter Editor — introduced in Prism 2.17.0 (31)
+
+Prism 2.18 adds optional [animation and attachment](vfx_motion.md); the world-space
+description below applies to emitters without these optional fields.
 
 Open Scene Editor → VFX; swipe the tab strip on a narrow phone. The editor uses
 the existing deterministic GLES point-particle renderer in preview and export.

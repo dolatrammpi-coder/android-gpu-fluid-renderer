@@ -213,6 +213,10 @@ class SceneEditorSession(val root: File) {
         val extras=JSONObject()
         for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks","animation_clips","clip_sequences","lighting","vfx"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
+        extras.optJSONObject("vfx")?.optJSONArray("emitters")?.let {rows->
+            val identities=entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet()
+            for(i in 0 until rows.length())rows.getJSONObject(i).optJSONObject("attachment")?.let {require(it.getString("model_key") in identities) {"Detach VFX before removing its linked model"}}
+        }
         ClipSequences.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         AnimationClips.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         ModelAnimation.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())

@@ -35,6 +35,13 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
     private val size=number("Particle size • 0.001–1000")
     private val lifetime=number("Particle lifetime • 0.1–7200 seconds")
     private val ambient=number("Ambient forest pollen • integer 0–256")
+    private var motion=JSONObject()
+    private val offset=vectorFields("Local attachment offset",3)
+    private val rotation=vectorFields("Local attachment rotation degrees",3)
+    private val keyTime=number("VFX key time • project seconds")
+    private val intensity=number("Key emission intensity • 0–1")
+    private val keyList=Spinner(context)
+    private val motionStatus=TextView(context)
     private var catalog=emptyList<JSONObject>()
     private var key: String?=null
     private var removed=false
@@ -65,6 +72,8 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
             .put("position",arr(pos)).put("emitter_velocity",arr(emitterVelocity)).put("velocity",arr(velocity)).put("color",arr(color))
             .put("start_time",a).put("end_time",b).put("count",num(count)).put("spread",num(spread)).put("gravity",num(gravity))
             .put("drag",num(drag)).put("floor_y",num(floor)).put("size",num(size)).put("lifetime",num(lifetime))
+        motion.optJSONObject("attachment")?.let {a->value.put("attachment",JSONObject(a.toString()).put("offset",arr(offset)).put("rotation_deg",arr(rotation)))}
+        motion.optJSONArray("keys")?.let {keys->for(i in 0 until keys.length())require(keys.getJSONObject(i).getDouble("time")<=duration) {"VFX key is outside project duration"};value.put("keys",keys)}
         VfxEditor.validate(JSONObject().put("vfx",JSONObject().put("emitters",JSONArray().put(value))))
         return value
     }
@@ -79,6 +88,11 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
     private fun fill(value: JSONObject?,isRemoved: Boolean=false) {
         cancelPending();filling=true;key=value?.getString("key");removed=isRemoved
         val e=value ?: VfxEditor.preset("dust",0.0,duration)
+        motion=JSONObject();e.optJSONObject("attachment")?.let {motion.put("attachment",JSONObject(it.toString()))};e.optJSONArray("keys")?.let {motion.put("keys",org.json.JSONArray(it.toString()))}
+        val link=motion.optJSONObject("attachment")
+        offset.forEachIndexed {i,f->f.setText((link?.getJSONArray("offset")?.getDouble(i) ?: 0.0).toString())}
+        rotation.forEachIndexed {i,f->f.setText((link?.getJSONArray("rotation_deg")?.getDouble(i) ?: 0.0).toString())}
+        keyTime.setText(now().toString());intensity.setText("1");refreshMotion()
         name.setText(e.optString("name",e.getString("type")));shownType=VfxEditor.types.indexOf(e.getString("type"));type.setSelection(shownType)
         enabled.isChecked=e.getBoolean("enabled")
         for((fields,field) in listOf(pos to "position",emitterVelocity to "emitter_velocity",velocity to "velocity",color to "color"))fields.forEachIndexed {i,f->f.setText(e.getJSONArray(field).getDouble(i).toString())}
@@ -91,7 +105,7 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
     private fun mutate(block: ()->Unit){clean();cancelPending();block();changed();refresh()}
     init {
         orientation=VERTICAL
-        label("VFX Emitter Editor • world-space point particles. Smoke / dust / sparks / embers / pollen; no volumetric fire/smoke or automatic model attachment.")
+        label("VFX Emitter Editor • world-space point particles. Smoke / dust / sparks / embers / pollen; optional model/mesh links and animation keys; point sprites.")
         addView(status);addView(feedback);addView(picker)
         label("Create preset draft → edit fields → Preview / Play → Apply emitter → Save Copy")
         VfxEditor.types.chunked(3).forEach {types->row(*types.map {kind->action("New $kind") {clean();requireReady();fill(VfxEditor.preset(kind,now(),duration));picker.setSelection(-1);edited()}}.toTypedArray())}
@@ -102,6 +116,34 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
             val target=(0 until nodes.length()).map {nodes.getJSONObject(it)}.firstOrNull {it.optBoolean("active") && it.getInt("model")==session.selected && (session.selectedNode<0 || it.getInt("node")==session.selectedNode)} ?: error("Selected mesh is not loaded")
             fillPosition(target.getJSONArray("center"))
         })
+        label("Model / mesh attachment • the entire particle system follows the evaluated frame, including existing particles. World gravity/floor still apply. This is not a world-space exhaust trail.")
+        addView(motionStatus)
+        row(action("Link selected model / mesh") {
+            require(key!=null && !removed);requireReady()
+            motion.put("attachment",JSONObject().put("model_key",session.modelKey(session.selected)).put("node",session.selectedNode).put("name",session.selectedNodeName)
+                .put("offset",JSONArray(listOf(0,0,0))).put("rotation_deg",JSONArray(listOf(0,0,0))))
+            offset.forEach {it.setText("0")};rotation.forEach {it.setText("0")};refreshMotion();edited()
+        },action("Detach to world fields") {motion.remove("attachment");refreshMotion();edited()})
+        vector("Local offset XYZ • attached origin (world Position is ignored)",offset);vector("Local rotation XYZ • degrees",rotation)
+        label("VFX animation keys • linear interpolation, endpoint hold. Color/size at current time; velocity/intensity at birth. Intensity deterministically thins Count (0–1). Base fields supply values when no keys exist.")
+        addView(keyList);row(keyTime,intensity)
+        row(action("Add / update VFX key") {
+            val value=read();val time=num(keyTime);require(time>=0 && time<=duration)
+            val strength=num(intensity);require(strength in 0.0..1.0)
+            val keys=motion.optJSONArray("keys") ?: JSONArray()
+            val next=(0 until keys.length()).map {keys.getJSONObject(it)}.filter {it.getDouble("time").toFloat()!=time.toFloat()}.toMutableList()
+            next.add(JSONObject().put("time",time).put("intensity",strength).put("size",value.getDouble("size")).put("color",value.getJSONArray("color")).put("velocity",value.getJSONArray("velocity")))
+            val candidate=JSONObject(value.toString()).put("keys",JSONArray(next.sortedBy {it.getDouble("time")}));VfxMotion.validate(candidate)
+            motion.put("keys",candidate.getJSONArray("keys"));refreshMotion();edited()
+        },action("Read selected VFX key") {
+            val k=motion.getJSONArray("keys").getJSONObject(keyList.selectedItemPosition)
+            keyTime.setText(k.getDouble("time").toString());intensity.setText(k.getDouble("intensity").toString());size.setText(k.getDouble("size").toString())
+            color.forEachIndexed {i,f->f.setText(k.getJSONArray("color").getDouble(i).toString())};velocity.forEachIndexed {i,f->f.setText(k.getJSONArray("velocity").getDouble(i).toString())}
+        })
+        row(action("Delete selected VFX key") {
+            val rows=motion.getJSONArray("keys");require(keyList.selectedItemPosition>=0)
+            motion.put("keys",JSONArray((0 until rows.length()).filter {it!=keyList.selectedItemPosition}.map {rows.getJSONObject(it)}));refreshMotion();edited()
+        },action("Clear VFX keys") {motion.remove("keys");refreshMotion();edited()})
         vector("Initial particle velocity XYZ",velocity);vector("Linear/HDR RGB + alpha",color)
         row(start,end);row(count,spread);row(size,lifetime);row(gravity,drag,floor)
         label("Count is a total deterministic particle budget across the emission window, not particles/second. End stops births; surviving particles can fade until End + Lifetime. Disabled hides the entire effect.")
@@ -121,13 +163,13 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
         addView(ambient)
         row(action("Apply ambient pollen") {require(!emitterDirty) {"Apply or cancel emitter fields first"};requireReady();session.setAmbientVfx(ambientValue());changed();refresh()},action("Restore authored ambient pollen") {require(!emitterDirty) {"Apply or cancel emitter fields first"};session.setAmbientVfx(null);changed();refresh()})
         addView(action("Restore ALL authored VFX") {mutate {session.restoreAllVfx()}})
-        label("Apply is one shared Undo step, including a changed ambient count. Source removal keeps a disabled editor tombstone; source JSON/files stay intact. Copies use stable IDs/seeds. Seek with saved state, then Preview again to inspect another time. Camera/lighting/model/physics edits remain separate.")
+        label("Apply is one shared Undo step, including a changed ambient count. Source removal keeps a disabled editor tombstone; source JSON/files stay intact. Copies use stable IDs/seeds. Seek with saved state, then Preview again to inspect another time. Model/mesh links and animation keys save with the emitter.")
         val watcher=object: TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
             override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int){edited()}
             override fun afterTextChanged(s: Editable?) {}
         }
-        (emitterFields+name).forEach {it.addTextChangedListener(watcher)}
+        (emitterFields+offset+rotation+name).forEach {it.addTextChangedListener(watcher)}
         ambient.addTextChangedListener(object: TextWatcher {
             override fun beforeTextChanged(s: CharSequence?,start: Int,count: Int,after: Int) {}
             override fun onTextChanged(s: CharSequence?,start: Int,before: Int,count: Int){edited(true)}
@@ -148,6 +190,11 @@ class VfxEmitterPanel(context: Context,private val session: SceneEditorSession,
         }
         auto.setOnCheckedChangeListener {_,value->cancelPending();if(value && (emitterDirty || ambientDirty))edited()}
         refresh()
+    }
+    private fun refreshMotion() {
+        val a=motion.optJSONObject("attachment");motionStatus.text=if(a==null)"World-space emitter" else "Linked: ${a.getString("model_key")} / node ${a.getInt("node")} ${a.getString("name")}"
+        val keys=motion.optJSONArray("keys") ?: JSONArray()
+        keyList.adapter=ArrayAdapter(context,android.R.layout.simple_spinner_dropdown_item,(0 until keys.length()).map {"${keys.getJSONObject(it).getDouble("time")}s • linear"})
     }
     private fun fillPosition(value: JSONArray){require(value.length()==3);pos.forEachIndexed {i,f->f.setText(value.getDouble(i).toString())}}
     fun refresh() {

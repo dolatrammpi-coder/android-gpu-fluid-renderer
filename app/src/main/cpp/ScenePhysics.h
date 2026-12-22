@@ -395,7 +395,8 @@ void main() {
 
     // Deterministic particle evaluation & rendering (ambient forest pollen + project VFX emitters)
     void renderParticles(const ProjectConfig& cfg, float timeSec, const glm::mat4& view,
-                         const glm::mat4& projection, const glm::vec3& cameraPos) {
+                         const glm::mat4& projection, const glm::vec3& cameraPos,
+                         const std::function<bool(const ParticleEmitterConfig&,glm::mat4&)>& attachment = {}) {
         if (!particleProg_ || !particleVao_) return;
         const int pollenN = std::clamp(cfg.ambientPollenCount, 0, 256);
         if (pollenN == 0 && cfg.particleEmitters.empty()) return;
@@ -436,6 +437,21 @@ void main() {
         for (size_t eIdx = 0; eIdx < cfg.particleEmitters.size(); ++eIdx) {
             const auto& em = cfg.particleEmitters[eIdx];
             if(em.count<=0 || !em.editorEnabled || em.editorRemoved)continue; // Retain source slots and stable copy seeds.
+            glm::mat4 frame(1);
+            if(!em.modelKey.empty() && (!attachment || !attachment(em,frame)))continue;
+            const glm::mat4 rotation=glm::mat4_cast(glm::quat(glm::radians(em.localRotation)));
+            const glm::mat4 local=frame*glm::translate(glm::mat4(1),em.localOffset)*rotation;
+            const auto animate=[&](float t) {
+                VfxKey value;value.size=em.size;value.color=em.color;value.velocity=em.velocity;
+                if(em.keys.empty())return value;
+                if(t<=em.keys.front().time)return em.keys.front();
+                for(size_t k=1;k<em.keys.size();++k)if(t<em.keys[k].time) {
+                    const auto& a=em.keys[k-1];const auto& b=em.keys[k];const float f=(t-a.time)/(b.time-a.time);
+                    value.size=glm::mix(a.size,b.size,f);value.color=glm::mix(a.color,b.color,f);value.velocity=glm::mix(a.velocity,b.velocity,f);value.intensity=glm::mix(a.intensity,b.intensity,f);return value;
+                }
+                return em.keys.back();
+            };
+            const auto visual=animate(timeSec);
             const float life = std::max(em.lifetime, 0.1f);
             if (timeSec < em.startTime || timeSec > em.endTime + life) continue;
             const int count = std::clamp(em.count, 1, 640);
@@ -457,10 +473,12 @@ void main() {
                     hash01(seed + 13u) * 2.0f - 1.0f,
                     hash01(seed + 29u) * 2.0f - 1.0f
                 );
-                const glm::vec3 v0 = em.velocity + randDir * em.spread;
+                const auto birth=animate(spawnT);
+                if(birth.intensity<=0 || (birth.intensity<1 && hash01(seed+101u)>=birth.intensity))continue;
+                const glm::vec3 v0 = glm::vec3(local*glm::vec4(birth.velocity + randDir * em.spread,0));
                 const float drag = std::max(em.drag, 0.0f);
                 const float dragFactor = drag > 1e-3f ? (1.0f - std::exp(-drag * age)) / drag : age;
-                const glm::vec3 origin = em.position + em.emitterVelocity * (spawnT - em.startTime);
+                const glm::vec3 origin = glm::vec3(local*glm::vec4((em.modelKey.empty()?em.position:glm::vec3(0)) + em.emitterVelocity * (spawnT - em.startTime),1));
                 glm::vec3 pos = origin + v0 * dragFactor;
                 if (isSmoke) {
                     // Gentle organic billowing curl in world space
@@ -473,14 +491,14 @@ void main() {
 
                 const float fadeIn = std::clamp(normAge * (isSmoke ? 7.0f : 5.0f), 0.0f, 1.0f);
                 const float fadeOut = 1.0f - normAge;
-                const float alpha = em.color.a * fadeIn * (isSmoke ? std::pow(fadeOut, 1.25f) : (fadeOut * fadeOut));
+                const float alpha = visual.color.a * fadeIn * (isSmoke ? std::pow(fadeOut, 1.25f) : (fadeOut * fadeOut));
                 const float size = isSmoke
-                    ? em.size * (0.55f + 1.95f * std::pow(normAge, 0.75f))
-                    : em.size * (0.7f + 0.9f * normAge);
+                    ? visual.size * (0.55f + 1.95f * std::pow(normAge, 0.75f))
+                    : visual.size * (0.7f + 0.9f * normAge);
                 particles_.push_back(ParticleVertex{
                     pos,
                     size,
-                    glm::vec4(em.color.r, em.color.g, em.color.b, alpha)
+                    glm::vec4(glm::vec3(visual.color), alpha)
                 });
             }
         }

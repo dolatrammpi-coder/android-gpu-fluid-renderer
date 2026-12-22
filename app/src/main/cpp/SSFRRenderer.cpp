@@ -170,10 +170,13 @@ bool SSFRRenderer::renderFrame(const ProjectConfig& cfg, FluidEngine& fluid, Glt
         for(size_t i=0;i<cfg.models.size();++i){const auto& m=cfg.models[i];models.push_back({{"index",i},{"from",m.visibleFrom},{"until",m.visibleUntil},{"animation_start",m.animationStart}});}
         const auto emitterJson=[](const ParticleEmitterConfig& e) {
             auto v=[](glm::vec3 value){return json::array({value.x,value.y,value.z});};
-            return json({{"key",e.editorKey},{"name",e.editorName},{"type",e.type},{"enabled",e.editorEnabled},{"position",v(e.position)},
+            json value=json({{"key",e.editorKey},{"name",e.editorName},{"type",e.type},{"enabled",e.editorEnabled},{"position",v(e.position)},
                 {"emitter_velocity",v(e.emitterVelocity)},{"velocity",v(e.velocity)},{"start_time",e.startTime},{"end_time",e.endTime},
                 {"count",std::clamp(e.editorConfiguredCount>=0?e.editorConfiguredCount:e.count,0,640)},{"spread",e.spread},{"gravity",e.gravity},{"drag",e.drag},{"floor_y",e.floorY},
                 {"color",json::array({e.color.r,e.color.g,e.color.b,e.color.a})},{"size",e.size},{"lifetime",e.lifetime}});
+            if(!e.modelKey.empty())value["attachment"]={{"model_key",e.modelKey},{"node",e.node},{"name",e.nodeName},{"offset",v(e.localOffset)},{"rotation_deg",v(e.localRotation)}};
+            if(!e.keys.empty()){value["keys"]=json::array();for(const auto& k:e.keys)value["keys"].push_back({{"time",k.time},{"size",k.size},{"intensity",k.intensity},{"color",json::array({k.color.r,k.color.g,k.color.b,k.color.a})},{"velocity",v(k.velocity)}});}
+            return value;
         };
         json vfxEmitters=json::array();size_t sourceBudget=768;
         for(size_t i=0;i<cfg.particleEmitters.size();++i) {

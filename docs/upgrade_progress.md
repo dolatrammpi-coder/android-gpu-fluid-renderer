@@ -2,6 +2,36 @@
 
 ## Current release
 
+Prism 2.18.0, versionCode 32 adds VFX Animation & Model Linking, starting
+from 4c7bb163141c7aea78b89a92976f9199c4ee2ba3 (2.17.0).
+
+- VFX links a saved or draft emitter to the current Objects model/mesh using
+  stable model identity and node index/name. Local offset and Euler rotation
+  set origin/direction. Mesh attachment uses evaluated node matrices including
+  animation, model tracks and physics; model mode uses the model root transform.
+- The attached particle system follows the current frame as a whole, including
+  existing particles. World Position is ignored while linked; Detach returns to
+  world Position fields. Gravity/floor remain world-space and sprite size stays
+  in world units. Hidden/unloaded or changed node identities suppress the system.
+  This is local-system following, not detached world-space exhaust trails.
+- Project-time keys in VFX add/update, list/read, delete and clear color RGBA,
+  size, initial velocity and emission intensity. Interpolation is linear with
+  endpoint hold; 128 keys/emitter. Color/size evaluate at current time, initial
+  velocity/intensity at birth. Intensity 0–1 deterministically thins the total
+  particle budget without changing other particle seeds or lifetimes.
+- Preview/Play, Apply, shared Undo/Redo/Discard, Duplicate and Save Copy preserve
+  attachment and animation. Timing-only restore preserves both. Full authored
+  restore removes both. Removing a linked model copy is blocked until its VFX
+  is detached, preventing dangling references. Model copies do not implicitly
+  duplicate scene-wide emitters. No source GLB is changed.
+
+Validation uses Android Kotlin compilation, host C++ syntax compilation and
+`git diff --check`. No tests or rendered-frame checks were run, as requested.
+This is not an APK/NDK link. Phone animation/link UI, appearance, saved history,
+copy/reimport and MP4 export remain pending. See vfx_motion.md for semantics.
+
+## Previous release, 2.17.0
+
 Prism 2.17.0, versionCode 31 adds the VFX Emitter Editor bundle, starting
 from 73fe29956d3305f33a0e0ab8143073d421ec4610 (2.16.0).
 

@@ -733,6 +733,29 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
                         glm::any(glm::lessThan(c.color,glm::vec4(0))) || glm::any(glm::greaterThan(glm::vec3(c.color),glm::vec3(1e6f))) || c.color.a>1)
                         r.fail("Invalid VFX emitter parameters");
                     if(!member(row,"color").is_array() || member(row,"color").size()!=4)r.fail("Editor VFX color must be RGBA");
+                    const auto& link=member(row,"attachment");
+                    if(!link.is_null() && r.object(link,"VFX attachment",true)) {
+                        for(const char* field:{"model_key","node","name","offset","rotation_deg"})if(member(link,field).is_null())r.fail("Incomplete VFX attachment");
+                        c.modelKey=r.text(link,"model_key");c.node=r.integer(link,"node",-1);c.nodeName=r.text(link,"name");
+                        bool found=false;for(const auto& m:edited)if(c.modelKey==(m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId))found=true;
+                        c.localOffset=r.vec3(link,"offset",glm::vec3(0));c.localRotation=r.vec3(link,"rotation_deg",glm::vec3(0));
+                        if(!found || c.node< -1 || c.node>1000000 || c.nodeName.size()>16384 ||
+                            glm::any(glm::greaterThan(glm::abs(c.localOffset),glm::vec3(1e6f))) || glm::any(glm::greaterThan(glm::abs(c.localRotation),glm::vec3(1e6f))))r.fail("Invalid VFX attachment");
+                    }
+                    const auto& keys=member(row,"keys");
+                    if(!keys.is_null()) {
+                        if(!keys.is_array() || keys.size()>128)r.fail("At most 128 VFX keys per emitter");
+                        else {float previous=-1;for(const auto& key:keys) {
+                            if(!r.object(key,"VFX key",true))continue;
+                            for(const char* field:{"time","size","intensity","color","velocity"})if(member(key,field).is_null())r.fail("Incomplete VFX key");
+                            VfxKey k;k.time=r.number(key,"time",0);k.size=r.number(key,"size",c.size);k.intensity=r.number(key,"intensity",1);k.velocity=r.vec3(key,"velocity",c.velocity);
+                            float color[4];if(r.values(member(key,"color"),"VFX key color",color,4))k.color={color[0],color[1],color[2],color[3]};
+                            if(k.time<=previous || k.time<0 || k.time>cfg.durationSec || k.size<.001f || k.size>1000 || k.intensity<0 || k.intensity>1 ||
+                                glm::any(glm::greaterThan(glm::abs(k.velocity),glm::vec3(10000))) || glm::any(glm::lessThan(k.color,glm::vec4(0))) ||
+                                glm::any(glm::greaterThan(glm::vec3(k.color),glm::vec3(1e6f))) || k.color.a>1)r.fail("Invalid VFX animation key");
+                            previous=k.time;c.keys.push_back(k);
+                        }}
+                    }
                     if(r.boolean(row,"use_authored_timing",false)) {
                         if(source==sources.end()){r.fail("Created VFX has no authored timing");continue;}
                         const auto& original=cfg.authoredParticleEmitters[source->second];c.startTime=original.startTime;c.endTime=original.endTime;c.editorEnabled=original.count>0;

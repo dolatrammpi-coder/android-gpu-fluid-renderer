@@ -2042,7 +2042,17 @@ void main() {
         glBindVertexArray(0);
         glDepthMask(GL_TRUE); glDisable(GL_BLEND); glDisable(GL_CULL_FACE); glFrontFace(GL_CCW);
         if (transparent) {
-            physics.renderParticles(cfg, lastTimeSec, view, projection, camera);
+            physics.renderParticles(cfg, lastTimeSec, view, projection, camera,[&](const ParticleEmitterConfig& e,glm::mat4& frame) {
+                for(const auto& asset:assets) {
+                    const auto& m=cfg.models[asset.modelIndex];const auto key=m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId;
+                    if(key!=e.modelKey)continue;
+                    if(e.node<0){frame=asset.timeline.rootTransform;return true;}
+                    if(size_t(e.node)>=asset.timeline.nodes.size())return false;
+                    const auto& node=asset.timeline.nodes[size_t(e.node)];
+                    if(node.name!=e.nodeName || !node.active)return false;frame=node.world;return true;
+                }
+                return false;
+            });
             renderWaterSplashes(cfg, view, projection, camera);
         }
     }

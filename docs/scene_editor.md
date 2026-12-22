@@ -1,8 +1,19 @@
-# Prism 2.17 integrated scene editor
+# Prism 2.18 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera, Timeline, Lighting and VFX
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
 continues on the phone GPU. No source GLB or original phone folder is rewritten.
+
+## VFX animation and linking (2.18)
+
+In Objects choose a model or mesh, then VFX → Link selected model / mesh.
+Set local offset/rotation and Preview/Apply. Attached particle systems, including
+existing particles, follow the current evaluated frame. World Position resumes
+on Detach. VFX project-time keys author color, size, birth velocity and intensity;
+use Timeline/Preview Go for the playhead, or enter key seconds directly.
+Read key fills fields; Add/update captures them; Delete/Clear removes keys.
+Apply saves the complete emitter including its keys/link as one shared Undo.
+See [vfx_motion.md](vfx_motion.md) for exact behavior and device-check limits.
 
 ## VFX emitters (2.17)
 

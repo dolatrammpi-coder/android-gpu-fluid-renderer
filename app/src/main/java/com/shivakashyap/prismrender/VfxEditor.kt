@@ -22,6 +22,7 @@ object VfxEditor {
             if(e.has("removed"))require(e.get("removed") is Boolean)
             if(e.optBoolean("removed",false)){require(source!=null);continue}
             require(e.getString("type") in types && e.optString("name","").toByteArray(Charsets.UTF_8).size<=120)
+            VfxMotion.validate(e)
             require(e.get("enabled") is Boolean)
             if(e.has("use_authored_timing")){require(e.get("use_authored_timing") is Boolean);if(e.getBoolean("use_authored_timing"))require(source!=null)}
             fun num(key: String,lo: Double,hi: Double): Double {

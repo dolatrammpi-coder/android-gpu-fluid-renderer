@@ -2,6 +2,51 @@
 
 ## Current release
 
+Prism 2.13.0, versionCode 27 adds whole-model transform animation authoring,
+starting from 2515419c701592ffba497d9930ecce100cd20e38 (2.12.1).
+
+- Timeline adds position/rotation/scale key fields, saved-offset capture,
+  Add/Update/Delete, key navigation, collision-safe Move/Copy, track Enable/Mute
+  and Remove. Keys use stable exact source/copy identities. Model duplication
+  deep-copies its track; removing a copy cleans its track atomically.
+- Smooth, Linear, Cut and bounded custom cubic Bezier interpolation apply INTO
+  the destination key. A normalized time/progress curve shows the chosen easing
+  and Bezier handles; X1/Y1/X2/Y2 are editable numbers in 0-1. Translation/scale
+  interpolate continuously; rotation uses normalized shortest-path quaternion
+  interpolation. First/last poses hold outside the keyed interval.
+- Enabled keys replace the model's static editor offsets around the imported
+  model origin. Mute/Remove restores static offsets. Whole-model single/group
+  transform commits/drafts on an enabled track are blocked explicitly; edit
+  Timeline keys or mute first. Static node offsets can still be applied above
+  the evaluated model root. Existing scene layout and status behaviour remain.
+- Optional version-1 `model_tracks` sidecar metadata persists through Save Copy,
+  reimport, Undo/Redo and Discard, with existing atomic persistence/rollback.
+  Native/Kotlin validation bounds identities, timestamps, TRS, Bezier controls,
+  128 tracks, 512 keys per track, 4096 total keys and the existing 4 MiB sidecar.
+- Preview and export evaluate the same absolute-time root sampler. Linked
+  manual static colliders follow evaluated model motion; node-bound colliders
+  use evaluated geometry. Body release samples the exact keyed handoff pose;
+  linked mode also derives dimensions there. Released bodies then remain under
+  simulation. Unrelated actor motion avoids rebuilding shoreline fitting.
+
+Validation: Android Kotlin compilation, host C++ syntax checks for the renderer/
+configuration paths and `git diff --check` pass. This is not an Android NDK/APK
+link. Per the standing no-tests instruction for feature upgrades, no JVM/native/
+GLES/render tests were run for this release.
+The 2.12.1 test-pass results below are historical and do not validate this new
+track implementation. Phone key editing/playback, saved-track round trips,
+linked collision/release behaviour and MediaCodec export require device review.
+
+This is whole-model offset animation, including skinned model roots and embedded
+cameras where applicable; it does not add bone/IK, arbitrary node animation,
+clip blending/retargeting, multi-turn rotations, per-axis curve channels, camera
+Bezier/path editing or audio/VFX creation tracks. Existing body TRS/proxy limits
+remain. Source GLBs, authored animation, camera tracks, gravity/density and water
+opt-ins stay intact. Existing projects require no replacement files. No new user
+scene, GLB, ZIP or phone test folder is delivered.
+
+## Previous release, 2.12.1
+
 Prism 2.12.1, versionCode 26 fixes the legacy unscoped rigid-body regression
 introduced in 2.12.0 (883019d6670477419989d2b6e7f9ef345797ef10).
 
@@ -501,7 +546,7 @@ have partial implementations. Rendering and diagnostics have targeted fixes.
 No whole area should be treated as finished.
 
 Next useful work is phone feedback on the integrated editor and linked physics,
-then richer animation tracks and lighting/shadow work. Preserve the
+then phone review of model tracks, richer character/clip tools and lighting/shadow work. Preserve the
 source camera track and shared edit history. Continue editor reliability fixes
 when phone feedback or tests reveal issues. Other areas include lighting/shadows,
 animation clips and IK, VFX, performance, export recovery, audio and diagnostics.

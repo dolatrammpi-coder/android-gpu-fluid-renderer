@@ -2,9 +2,11 @@
 
 Native Android OpenGL ES 3.2 renderer for **animated GLB scenes, optional GPU water, and hardware H.264 MP4 export**. Final frames are rendered on the Android device. The runtime uses tinygltf, GLM, GLES compute shaders, EGL and MediaCodec.
 
-The current Prism feature branch ships **2.12.1** with a separate
+The current Prism feature branch ships **2.13.0** with a separate
 `com.shivakashyap.prismrender` application package. The current editor workflow
-is in [scene_editor.md](docs/scene_editor.md).
+is in [scene_editor.md](docs/scene_editor.md). Timeline now authors whole-model
+position/rotation/scale keys with Smooth/Linear/Cut/custom Bezier easing, independent
+copy tracks and shared Undo/Redo/Save Copy. Existing editor layout is retained.
 
 Version **1.1.0** adds scene animation to the existing Real Water app. Previously the loader drew meshes without evaluating glTF nodes, animation or authored cameras. This made full engineering animations incompatible even when individual water scenes worked.
 
@@ -229,13 +231,15 @@ save a complete new project folder. Source assets remain intact.
 is available in Prism 1.7.0. Scene Editor → Camera sets world position, look-at
 target and perspective/orthographic framing for the whole video. Restore authored
 camera recovers the original camera. Camera/model edits share Undo/Redo and Save
-Copy. Gesture navigation, tracking and keyframe editing remain future work.
+Copy. Later releases add gesture navigation, tracking and keyframes; see the
+current editor guide above.
 
 
 Prism 1.8.0 adds fixed-camera Orbit, Pan and Zoom step buttons in Scene Editor.
 Apply a fixed camera first. Navigation uses the entered fields and supports
 Undo/Redo. See [camera navigation](docs/scene_editor.md#camera-navigation-in-prism-180)
-for step sizes, limits and the distinction from future gesture/keyframe editing.
+for the original step controls; the current editor also supports gestures and
+model/camera keyframe editing.
 
 
 Prism 1.8.1 adds Hindi editor help, persistent XYZ field labels and clearer

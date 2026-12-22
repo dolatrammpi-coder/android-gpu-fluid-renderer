@@ -150,6 +150,13 @@ struct EditorNodeEdit {
     glm::mat4 transform{1};
     bool visible=true;
 };
+struct EditorTransformKey {
+    float time=0;
+    glm::vec3 translation{0},rotationDegrees{0},scale{1};
+    std::string easing="smooth";
+    glm::vec4 bezier{.25f,.1f,.25f,1.f};
+};
+struct EditorModelTrack {int model=-1;bool enabled=true;std::vector<EditorTransformKey> keys;};
 struct ProjectConfig {
     // 0 Natural, 1 Natural Pro, 2 Stylized
     int look = 2;
@@ -166,6 +173,9 @@ struct ProjectConfig {
     bool useEmbeddedCamera = false;
     bool editorLive=false, editorInspect=false,editorPhysicsLinked=false;
     std::vector<EditorNodeEdit> editorNodes;
+    std::vector<EditorModelTrack> editorModelTracks;
+    glm::mat4 editorModelTransform(size_t model,float seconds) const;
+    glm::mat4 editorModelDelta(size_t model,float seconds) const;
     std::vector<CameraKeyframe> editorCameraKeys;
     int editorFollowModel=-1,editorFollowNode=-1;
     CameraKeyframe editorShot(float time) const;

@@ -38,6 +38,8 @@ class SceneEditorSession(val root: File) {
     private fun groupDocument(edits: List<GroupEdit>): JSONObject {
         require(edits.isNotEmpty() && edits.size<=4224 && edits.map {it.target}.distinct().size==edits.size) {"Select 1–128 distinct group roots"}
         val doc=JSONObject(serialize())
+        val tracks=doc.optJSONArray("model_tracks") ?: JSONArray()
+        val animatedModels=(0 until tracks.length()).map {tracks.getJSONObject(it)}.filter {it.optBoolean("enabled",true)}.map {it.getString("model_key")}.toSet()
         val existing=doc.optJSONArray("nodes") ?: JSONArray()
         val nodes=(0 until existing.length()).map {existing.getJSONObject(it)}.toMutableList()
         for(edit in edits) {
@@ -45,6 +47,7 @@ class SceneEditorSession(val root: File) {
             val old=groupEntry(edit.target)
             if(v==old.position+old.rotation+old.scale)continue
             val transform=JSONObject().put("translation",JSONArray(v.take(3))).put("rotation_deg",JSONArray(v.subList(3,6))).put("scale",JSONArray(v.takeLast(3)))
+            if(edit.target.node<0)require(edit.target.modelKey !in animatedModels) {"Model animation controls this model. Edit its Timeline keys or mute its track first."}
             if(edit.target.node<0)doc.getJSONArray("objects").getJSONObject(model).put("transform",transform)
             else {
                 val row=nodes.firstOrNull {it.getInt("model")==model && it.getInt("node")==edit.target.node}
@@ -208,8 +211,9 @@ class SceneEditorSession(val root: File) {
         }
         val camera=if(!doc.has("camera") || doc.isNull("camera"))null else Camera.fromJson(doc.getJSONObject("camera"))
         val extras=JSONObject()
-        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links"))if(doc.has(key))extras.put(key,doc.get(key))
+        for(key in listOf("nodes","camera_track","effects","follow","editor_tools","physics_linked","physics_links","model_tracks"))if(doc.has(key))extras.put(key,doc.get(key))
         EditorExtras.validate(extras,entries.size)
+        ModelAnimation.validate(extras,entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet())
         extras.optJSONArray("physics_links")?.let {links ->
             val keys=entries.map {if(it.copyId.isEmpty())"source:${it.sourceIndex}" else "copy:${it.copyId}"}.toSet()
             for(i in 0 until links.length())require(links.getJSONObject(i).getString("model_key") in keys) {"Physics link model is missing"}
@@ -231,6 +235,7 @@ class SceneEditorSession(val root: File) {
                 .put("transform",JSONObject().put("translation",JSONArray(position)).put("rotation_deg",JSONArray(rotation)).put("scale",JSONArray(scale))))
             doc.put("nodes",next);change(state.copy(extras=doc.toString()));return
         }
+        require(!hasModelAnimation()) {"Model animation controls this model. Edit its Timeline keys or mute the track first."}
         val e=state.entries[selected].copy(position=position,rotation=rotation,scale=scale)
         if(e!=state.entries[selected])change(state.copy(entries=state.entries.toMutableList().also { it[selected]=e }))
     }
@@ -275,7 +280,13 @@ class SceneEditorSession(val root: File) {
     fun duplicate() {
         require(selectedNode<0) {"Switch to whole model to duplicate"}
         require(state.entries.size<1024) { "Editor object limit reached" }
-        change(state.copy(entries=state.entries+state.entries[selected].copy(copyId="editor_copy_"+UUID.randomUUID().toString(),visible=true)))
+        val copy=state.entries[selected].copy(copyId="editor_copy_"+UUID.randomUUID().toString(),visible=true)
+        val doc=extra
+        modelTrack()?.let {track ->
+            val rows=doc.optJSONArray("model_tracks") ?: JSONArray()
+            rows.put(JSONObject(track.toString()).put("model_key","copy:${copy.copyId}"));doc.put("model_tracks",rows)
+        }
+        change(state.copy(entries=state.entries+copy,extras=doc.toString()))
         selected=state.entries.lastIndex
     }
     fun editExtra(block: (JSONObject)->Unit) {val doc=extra;block(doc);change(state.copy(extras=doc.toString()))}
@@ -311,6 +322,11 @@ class SceneEditorSession(val root: File) {
         require(selectedNode<0) {"Switch to whole model to remove a copy"}
         require(selected in sources.size until entries.size && entries[selected].copyId.isNotBlank()) {"Only editor copies can be removed; use Hide for source models"}
         val removed=selected;val doc=extra
+        doc.optJSONArray("model_tracks")?.let {tracks ->
+            val kept=JSONArray()
+            for(i in 0 until tracks.length())if(tracks.getJSONObject(i).getString("model_key")!=modelKey(removed))kept.put(tracks.getJSONObject(i))
+            if(kept.length()==0)doc.remove("model_tracks")else doc.put("model_tracks",kept)
+        }
         doc.optJSONArray("physics_links")?.let {links ->
             val kept=JSONArray()
             for(i in 0 until links.length()) {
@@ -409,7 +425,10 @@ class SceneEditorSession(val root: File) {
         if(position!=null && rotation!=null && scale!=null) {
             require(position.size==3 && rotation.size==3 && scale.size==3)
             val transform=JSONObject().put("translation",JSONArray(position)).put("rotation_deg",JSONArray(rotation)).put("scale",JSONArray(scale))
-            if(selectedNode<0)doc.getJSONArray("objects").getJSONObject(selected).put("transform",transform)
+            if(selectedNode<0) {
+                require(!hasModelAnimation()) {"Model animation is active. Edit Timeline keys or mute the track first."}
+                doc.getJSONArray("objects").getJSONObject(selected).put("transform",transform)
+            }
             else {
                 val rows=doc.optJSONArray("nodes") ?: JSONArray();val next=JSONArray()
                 for(i in 0 until rows.length()){val item=rows.getJSONObject(i);if(item.getInt("model")!=selected || item.getInt("node")!=selectedNode)next.put(item)}

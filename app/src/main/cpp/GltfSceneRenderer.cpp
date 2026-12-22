@@ -801,8 +801,9 @@ struct GltfSceneRenderer::Impl {
             }
         }
         for(auto& a:assets){
-            if(a.timeline.rootTransform!=cfg.models[a.modelIndex].modelTransform)shorelineDirty=true;
-            a.timeline.rootTransform=cfg.models[a.modelIndex].modelTransform;
+            const auto transform=cfg.editorModelTransform(a.modelIndex,seconds);
+            if(a.timeline.rootTransform!=transform && (a.fitShoreline || a.shorelineTerrain))shorelineDirty=true;
+            a.timeline.rootTransform=transform;
         }
         return true;
     }
@@ -833,15 +834,17 @@ struct GltfSceneRenderer::Impl {
         return true;
     }
     bool prepareEditorBody(const ProjectConfig& cfg,const Asset& asset,int node,float seconds,glm::mat4& world,RigidBodyConfig& body) {
-        if(!cfg.editorPhysicsLinked)return true;
+        const bool animated=std::any_of(cfg.editorModelTracks.begin(),cfg.editorModelTracks.end(),[&](const auto& track){return track.model==int(asset.modelIndex) && track.enabled;});
+        if(!cfg.editorPhysicsLinked && !animated)return true;
         const auto& entry=cfg.models[asset.modelIndex];
         auto baseline=asset.timeline;baseline.rootTransform=entry.editorBaseTransform;
         baseline.sample(std::max(0.f,seconds-entry.animationStart));
         Asset edited;edited.modelIndex=asset.modelIndex;edited.timeline=asset.timeline;edited.originalActive=asset.originalActive;
         for(size_t i=0;i<edited.timeline.nodes.size();++i)edited.timeline.nodes[i].active=asset.originalActive[i];
-        edited.timeline.rootTransform=entry.modelTransform;
+        edited.timeline.rootTransform=cfg.editorModelTransform(asset.modelIndex,seconds);
         if(!sampleEdits(cfg,edited,seconds))return false;
         world=edited.timeline.nodes[size_t(node)].world;
+        if(!cfg.editorPhysicsLinked)return true;
         if(!editorphysics::body(body,baseline.nodes[size_t(node)].world,world))return fail("Linked rigid body transform is singular, mirrored, sheared or outside proxy limits (collision radius >= 0.001 m): "+body.nodeName);
         return true;
     }
@@ -1047,7 +1050,7 @@ struct GltfSceneRenderer::Impl {
             const auto asset=std::find_if(assets.begin(),assets.end(),[index](const Asset& a){return a.modelIndex==index;});
             if(asset==assets.end()) return fail("Visible static collider model was not loaded");
             if(!source.fromNodeBounds) {
-                glm::mat4 delta=cfg.editorPhysicsLinked?entry.editorDelta:glm::mat4(1);
+                glm::mat4 delta=cfg.editorPhysicsLinked?cfg.editorModelDelta(index,seconds):glm::mat4(1);
                 if(cfg.editorPhysicsLinked && !source.nodeName.empty()) {
                     const auto target=std::find_if(asset->timeline.nodes.begin(),asset->timeline.nodes.end(),[&](const auto& n){return n.name==source.nodeName;});
                     if(target==asset->timeline.nodes.end())return fail("Manual linked collider node not found");

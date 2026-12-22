@@ -1,4 +1,4 @@
-# Prism 2.12 integrated scene editor
+# Prism 2.13 integrated scene editor
 
 Open a project and tap Scene Editor / बदलाव करें. Objects, Camera and Timeline
 share one edit layer, undo/redo history and Save Copy workflow. Final rendering
@@ -45,6 +45,72 @@ optional editor_tools metadata. This is a project-wide shared tool pivot, not a
 change to the authored GLB origin. Saving settings is undoable and Save Copy
 preserves them. The native renderer ignores this UI metadata; final transforms
 continue to use existing offset TRS.
+
+## Model animation tracks (2.13)
+
+In Objects choose a Whole model, then open Timeline → Model animation. Set key
+seconds and the nine Position/Rotation/Scale offsets. Read saved model offsets
+fills these fields from the model's static editor values. Add / Update model
+key inserts a key or replaces the key within 0.0001 s of that time. Choose
+another time/pose and add a second key to animate. Use existing Timeline play,
+frame stepping and scrub controls to inspect the result.
+
+Choose a key in the model list and Read selected model key to edit its pose and
+curve fields. Go to model key additionally seeks to its frame. Previous/Next
+model key navigate from the current preview time. Enter a new time and use Move
+or Copy selected model key to preserve pose/easing; an occupied destination is
+rejected. Delete selected model key deletes the selected stored key, regardless
+of the time field. Each action is one shared Undo/Redo operation. Removing the
+last key removes its track. Mute preserves keys and restores the model's static
+editor offsets; Enable returns the animation. Remove model track is undoable.
+
+Easing is INTO the destination key, matching camera-key segment semantics.
+Smooth uses smoothstep, Linear constant interpolation, and Cut holds the previous
+pose until this key. Bezier uses editable X1/Y1/X2/Y2 controls in [0,1], solving
+normalized time X for progress Y. The graph shows normalized time horizontally
+and progress vertically, with Bezier control handles; edit the numeric controls
+to change it. These limits exclude overshoot and keep positive scale bounded.
+First/last keyed poses hold before/after the track. Position and scale interpolate
+component-wise. Rotation uses the shortest quaternion path, not separate Euler
+curves or repeated turns; add intermediate keys for longer rotations.
+
+Model keys use the same offset units/imported origin as static editing. An
+ENABLED track replaces all nine static model editor offsets. Whole-model static
+Apply/Paste/Reset/group commits and drafts are blocked on an animated model;
+edit its keys or mute the track first. Node offsets remain applied above the
+sampled model root. Whole-model animation also moves any authored cameras and
+skinned geometry contained in that GLB. It does not edit bones or blend clips.
+
+Duplicate model makes an independent deep copy of its existing track. Each
+source/copy has its own exact stable identity; adding a source track later does
+not add tracks to older copies. Removing an editor copy removes its track in
+that same Undo step without shifting other targets. Save Copy/reimport and
+Undo/Redo preserve keys, mute and Bezier controls. Discard restores session-open
+tracks. Source animation/assets stay unchanged. Metadata is optional
+`model_tracks:[{model_key,enabled,keys:[{time,translation,rotation_deg,scale,
+easing,bezier}]}]` in scene_edits.json version 1. Limits are 128 tracks, 512 keys
+per model and 4096 total keys, within the existing 4 MiB sidecar. Time is absolute
+project seconds, independent of the GLB animation-start setting. Existing model
+visibility windows still decide whether an animated model is loaded/displayed.
+Older apps can ignore this field and render differently.
+
+Preview/export share the same sampler. Linked manual proxy centres/sizes follow
+the evaluated root; static node-bounds colliders follow evaluated geometry.
+Moving static proxies are sampled at physics ticks; this does not add moving-
+platform velocity transfer or continuous collision against a swept moving mesh.
+Rigid bodies sample the keyed pose at their exact detach/visibility handoff;
+linked physics mode also derives proxy dimensions at that time. After release,
+the dynamic body follows simulation rather than continuing its animation track.
+Other nodes in the model can continue their keyed movement. Existing static
+mesh, TRS/shear, proxy and world-environment limitations still apply. Moving
+shoreline-fitting terrain/water can require expensive fitting rebuilds; actor
+motion alone does not force that rebuild.
+
+2.13 validation is compile-only: Android Kotlin and host C++ syntax, with source/
+diff review. Feature tests and rendered/device playback checks are not run under
+the user's standing instruction. The full 2.12.1 native regression pass predates
+these changes. Check phone playback, key/curve edits, copy/history/Save Copy,
+physics handoff and final MediaCodec output before relying on a scene.
 
 ## Objects, picking and transform handles
 
@@ -261,7 +327,8 @@ for editing. Delete key removes it. Each destination key offers Smooth, Linear
 or Cut. Smooth uses smoothstep, Linear moves at constant interpolation speed,
 and Cut holds the previous shot until the destination key. Switching perspective/orthographic
 projection is a cut. Clip/aspect changes use the previous key until the next
-key. This is not a spline/path editor or custom Bezier easing-curve UI.
+key. Camera keys do not yet have spline/path or custom Bezier controls; model
+keys have their separate Bezier controls described above.
 
 To retime an existing camera shot, select its key in the list, enter the new
 seconds, then press Move selected key. Copy selected key duplicates that stored
@@ -446,6 +513,6 @@ accuracy, rotation rings, scrolling, large fonts, TalkBack, memory/latency and
 MediaCodec export still require the installed phone APK. Mesa image checks are
 correctness checks, not Adreno performance claims. This is an integrated basic
 editor, not a production DCC editor. GPU driver/runtime picking validation, editable skin/bones,
-node duplication, authored GLB pivots, shear editing, custom Bezier easing, camera path
+node duplication, authored GLB pivots, shear editing, camera Bezier easing, camera path
 curves and full audio/animation/VFX creation tracks remain future work.
 

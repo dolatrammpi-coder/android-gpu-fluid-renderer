@@ -538,6 +538,43 @@ void readSceneEdits(Reader& r,ProjectConfig& cfg,const std::string& overrideLaye
             else r.fail("Physics link index is outside source configuration");
         }}
     }
+    const auto& tracks=member(doc,"model_tracks");
+    if(!tracks.is_null()) {
+        if(!tracks.is_array() || tracks.size()>128)r.fail("Editor supports at most 128 model tracks");
+        else {std::unordered_set<std::string> seen;size_t total=0;for(const auto& row:tracks) {
+            if(!r.object(row,"Editor model track",true))continue;
+            const auto key=r.text(row,"model_key");EditorModelTrack track;
+            for(size_t i=0;i<edited.size();++i) {
+                const auto& m=edited[i];const auto identity=m.editorCopyId.empty()?"source:"+std::to_string(m.editorSourceIndex):"copy:"+m.editorCopyId;
+                if(identity==key)track.model=int(i);
+            }
+            if(track.model<0 || !seen.insert(key).second){r.fail("Missing or duplicate model track target");continue;}
+            track.enabled=r.boolean(row,"enabled",true);const auto& keys=member(row,"keys");
+            if(!keys.is_array() || keys.empty() || keys.size()>512){r.fail("Model track needs 1-512 keys");continue;}
+            total+=keys.size();if(total>4096){r.fail("Model animation exceeds 4096 total keys");break;}
+            float previous=-1;
+            for(const auto& item:keys) {
+                if(!r.object(item,"Editor transform key",true))continue;
+                EditorTransformKey k;k.time=r.number(item,"time",-1);k.easing=r.text(item,"easing","smooth");
+                k.translation=r.vec3(item,"translation",{0,0,0});k.rotationDegrees=r.vec3(item,"rotation_deg",{0,0,0});k.scale=r.vec3(item,"scale",{1,1,1});
+                for(const char* field:{"translation","rotation_deg","scale"})if(member(item,field).is_null())r.fail("Missing model key transform");
+                if(k.time<0 || k.time>cfg.durationSec || k.time-previous<=.0001f ||
+                    glm::any(glm::greaterThan(glm::abs(k.translation),glm::vec3(1e6f))) || glm::any(glm::greaterThan(glm::abs(k.rotationDegrees),glm::vec3(1e6f))) ||
+                    glm::any(glm::lessThan(k.scale,glm::vec3(.001f))) || glm::any(glm::greaterThan(k.scale,glm::vec3(1000))) ||
+                    (k.easing!="linear" && k.easing!="smooth" && k.easing!="cut" && k.easing!="bezier"))r.fail("Invalid model animation key");
+                const auto& curve=member(item,"bezier");
+                if(k.easing=="bezier" || !curve.is_null()) {
+                    float values[4]={.25f,.1f,.25f,1};
+                    if(r.values(curve,"model key Bezier",values,4)) {
+                        k.bezier={values[0],values[1],values[2],values[3]};
+                        for(float v:values)if(v<0 || v>1)r.fail("Bezier controls must be 0-1");
+                    }
+                }
+                previous=k.time;track.keys.push_back(k);
+            }
+            cfg.editorModelTracks.push_back(std::move(track));
+        }}
+    }
     const auto& camera=member(doc,"camera");
     if(!camera.is_null()) {cfg.editorCamera=readEditorCamera(r,camera);cfg.editorCameraEnabled=true;}
     const auto& keys=member(doc,"camera_track");
@@ -904,6 +941,43 @@ bool ProjectConfig::loadFromDirectory(const std::string& projectDir, int style,c
     return r.ok();
 }
 
+namespace {
+float editorCurve(const EditorTransformKey& destination,float value) {
+    value=glm::clamp(value,0.f,1.f);
+    if(destination.easing=="cut")return 0;
+    if(value<=0)return 0;
+    if(value>=1)return 1;
+    if(destination.easing=="linear")return value;
+    if(destination.easing!="bezier")return value*value*(3-2*value);
+    const auto p=destination.bezier;
+    const auto cubic=[](float t,float a,float b){const float u=1-t;return 3*u*u*t*a+3*u*t*t*b+t*t*t;};
+    float lo=0,hi=1;for(int i=0;i<24;i++){const float mid=(lo+hi)*.5f;if(cubic(mid,p.x,p.z)<value)lo=mid;else hi=mid;}
+    return cubic((lo+hi)*.5f,p.y,p.w);
+}
+}
+glm::mat4 ProjectConfig::editorModelDelta(size_t model,float seconds) const {
+    if(model>=models.size())return glm::mat4(1);
+    const auto& m=models[model];
+    const auto found=std::find_if(editorModelTracks.begin(),editorModelTracks.end(),[&](const auto& t){return t.model==int(model) && t.enabled && !t.keys.empty();});
+    if(found==editorModelTracks.end())return m.editorDelta;
+    const auto& keys=found->keys;
+    auto next=std::upper_bound(keys.begin(),keys.end(),seconds,[](float time,const auto& key){return time<key.time;});
+    const auto& a=next==keys.begin()?keys.front():*(next-1);
+    const auto& b=next==keys.end()?a:*next;
+    const float t=next==keys.begin() || next==keys.end()?0:editorCurve(b,(seconds-a.time)/(b.time-a.time));
+    auto qa=glm::quat(glm::radians(a.rotationDegrees)),qb=glm::quat(glm::radians(b.rotationDegrees));
+    const auto rotation=glm::normalize(glm::slerp(qa,qb,t));
+    const glm::vec3 pivot(m.editorBaseTransform[3]);
+    return glm::translate(glm::mat4(1),pivot)*glm::translate(glm::mat4(1),glm::mix(a.translation,b.translation,t))*
+        glm::mat4_cast(rotation)*glm::scale(glm::mat4(1),glm::mix(a.scale,b.scale,t))*glm::translate(glm::mat4(1),-pivot);
+}
+glm::mat4 ProjectConfig::editorModelTransform(size_t model,float seconds) const {
+    if(model>=models.size())return glm::mat4(1);
+    const auto& m=models[model];
+    // No sidecar means editorBaseTransform is unset; preserve the authored root.
+    if(m.editorSourceIndex<0)return m.modelTransform;
+    return editorModelDelta(model,seconds)*m.editorBaseTransform;
+}
 CameraKeyframe ProjectConfig::editorShot(float time) const {
     if(editorCameraKeys.empty())return editorCamera;
     auto next=std::upper_bound(editorCameraKeys.begin(),editorCameraKeys.end(),time,[](float t,const CameraKeyframe& c){return t<c.time;});

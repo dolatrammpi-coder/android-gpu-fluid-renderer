@@ -12,6 +12,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
     private val play: ()->Unit,private val snapshot: ()->JSONObject,
     private val camera: ()->SceneEditorSession.Camera,private val loadCamera: (SceneEditorSession.Camera)->Unit,
     private val changed: ()->Unit) : LinearLayout(context) {
+    private lateinit var modelAnimation: ModelTimelinePanel
     private val keys=Spinner(context)
     private val effects=Spinner(context)
     private val from=number("From seconds")
@@ -94,6 +95,8 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
             override fun onProgressChanged(bar: SeekBar,p: Int,user: Boolean){if(user){summary.text="${"%.3f".format(p*duration/10000)} s / $duration s"}}
             override fun onStopTrackingTouch(bar: SeekBar){seeking=false;seek(clock.seconds(clock.frame(bar.progress*duration/10000)))}
         })
+        modelAnimation=ModelTimelinePanel(context,session,duration,fps,now,seek,changed)
+        addView(modelAnimation)
         addView(TextView(context).apply {text="Camera keys • pose को Camera tab में बदलकर यहाँ add/update करें"})
         addView(keys);row(time,easing)
         row(action("Add / Update key") {session.setCameraKey(seconds(time),camera(),listOf("smooth","linear","cut")[easing.selectedItemPosition]);changed();refresh()},
@@ -160,6 +163,7 @@ class EditorTimelinePanel(context: Context,private val session: SceneEditorSessi
         effectFrom.setText(row.getDouble("from").toString());effectUntil.setText(row.getDouble("until").coerceAtMost(duration).toString());enabled.isChecked=row.optBoolean("enabled",true)
     }
     fun refresh() {
+        if(::modelAnimation.isInitialized)modelAnimation.refresh()
         val rows=session.extra.optJSONArray("camera_track") ?: JSONArray()
         val signature=rows.toString()
         if(signature!=keySignature) {

@@ -183,3 +183,20 @@ Python client syntax and diff review. This is not a complete Android NDK/APK
 link or MCP interoperability certification. Device port reachability, Termux,
 background lifecycle, transactions, UI history/Save Copy and real MCP clients
 still require phone validation.
+
+## Fullscreen preview in 2.20.1
+
+Use the Fullscreen preview button or send the following command while Prism is
+foreground. The command opens the scene editor if needed and refuses drafts.
+The preview fills the available display with aspect-preserving black margins.
+MCP scene edits continue while controls are hidden. Back or the overlay button
+returns to the editor. A new capture after layout uses the larger GPU surface.
+
+```bash
+python prismctl.py call preview.fullscreen '{"enabled":true}'
+python prismctl.py call preview.fullscreen '{"enabled":false}'
+```
+
+Wait for scene.get preview_ready after resizing. Its preview_width and
+preview_height describe the actual surface. This feature does not add an
+independent fixed-resolution PNG renderer.

@@ -2,6 +2,20 @@
 
 ## Current release
 
+Prism 2.20.1, versionCode 37 adds app fullscreen GPU preview and the independent
+MCP preview.fullscreen command. The renderer stays in the same view hierarchy
+while controls hide, preserving the editing session. Back or the overlay button
+returns to the previous controls. Scene aspect ratio is preserved. scene.get
+reports fullscreen and preview dimensions. Changing display size rebuilds the
+preview targets through the existing surface-size callback.
+
+Validation covers production Kotlin compilation and diff review. No automated
+tests or MP4 render were run. Installation and fullscreen device checks remain
+pending. The phone's previous 2.20.0 rig checks verified 25 joints, rotation,
+IK, pose interpolation and shared Undo/Redo.
+
+## Previous release, 2.20.0
+
 Prism 2.20.0, versionCode 36 builds on 9b530e42a2a11b26193491b52843bde3b1109c19.
 [Studio tools and control examples](studio_tools.md) describe the five selected upgrades.
 

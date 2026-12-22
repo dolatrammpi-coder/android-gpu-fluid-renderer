@@ -30,6 +30,40 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var screenRoot: LinearLayout
+    private lateinit var screenHost: FrameLayout
+    private lateinit var previewArea: FrameLayout
+    private lateinit var fullscreenExit: Button
+    private var fullscreenPreview=false
+    private var savedSystemUi=0
+    private val hiddenForFullscreen=linkedMapOf<View,Int>()
+    private fun setFullscreenPreview(enabled: Boolean) {
+        if(enabled==fullscreenPreview)return
+        if(enabled) {
+            check(currentProject!=null && !isImporting.get() && !isExporting.get()) {"Open a project first"}
+            savedSystemUi=window.decorView.systemUiVisibility
+            hiddenForFullscreen.clear()
+            for(i in 0 until screenRoot.childCount) {
+                val child=screenRoot.getChildAt(i)
+                if(child!==previewArea) {hiddenForFullscreen[child]=child.visibility;child.visibility=View.GONE}
+            }
+            screenRoot.setPadding(0,0,0,0)
+            window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+        } else {
+            hiddenForFullscreen.forEach {(view,visibility)->view.visibility=visibility}
+            hiddenForFullscreen.clear()
+            screenRoot.setPadding(20,24,20,16)
+            window.decorView.systemUiVisibility=savedSystemUi
+        }
+        fullscreenPreview=enabled
+        fullscreenExit.visibility=if(enabled)View.VISIBLE else View.GONE
+        glView.requestLayout();glView.requestRender()
+    }
+    @Deprecated("Uses Activity back handling")
+    override fun onBackPressed() {
+        if(fullscreenPreview)setFullscreenPreview(false) else super.onBackPressed()
+    }
     private lateinit var glView: ProjectSurfaceView
     private lateinit var statusText: TextView
     private lateinit var telemetryText: TextView
@@ -158,6 +192,7 @@ class MainActivity : AppCompatActivity() {
         if (!savedFolder.isNullOrBlank()) lastFolderUri = Uri.parse(savedFolder)
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20, 24, 20, 16) }
+        screenRoot=root
         statusText = TextView(this).apply {
             text = if (checkpoint == null) "Open a phone project folder (/CodedShorts3D/...) or import a project ZIP"
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
@@ -249,7 +284,7 @@ class MainActivity : AppCompatActivity() {
             })
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
-        val previewArea = FrameLayout(this)
+        previewArea = FrameLayout(this).apply {setBackgroundColor(android.graphics.Color.BLACK)}
         previewArea.addView(glView, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         editorHandles=EditorHandlesView(this,
             selected={if(activeEditorPanel?.handlesEnabled()==true)Pair(editorSession?.selected ?: -1,editorSession?.selectedNode ?: -1)else Pair(-1,-1)},
@@ -348,6 +383,10 @@ class MainActivity : AppCompatActivity() {
             else try {controlServer=PrismControlServer {name,args->controlCall(name,args)};text="Control API / MCP • ON • 127.0.0.1:8085"}
             catch(e: Exception){statusText.text="Control server: ${e.message}"}
         }}
+        root.addView(Button(this).apply {
+            text="Fullscreen preview / पूरा स्क्रीन"
+            setOnClickListener {runCatching {setFullscreenPreview(true)}.onFailure {Toast.makeText(context,it.message,Toast.LENGTH_LONG).show()}}
+        })
         root.addView(controlButton)
         root.addView(Button(this).apply {text="Save preview PNG / फोटो सहेजें";setOnClickListener {
             if(pendingPngSave!=null){statusText.text="Finish the existing PNG save first";return@setOnClickListener}
@@ -384,7 +423,15 @@ class MainActivity : AppCompatActivity() {
         renderControls.addView(pauseResume, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         renderControls.addView(cancel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         controls.addView(renderControls)
-        setContentView(root)
+        screenHost=FrameLayout(this)
+        screenHost.addView(root,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT))
+        fullscreenExit=Button(this).apply {
+            text="✕ Back / वापस";visibility=View.GONE;alpha=.8f
+            setOnClickListener {setFullscreenPreview(false)}
+        }
+        screenHost.addView(fullscreenExit,FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,Gravity.TOP or Gravity.END).apply {topMargin=16;rightMargin=16})
+        setContentView(screenHost)
         val listener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
@@ -456,7 +503,9 @@ class MainActivity : AppCompatActivity() {
             editorContainer.removeAllViews()
             editorContainer.addView(panel)
             mainControls.visibility=View.GONE
-            editorContainer.visibility=View.VISIBLE
+            if(fullscreenPreview)hiddenForFullscreen[mainControls]=View.GONE
+            editorContainer.visibility=if(fullscreenPreview)View.GONE else View.VISIBLE
+            if(fullscreenPreview)hiddenForFullscreen[editorContainer]=View.VISIBLE
             previewEnabled.set(true)
             previewFrame=editorPreviewFrame
             statusText.text="Editor • source files stay unchanged • Save Copy creates a new folder"
@@ -571,7 +620,7 @@ class MainActivity : AppCompatActivity() {
         if(name=="server.log")return JSONObject().put("entries",org.json.JSONArray(controlLog.toList()))
         check(!isImporting.get() && !isExporting.get()) {"Import/export busy"}
         val project=currentProject ?: error("Import a project first")
-        if(name=="scene.get" && !editorActive)openSceneEditor()
+        if((name=="scene.get" || name=="preview.fullscreen") && !editorActive)openSceneEditor()
         val session=editorSession ?: error("Open Scene Editor on the phone first")
         fun revision(): String {
             val text=session.serialize();val id=project.rootDir.absolutePath
@@ -582,6 +631,10 @@ class MainActivity : AppCompatActivity() {
         fun lease(){require(args.getString("revision")==revision()) {"Stale revision; read scene.get again"}}
         fun reload(){cancelEditorDraft();stopPreview();previewRevision++;previewReloadRequested=true;previewFrame=editorPreviewFrame;activeEditorPanel?.refresh();glView.requestRender()}
         when(name) {
+            "preview.fullscreen"->{
+                clean();setFullscreenPreview(args.getBoolean("enabled"))
+                return JSONObject().put("fullscreen",fullscreenPreview).put("width",glView.width).put("height",glView.height).put("layout_pending",true)
+            }
             "scene.get"->{
                 val sources=JSONObject();var budget=4194304L
                 for(file in listOf("project.json","manifest.json","scene.json","timeline.json","environment.json","simulation.json","collision.json","water_material.json")) {
@@ -595,7 +648,7 @@ class MainActivity : AppCompatActivity() {
                     .put("physics_linked_rendered",renderedLinked ?: JSONObject.NULL).put("physics_linked_consistent",if(fresh && renderedLinked!=null)expectedLinked==renderedLinked else JSONObject.NULL)
                     .put("revision",revision()).put("project",project.name).put("duration",project.durationSeconds).put("fps",previewFps)
                     .put("layer",JSONObject(session.serialize())).put("snapshot",JSONObject(latestEditorSnapshot)).put("source_configs",sources)
-                    .put("preview_ready",fresh).put("preview_status",statusText.text.toString()).put("playing",previewPlaying.get())
+                    .put("fullscreen",fullscreenPreview).put("preview_width",glView.width).put("preview_height",glView.height).put("preview_ready",fresh).put("preview_status",statusText.text.toString()).put("playing",previewPlaying.get())
                     .put("seconds",editorPreviewFrame.toDouble()/previewFps).put("draft",activeEditorPanel?.hasControlDraft()==true || draftActive || editorDraft.get()!=null)
             }
             "scene.patch","scene.validate"->{

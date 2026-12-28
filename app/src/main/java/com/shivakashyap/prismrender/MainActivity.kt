@@ -1,7 +1,12 @@
 package com.shivakashyap.prismrender
 
+import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.net.Uri
 import android.opengl.GLES30
 import android.opengl.GLSurfaceView
@@ -10,10 +15,15 @@ import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -35,29 +45,30 @@ class MainActivity : AppCompatActivity() {
     private lateinit var previewArea: FrameLayout
     private lateinit var fullscreenExit: Button
     private var fullscreenPreview=false
-    private var savedSystemUi=0
+    private var controlDialog: AlertDialog? = null
     private val hiddenForFullscreen=linkedMapOf<View,Int>()
     private fun setFullscreenPreview(enabled: Boolean) {
         if(enabled==fullscreenPreview)return
+        val insetsController = WindowCompat.getInsetsController(window, screenHost)
         if(enabled) {
             check(currentProject!=null && !isImporting.get() && !isExporting.get()) {"Open a project first"}
-            savedSystemUi=window.decorView.systemUiVisibility
+            controlDialog?.dismiss()
             hiddenForFullscreen.clear()
             for(i in 0 until screenRoot.childCount) {
                 val child=screenRoot.getChildAt(i)
                 if(child!==previewArea) {hiddenForFullscreen[child]=child.visibility;child.visibility=View.GONE}
             }
-            screenRoot.setPadding(0,0,0,0)
-            window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             hiddenForFullscreen.forEach {(view,visibility)->view.visibility=visibility}
             hiddenForFullscreen.clear()
-            screenRoot.setPadding(20,24,20,16)
-            window.decorView.systemUiVisibility=savedSystemUi
+            insetsController.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+            insetsController.show(WindowInsetsCompat.Type.systemBars())
         }
         fullscreenPreview=enabled
         fullscreenExit.visibility=if(enabled)View.VISIBLE else View.GONE
+        ViewCompat.requestApplyInsets(screenHost)
         glView.requestLayout();glView.requestRender()
     }
     @Deprecated("Uses Activity back handling")
@@ -182,24 +193,69 @@ class MainActivity : AppCompatActivity() {
             saveEditorCopy(uri,request.first,request.second)
     }
 
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density + .5f).toInt()
+
+    private fun showControlMenu(items: View) {
+        if (controlDialog?.isShowing == true) return
+        (items.parent as? ViewGroup)?.removeView(items)
+        val scroll = ScrollView(this).apply {
+            addView(items)
+        }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Control")
+            .setView(scroll)
+            .setPositiveButton("Close", null)
+            .create()
+        controlDialog = dialog
+        dialog.setOnDismissListener {
+            scroll.removeView(items)
+            if (controlDialog === dialog) controlDialog = null
+        }
+        dialog.show()
+    }
+
+    private fun toolbarButton(label: String, action: () -> Unit) = Button(this).apply {
+        text = label
+        isAllCaps = false
+        maxLines = 1
+        minWidth = 0
+        minimumWidth = 0
+        textSize = 13f
+        setPadding(dp(4), 0, dp(4), 0)
+        setOnClickListener { action() }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         telemetryMonitor = TelemetryMonitor(this)
         checkpointManager = RenderCheckpointManager(this)
         val checkpoint = checkpointManager.load()
         val savedFolder = getSharedPreferences("cinema_renderer_prefs", Context.MODE_PRIVATE).getString("last_folder_uri", null)
         if (!savedFolder.isNullOrBlank()) lastFolderUri = Uri.parse(savedFolder)
 
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(20, 24, 20, 16) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         screenRoot=root
         statusText = TextView(this).apply {
             text = if (checkpoint == null) "Open a phone project folder (/CodedShorts3D/...) or import a project ZIP"
             else "Previous render stopped near frame ${checkpoint.lastCompletedFrame + 1}. Restart from frame 0 to rebuild water state."
             textSize = 14f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity).setMessage(text).setPositiveButton("OK", null).show()
+            }
         }
-        telemetryText = TextView(this).apply { text = "Prism Render Studio  •  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})  •  GPU preview"; textSize = 12f }
-        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 150 }
+        telemetryText = TextView(this).apply {
+            text = "Prism Render Studio  •  ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})"
+            textSize = 12f
+            maxLines = 2
+        }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 150
+            visibility = View.GONE
+        }
         resSpinner = Spinner(this)
         fpsSpinner = Spinner(this)
         lookSpinner = Spinner(this).apply {
@@ -305,24 +361,38 @@ class MainActivity : AppCompatActivity() {
 
         folderButton = Button(this).apply {
             text = "Open Folder"
-            setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickFolder.launch(lastFolderUri) }
+            setOnClickListener {
+                if (!isExporting.get() && !isImporting.get()) {
+                    controlDialog?.dismiss()
+                    pickFolder.launch(lastFolderUri)
+                }
+            }
         }
         importButton = Button(this).apply {
             text = "Import ZIP"
-            setOnClickListener { if (!isExporting.get() && !isImporting.get()) pickZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }
+            setOnClickListener {
+                if (!isExporting.get() && !isImporting.get()) {
+                    controlDialog?.dismiss()
+                    pickZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                }
+            }
         }
         reloadFolderButton = Button(this).apply {
             text = "Reload Last Folder"
             visibility = if (lastFolderUri != null) View.VISIBLE else View.GONE
             setOnClickListener {
                 val uri = lastFolderUri
-                if (uri != null && !isExporting.get() && !isImporting.get()) importProjectFolder(uri)
+                if (uri != null && !isExporting.get() && !isImporting.get()) {
+                    controlDialog?.dismiss()
+                    importProjectFolder(uri)
+                }
             }
         }
         previewButton = Button(this).apply {
             text = "Play / Pause Preview"
             setOnClickListener {
                 if (currentProject != null && !isExporting.get() && !isImporting.get()) {
+                    controlDialog?.dismiss()
                     previewEnabled.set(true)
                     val play = !previewPlaying.get()
                     previewPlaying.set(play)
@@ -338,6 +408,7 @@ class MainActivity : AppCompatActivity() {
                 val project = currentProject
                 if (project == null) Toast.makeText(context, "Open a folder or import a ZIP first", Toast.LENGTH_SHORT).show()
                 else if (!isExporting.get() && !isImporting.get()) {
+                    controlDialog?.dismiss()
                     chooseSupportedOutput(project)
                 }
             }
@@ -346,6 +417,7 @@ class MainActivity : AppCompatActivity() {
             text = "Pause / Resume Render"
             setOnClickListener {
                 if (isExporting.get()) {
+                    controlDialog?.dismiss()
                     val pause = !renderPaused.get()
                     renderPaused.set(pause)
                     statusText.text = if (pause) "Render paused; GPU simulation state is retained." else "Resuming render…"
@@ -354,26 +426,56 @@ class MainActivity : AppCompatActivity() {
         }
         val cancel = Button(this).apply {
             text = "Cancel Render"
-            setOnClickListener { if (isExporting.get()) { renderCancelled.set(true); renderPaused.set(false) } }
-        }
-        val reportButton=Button(this).apply {
-            text="Maps"
-            contentDescription="Material and texture report"
             setOnClickListener {
-                val project=currentProject
-                val report=project?.materialReport.orEmpty().ifBlank { "Open a project with GLB models first." }
-                android.app.AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Materials and textures • Prism ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
-                    .setMessage("Natural and Natural Pro read clearcoat, sheen and thin glass. Custom shaders may override them.\n\n"+report)
-                    .setPositiveButton("OK",null).show()
+                if (isExporting.get()) {
+                    controlDialog?.dismiss()
+                    renderCancelled.set(true)
+                    renderPaused.set(false)
+                }
             }
         }
+        val reportButton = toolbarButton("Maps") {
+            val report = currentProject?.materialReport.orEmpty().ifBlank { "Open a project with GLB models first." }
+            AlertDialog.Builder(this)
+                .setTitle("Materials and textures • Prism ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+                .setMessage("Natural and Natural Pro read clearcoat, sheen and thin glass. Custom shaders may override them.\n\n"+report)
+                .setPositiveButton("OK", null).show()
+        }.apply { contentDescription = "Maps, material and texture report" }
+        val menuItems = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(8))
+        }
+        val menuButton = toolbarButton("Control") { showControlMenu(menuItems) }
+        val fullscreenButton = toolbarButton("⛶ Fullscreen") {
+            runCatching { setFullscreenPreview(true) }.onFailure {
+                Toast.makeText(this, it.message, Toast.LENGTH_LONG).show()
+            }
+        }.apply {
+            contentDescription = "Fullscreen preview"
+            backgroundTintList = null
+            setTextColor(Color.rgb(4, 25, 36))
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            val glow = GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.rgb(179, 251, 255), Color.rgb(57, 202, 246))
+            ).apply {
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), Color.rgb(222, 253, 255))
+            }
+            background = RippleDrawable(ColorStateList.valueOf(0x32041824), glow, null)
+            elevation = dp(3).toFloat()
+        }
         root.addView(LinearLayout(this).apply {
-            gravity=Gravity.CENTER_VERTICAL
-            addView(statusText,LinearLayout.LayoutParams(0,LinearLayout.LayoutParams.WRAP_CONTENT,1f))
-            addView(reportButton)
+            gravity = Gravity.CENTER_VERTICAL
+            addView(reportButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(menuButton, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(fullscreenButton, LinearLayout.LayoutParams(0, dp(44), 1.35f).apply {
+                marginStart = dp(4)
+            })
         })
+        root.addView(statusText)
         root.addView(telemetryText)
+        root.addView(progressBar)
         root.addView(previewArea, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val controls=LinearLayout(this).apply {orientation=LinearLayout.VERTICAL}
         mainControls=controls
@@ -383,12 +485,8 @@ class MainActivity : AppCompatActivity() {
             else try {controlServer=PrismControlServer {name,args->controlCall(name,args)};text="Control API / MCP • ON • 127.0.0.1:8085"}
             catch(e: Exception){statusText.text="Control server: ${e.message}"}
         }}
-        root.addView(Button(this).apply {
-            text="Fullscreen preview / पूरा स्क्रीन"
-            setOnClickListener {runCatching {setFullscreenPreview(true)}.onFailure {Toast.makeText(context,it.message,Toast.LENGTH_LONG).show()}}
-        })
-        root.addView(controlButton)
-        root.addView(Button(this).apply {text="Save preview PNG / फोटो सहेजें";setOnClickListener {
+        val savePreviewButton = Button(this).apply {text="Save preview PNG / फोटो सहेजें";setOnClickListener {
+            controlDialog?.dismiss()
             if(pendingPngSave!=null){statusText.text="Finish the existing PNG save first";return@setOnClickListener}
             requestPng(JSONObject()) {result->handler.post {
                 if(destroyed.get() || !resumedForCapture)return@post
@@ -397,10 +495,11 @@ class MainActivity : AppCompatActivity() {
                     pickPng.launch("Prism_preview_${System.currentTimeMillis()}.png")
                 }else statusText.text="PNG: ${result.optString("error")}"
             }}
-        }})
-        root.addView(Button(this).apply {
+        }}
+        val save1080Button = Button(this).apply {
             text="Save 1080p PNG"
             setOnClickListener {
+                controlDialog?.dismiss()
                 if(pendingPngSave!=null)return@setOnClickListener
                 requestPng(JSONObject().put("resolution","1080p")) {result->handler.post {
                     if(result.optBoolean("ok") && resumedForCapture && !destroyed.get()) {
@@ -409,12 +508,11 @@ class MainActivity : AppCompatActivity() {
                     }else statusText.text="PNG: ${result.optString("error")}"
                 }}
             }
-        })
+        }
         root.addView(editorContainer)
-        root.addView(controls)
         editorButton=Button(this).apply {
             text="Scene Editor / बदलाव करें"
-            setOnClickListener {openSceneEditor()}
+            setOnClickListener {controlDialog?.dismiss();openSceneEditor()}
         }
         controls.addView(editorButton)
         controls.addView(resSpinner)
@@ -423,7 +521,6 @@ class MainActivity : AppCompatActivity() {
             addView(lookSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             addView(presetSpinner, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         })
-        controls.addView(progressBar)
         val sourceControls = LinearLayout(this)
         sourceControls.addView(folderButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         sourceControls.addView(importButton, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -435,14 +532,31 @@ class MainActivity : AppCompatActivity() {
         renderControls.addView(pauseResume, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         renderControls.addView(cancel, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         controls.addView(renderControls)
+        menuItems.addView(controls)
+        menuItems.addView(savePreviewButton)
+        menuItems.addView(save1080Button)
+        menuItems.addView(controlButton)
         screenHost=FrameLayout(this)
         screenHost.addView(root,FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT))
         fullscreenExit=Button(this).apply {
             text="✕ Back / वापस";visibility=View.GONE;alpha=.8f
             setOnClickListener {setFullscreenPreview(false)}
         }
-        screenHost.addView(fullscreenExit,FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
-            FrameLayout.LayoutParams.WRAP_CONTENT,Gravity.TOP or Gravity.END).apply {topMargin=16;rightMargin=16})
+        screenHost.addView(fullscreenExit, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END
+        ))
+        ViewCompat.setOnApplyWindowInsetsListener(screenHost) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            if (fullscreenPreview) root.setPadding(0, 0, 0, 0)
+            else root.setPadding(bars.left + dp(6), bars.top + dp(4), bars.right + dp(6), bars.bottom + dp(4))
+            val safeArea = insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.displayCutout())
+            fullscreenExit.layoutParams = (fullscreenExit.layoutParams as FrameLayout.LayoutParams).apply {
+                topMargin = safeArea.top + dp(8)
+                leftMargin = safeArea.left + dp(8)
+                rightMargin = safeArea.right + dp(8)
+            }
+            WindowInsetsCompat.CONSUMED
+        }
         setContentView(screenHost)
         val listener = object : AdapterView.OnItemSelectedListener {
             override fun onNothingSelected(parent: AdapterView<*>?) = Unit
@@ -515,7 +629,6 @@ class MainActivity : AppCompatActivity() {
             editorContainer.removeAllViews()
             editorContainer.addView(panel)
             mainControls.visibility=View.GONE
-            if(fullscreenPreview)hiddenForFullscreen[mainControls]=View.GONE
             editorContainer.visibility=if(fullscreenPreview)View.GONE else View.VISIBLE
             if(fullscreenPreview)hiddenForFullscreen[editorContainer]=View.VISIBLE
             previewEnabled.set(true)
@@ -780,6 +893,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(previewTick)
     }
     private fun setBusy(busy: Boolean) {
+        progressBar.visibility = if (isExporting.get()) View.VISIBLE else View.GONE
         editorButton.isEnabled = !busy
         importButton.isEnabled = !busy
         folderButton.isEnabled = !busy
@@ -1033,6 +1147,7 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
     override fun onDestroy() {
+        controlDialog?.dismiss()
         controlServer?.close();controlServer=null
         pendingPng.getAndSet(null)?.complete?.invoke(JSONObject().put("ok",false).put("error","Activity closed"))
         pngExecutor.shutdown()

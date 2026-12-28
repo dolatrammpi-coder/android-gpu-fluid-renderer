@@ -1,0 +1,68 @@
+name: Package Prism iOS IPA
+on:
+  push:
+    branches: [feat/prism-ios]
+    paths: ['.github/workflows/package-ios-ipa.yml']
+  workflow_dispatch:
+    inputs:
+      source_run:
+        description: Successful Prism iOS build run ID
+        required: true
+        default: '52346842939'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Prism-iOS-0.1.0-builds
+          run-id: ${{ inputs.source_run || '52346842939' }}
+          github-token: ${{ github.token }}
+          path: build
+      - name: Package and validate unsigned iPhone app
+        run: |
+          python3 - <<'PY'
+          from pathlib import PurePosixPath
+          import plistlib
+          import struct
+          from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+          root = 'PrismIOS.app'
+          with ZipFile('build/PrismIOS-Release-iphoneos.zip') as src:
+              assert src.testzip() is None
+              info = plistlib.loads(src.read(f'{root}/Info.plist'))
+              assert info['CFBundleSupportedPlatforms'] == ['iPhoneOS'], 'Expected physical iPhone build'
+              executable = info['CFBundleExecutable']
+              assert executable == 'PrismIOS'
+              header = src.read(f'{root}/{executable}')[:16]
+              magic, cpu, _, kind = struct.unpack('<IIII', header)
+              assert (magic, cpu, kind) == (0xFEEDFACF, 0x0100000C, 2), 'Expected ARM64 executable'
+              assert src.read(f'{root}/default.metallib'), 'Metal library missing'
+              assert info['CFBundleShortVersionString'] == '0.1.0'
+              with ZipFile('Prism-iOS-0.1.0-unsigned.ipa', 'w', compression=ZIP_DEFLATED) as dst:
+                  for item in src.infolist():
+                      path = PurePosixPath(item.filename)
+                      if not path.parts or path.parts[0] != root:
+                          continue
+                      assert not path.is_absolute() and '..' not in path.parts
+                      assert (item.external_attr >> 16) & 0o170000 in (0, 0o100000, 0o040000)
+                      copy = ZipInfo(f'Payload/{item.filename}', item.date_time)
+                      copy.external_attr = item.external_attr
+                      copy.create_system = item.create_system
+                      dst.writestr(copy, src.read(item), compress_type=ZIP_DEFLATED)
+          with ZipFile('Prism-iOS-0.1.0-unsigned.ipa') as ipa:
+              assert ipa.testzip() is None
+              assert f'Payload/{root}/{executable}' in ipa.namelist()
+              print(f"Verified {info['CFBundleShortVersionString']} arm64 IPA; minimum iOS {info['MinimumOSVersion']}")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism-iOS-0.1.0-unsigned-IPA
+          path: Prism-iOS-0.1.0-unsigned.ipa
+          if-no-files-found: error

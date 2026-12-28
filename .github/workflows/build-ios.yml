@@ -1,0 +1,42 @@
+name: Build Prism iOS
+on:
+  push:
+    branches: [feat/prism-ios]
+    paths:
+      - 'ios/**'
+      - 'app/src/main/cpp/**'
+      - 'tests/generate_smoke_projects.py'
+      - '.github/workflows/build-ios.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check native scene import and animation
+        run: bash ios/tests/run.sh
+      - name: Build simulator and unsigned device apps
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          project=ios/PrismIOS.xcodeproj
+          xcodebuild -project "$project" -scheme PrismIOS -clonedSourcePackagesDirPath "$RUNNER_TEMP/prism-packages"             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/prism-build"             -configuration Debug CODE_SIGNING_ALLOWED=NO build
+          xcodebuild -project "$project" -scheme PrismIOS -clonedSourcePackagesDirPath "$RUNNER_TEMP/prism-packages"             -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/prism-build"             -configuration Release CODE_SIGNING_ALLOWED=NO build
+          for sdk in Debug-iphonesimulator Release-iphoneos; do
+            app="$RUNNER_TEMP/prism-build/Build/Products/$sdk/PrismIOS.app"
+            test -s "$app/PrismIOS"
+            test -s "$app/default.metallib"
+            ditto -c -k --keepParent "$app" "$RUNNER_TEMP/PrismIOS-$sdk.zip"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Prism-iOS-0.1.0-builds
+          path: ${{ runner.temp }}/PrismIOS-*.zip
+          if-no-files-found: error
